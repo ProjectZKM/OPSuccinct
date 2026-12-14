@@ -117,9 +117,24 @@ A state anchor (`StateAnchor`), on this page just an anchor, is the consensus he
 
 ### Proof configurations
 
-A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name. Only its upgrade authority approves one (`approveProofConfig`, through the proxy admin) and gives the current one a retirement time; at most two are accepted at a time. A rebuilt program, a new Ziren version or a changed network configuration needs a new configuration. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
+A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name.
 
-The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values: the network instance, the chain ID, the execution profile, the two Hub upgrade heights, the execution height of Genesis, whether there is an Outbox and its initial domain, whether a successor domain is scheduled with its activation height and domain, and the hash of the exact text of the L1 authority. Absent values are zero. The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)).
+- Only the contract's upgrade authority approves one (`approveProofConfig`, through the proxy admin), and gives the current one a retirement time.
+- At most two are accepted at a time.
+- A rebuilt program, a new Ziren version or a changed network configuration needs a new one. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
+
+The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values, in this order:
+
+1. the network instance;
+2. the chain ID;
+3. the execution profile;
+4. the two Hub upgrade heights;
+5. the execution height of Genesis;
+6. whether there is an Outbox, and its initial domain;
+7. whether a successor domain is scheduled, its activation height and the domain;
+8. the hash of the exact text of the L1 authority.
+
+Absent values are zero. The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)).
 
 ## Programs
 
@@ -144,7 +159,13 @@ Production rollups bind blob contents in one of three ways (research date 2026-1
 | Guest or circuit verifies the KZG opening itself | Scroll v7, Taiko, ZKsync OS | None |
 | Batched equivalence, one precompile call per proof | Aztec | 50,000 gas |
 
-The DA program is of the second family. Per blob it derives a point from the whole blob and its position, evaluates the blob polynomial there, and checks that the KZG proof opens the commitment of the versioned hash to that value; all openings of a Batch are checked with one batched pairing check. Per-blob precompile calls would grow with a Batch of up to 133 blobs, and with the number of Batches of a settlement. Ziren provides BLS12-381 G1 and field syscalls but no pairing chip; patched [`kzg-rs`](https://github.com/ziren-patches/kzg-rs) and [`bls12_381`](https://github.com/ziren-patches/bls12_381) build the pairing from those.
+The DA program is of the second family. Per blob it:
+
+1. derives a point from the whole blob and its position;
+2. evaluates the blob polynomial there;
+3. checks that the KZG proof opens the commitment of the versioned hash to that value.
+
+All openings of a Batch are checked with one batched pairing check. Per-blob precompile calls would grow with a Batch of up to 133 blobs, and with the number of Batches of a settlement. Ziren provides BLS12-381 G1 and field syscalls but no pairing chip; patched [`kzg-rs`](https://github.com/ziren-patches/kzg-rs) and [`bls12_381`](https://github.com/ziren-patches/bls12_381) build the pairing from those.
 
 ## Verifier
 

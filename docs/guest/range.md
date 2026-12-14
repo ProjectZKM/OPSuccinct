@@ -98,13 +98,23 @@ candidate header, requests, release code and optional History.
 | --- | --- |
 | `network` | Metis network instance ID of the configuration |
 | `instance`, `profile`, `batch` | Settlement instance, settlement profile and BatchID, as given. Aggregation checks `instance` and `batch` against the Batch's DA proof, and requires one `profile` across the range proofs; the contract supplies its own |
-| `rollupConfigHash` | `keccak256(abi.encode(keccak256("METIS_ROLLUP_CONFIG_V1"), instance, chainId, executionProfile, upgrades[0], upgrades[1], executionGenesis, hasOutbox, outboxInitial, hasSuccessor, successorHeight, successorDomain, keccak256(authority JSON)))`, the `rollupConfigHash` of Metis `SettlementRange.sol` |
+| `rollupConfigHash` | Hash of the rollup configuration (below), the `rollupConfigHash` of Metis `SettlementRange.sol` |
 | `startHeight`, `endHeight` | Parent height + 1, last replayed height |
 | `accumulatorBefore`, `accumulatorAfter` | The Batch replay accumulator before the first and after the last height, stepped per record as Metis `ReplayAccumulator::push_replay` |
 | `authBefore`, `authAfter` | The commitment to the Batch's signature obligations before the first height, as given, and after the last. Aggregation requires the chain of a Batch to run from Metis `initial_auth_list_commitment` to the Batch's `authListCommitment` |
 | `historyFactsDigest` | `history_facts_digest` of the L1 sources the replay used. Each is `slot ‖ Beacon block root ‖ execution block hash`, the slot big-endian, sorted. Aggregation authenticates them under a checkpoint registered on L1 |
-| `gloasSlot` | First Gloas slot of L1 under the authority (`gloasEpoch` times the preset's slots per epoch), `type(uint64).max` if Gloas is not scheduled. Aggregation reads the checkpoint block as a block of its fork, and authenticates the Beacon block of a fact along the execution headers before it and along Beacon headers from it on |
+| `gloasSlot` | First Gloas slot of L1 under the authority (`gloasEpoch` times the preset's slots per epoch), `type(uint64).max` if Gloas is not scheduled. Aggregation tells the forks apart with it |
 | `parent`, `post` | `StateAnchor` of the parent and of the last height: consensus height, BlockID and state root; execution height, block hash and state root; Outbox checkpoint |
+
+The rollup configuration hash is
+
+```text
+keccak256(abi.encode(
+    keccak256("METIS_ROLLUP_CONFIG_V1"),
+    instance, chainId, executionProfile, upgrades[0], upgrades[1], executionGenesis,
+    hasOutbox, outboxInitial, hasSuccessor, successorHeight, successorDomain,
+    keccak256(authority JSON)))
+```
 
 ## Build and run
 

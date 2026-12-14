@@ -49,7 +49,7 @@ Two constants of `crates/signature` are compiled into the program:
 The program key commits to both, and the settlement proof commits that key
 as `signatureVkeyCommitment`.
 
-## Input and output
+## Input
 
 `write(&SignatureInput)`: the journal to prove, and per height the unsigned
 record (SSZ `ReplayInputs`), the sequencer's and the validator's SSZ
@@ -58,7 +58,9 @@ SSZ `KeyRevealSidecar`s in candidate order.
 `HeightInput::from_signed_record` builds a height from the signed record a
 node archives.
 
-Committed raw, 208 bytes (Metis `SignaturePublicValues`): `networkInstanceID`,
+## Output
+
+The journal, committed raw, 208 bytes (Metis `SignaturePublicValues`): `networkInstanceID`,
 `sourceProfileID`, `signatureProfileID`, `startHeight` and `endHeight` as 8
 big-endian bytes each, `parentBlockID`, `lastBlockID`, `authListCommitment`.
 

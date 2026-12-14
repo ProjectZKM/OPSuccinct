@@ -58,7 +58,7 @@ commits to.
 every blob it checked against that root, and the aggregation guest requires
 all `blobCount` bits.
 
-## Input and output
+## Input
 
 Read in this order (`ZKMStdin`):
 
@@ -71,7 +71,9 @@ Read in this order (`ZKMStdin`):
 | 5 | `write_vec` | All blobs, 131072 bytes each, in the same order |
 | 6 | `write_vec` | Per blob, its 48-byte KZG commitment and the 48-byte proof at its `z` |
 
-Committed: `abi.encode(DaPublicValues)`, 13 words:
+## Output
+
+`abi.encode(DaPublicValues)`, 13 words:
 
 | Field | Value |
 | --- | --- |
@@ -171,8 +173,9 @@ and the linear combinations 5.4M; the other parts are the same.
 With the previous evaluation (batch inversion, five `uint256_mulmod` calls
 per element, software addition), `kzg-rs` `verify_kzg_proof_batch` and
 `as_ssz_bytes() == bytes` as the canonical check, the recorded Batch cost
-1218.8M cycles, the `dense` one 1316.9M and the one-blob vector 22.7M. Unchanged Metis `bind_replay` with software keccak and ark-ff
-costs 130.8M on the one-blob vector.
+1218.8M cycles, the `dense` one 1316.9M and the one-blob vector 22.7M.
+Unchanged Metis `bind_replay` with software keccak and ark-ff costs 130.8M
+on the one-blob vector.
 
 What makes the difference:
 
