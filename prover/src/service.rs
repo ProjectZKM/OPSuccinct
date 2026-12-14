@@ -178,6 +178,7 @@ impl Service {
                     c.aggregation_mode,
                     &network,
                     c.spool_dir.as_deref(),
+                    c.shrink_export_dir.as_deref(),
                     Elfs {
                         da: &c.da_elf,
                         signature: &c.signature_elf,
@@ -708,6 +709,7 @@ impl Service {
                         .proof
                         .as_deref()
                         .context("aggregation without proof")?,
+                    ctx.config.aggregation_mode,
                 )?)
             }
         };

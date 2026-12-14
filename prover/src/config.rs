@@ -74,6 +74,10 @@ pub struct Config {
     /// read from. `NETWORK_PROOF_TIMEOUT_SECS` bounds a spooled proof too.
     #[arg(long, env = "SPOOL_DIR")]
     pub spool_dir: Option<std::path::PathBuf>,
+    /// Shrink mode: leave every shrink proof here with the aggregation key
+    /// and its public values, the input of the verifier build.
+    #[arg(long, env = "SHRINK_EXPORT_DIR")]
+    pub shrink_export_dir: Option<std::path::PathBuf>,
     /// Guest ELFs, as built by `guest/build.sh`.
     #[arg(
         long,

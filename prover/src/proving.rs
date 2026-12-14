@@ -3,22 +3,29 @@
 //! takes requests from a spool directory (see [`Spool`]).
 //!
 //! DA, signature and range proofs are compressed, so that the aggregation
-//! guest can verify them recursively; the aggregation proof is Groth16 or PLONK for the
-//! on-chain verifier. In mock mode every guest is only executed: proofs are
-//! placeholders, and the aggregation skips the recursive checks. A proving
-//! network makes compressed and Groth16 proofs, so the aggregation proof is
-//! Groth16 there.
-use alloy_primitives::B256;
+//! guest can verify them recursively; the aggregation proof is Groth16, PLONK or a
+//! compact shrink proof for the on-chain verifier. In mock mode every guest is only
+//! executed: proofs are placeholders, and the aggregation skips the recursive
+//! checks. A proving network makes compressed and Groth16 proofs, so the
+//! aggregation proof is Groth16 there, or a compressed proof this process shrinks.
+//!
+//! A shrink proof is made in two steps: the backend makes a compressed proof of
+//! the aggregation, and this process shrinks it on its CPUs ([`shrink`]).
+use alloy_primitives::{B256, keccak256};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+use ziren_shrink_export::wire::{Mode, Profile};
+use zkm_pcs::{ZKMProverOpts, shrink::ShrinkVerifierData};
+use zkm_prover::{CompactShrink, Keccak256Suite};
 use zkm_sdk::{
     HashableKey, NetworkProver, ProverClient, ZKMProof, ZKMProofWithPublicValues, ZKMProvingKey,
-    ZKMStdin, ZKMVerifyingKey,
+    ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -64,7 +71,7 @@ impl Network {
             .filter(|v| !v.is_empty())
             .context("the network backend needs FLEET_TOKEN_FILE")?;
         anyhow::ensure!(
-            aggregation_mode == AggregationMode::Groth16,
+            aggregation_mode != AggregationMode::Plonk,
             "the proving network makes Groth16 proofs, not PLONK"
         );
         Ok((endpoint, token_file))
@@ -75,6 +82,10 @@ impl Network {
 pub enum AggregationMode {
     Groth16,
     Plonk,
+    /// A compact shrink proof with Keccak-256 commitments, for the Solidity
+    /// shrink verifier. The backend makes a compressed proof; this process
+    /// shrinks it.
+    Shrink,
 }
 
 pub struct Program {
@@ -120,6 +131,8 @@ pub struct Prover {
     pub timeout: Option<Duration>,
     /// Spool directory of [`Backend::Spool`].
     pub spool: Option<Spool>,
+    /// Where every shrink proof is left for the verifier build ([`shrink`]).
+    pub shrink_export: Option<PathBuf>,
     pub da: Program,
     pub signature: Program,
     pub range: Program,
@@ -129,7 +142,8 @@ pub struct Prover {
 /// A finished proof: what the guest committed and the stored proof bytes.
 pub struct Proved {
     pub public_values: Vec<u8>,
-    /// bincode of the `ZKMProofWithPublicValues`.
+    /// bincode of the `ZKMProofWithPublicValues`, or of the [`ShrinkProof`]
+    /// of a shrink aggregation.
     pub proof: Vec<u8>,
     pub cycles: Option<u64>,
     pub duration_ms: u64,
@@ -141,8 +155,14 @@ impl Prover {
         aggregation_mode: AggregationMode,
         network: &Network,
         spool_dir: Option<&Path>,
+        shrink_export: Option<&Path>,
         elfs: Elfs<'_>,
     ) -> Result<Self> {
+        if backend == Backend::Mock && aggregation_mode == AggregationMode::Shrink {
+            anyhow::bail!(
+                "the mock backend has no shrink proof: use AGGREGATION_PROOF_MODE=groth16 with it"
+            );
+        }
         let spool = match backend {
             Backend::Spool => Some(Spool::open(
                 spool_dir.context("the spool backend needs SPOOL_DIR")?,
@@ -184,6 +204,7 @@ impl Prover {
             aggregation_mode,
             timeout: network.timeout,
             spool,
+            shrink_export: shrink_export.map(Path::to_path_buf),
         })
     }
 
@@ -260,12 +281,17 @@ impl Prover {
         let cycles = mock
             .then(|| self.cycles(&self.aggregation.elf, &stdin))
             .transpose()?;
+        let shrink = self.aggregation_mode == AggregationMode::Shrink;
         if let Some(spool) = &self.spool {
             let kind = match self.aggregation_mode {
                 AggregationMode::Groth16 => ProofKind::Groth16,
                 AggregationMode::Plonk => ProofKind::Plonk,
+                AggregationMode::Shrink => ProofKind::Compressed,
             };
             let proof = spool.prove(kind, &self.aggregation.elf, &stdin, self.timeout)?;
+            if shrink {
+                return self.finish_shrink(proof, cycles, start);
+            }
             return Self::finish(proof, cycles, start);
         }
         let mut prove = self
@@ -278,9 +304,117 @@ impl Prover {
         let proof = match self.aggregation_mode {
             AggregationMode::Groth16 => prove.groth16().run()?,
             AggregationMode::Plonk => prove.plonk().run()?,
+            AggregationMode::Shrink => {
+                return self.finish_shrink(prove.compressed().run()?, cycles, start);
+            }
         };
         Self::finish(proof, cycles, start)
     }
+
+    fn finish_shrink(
+        &self,
+        compressed: ZKMProofWithPublicValues,
+        cycles: Option<u64>,
+        start: Instant,
+    ) -> Result<Proved> {
+        let proof = shrink(
+            &self.client,
+            &self.aggregation.vk,
+            compressed,
+            self.shrink_export.as_deref(),
+        )?;
+        Ok(Proved {
+            proof: bincode::serialize(&proof)?,
+            public_values: proof.public_values,
+            cycles,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+}
+
+type Shrink = CompactShrink<Keccak256Suite>;
+
+/// The packets omit what the verifier derives: each sumcheck polynomial's
+/// linear coefficient and final evaluation, and the PCS claims that repeat
+/// zerocheck openings. The Solidity verifier is built for the same choice.
+const DERIVED_SUMCHECKS: bool = true;
+
+/// A shrink aggregation proof as the service stores it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShrinkProof {
+    /// What the guest committed.
+    pub public_values: Vec<u8>,
+    /// The proof in the raw encoding of its wire profile, as the Solidity
+    /// verifier reads it.
+    pub packet: Vec<u8>,
+    /// Identifies the proof's shape and shrink key. A verifier is built for one.
+    pub profile_id: [u8; 32],
+}
+
+/// The selector `ZirenShrinkZKMVerifier` expects before the packet, and
+/// `ZKMVerifierGateway` routes by.
+pub fn shrink_selector() -> [u8; 4] {
+    keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1")[..4]
+        .try_into()
+        .expect("four bytes")
+}
+
+/// Shrink a compressed proof of the program of `vk` and encode it for the
+/// Solidity verifier.
+///
+/// The shrink proof is verified here against its own key, which checks the
+/// proof and not the key: only the verifier on chain holds the approved one.
+///
+/// With `export`, the proof, the program key and the public values are left
+/// there as `shrink.bin`, `application_vk.bin` and `public_values.bin`, the
+/// input from which `export_fixture replay` writes what the verifier is built
+/// from.
+pub fn shrink(
+    client: &ProverClient,
+    vk: &ZKMVerifyingKey,
+    compressed: ZKMProofWithPublicValues,
+    export: Option<&Path>,
+) -> Result<ShrinkProof> {
+    let start = Instant::now();
+    let ZKMProof::Compressed(reduced) = compressed.proof else {
+        anyhow::bail!("the proof to shrink is not compressed");
+    };
+    let public_values: ZKMPublicValues = compressed.public_values;
+    let prover = client.prover.zkm_prover();
+    let proof = prover
+        .shrink_with::<Shrink>(*reduced, ZKMProverOpts::default())
+        .map_err(|e| anyhow::anyhow!("shrink: {e}"))?;
+    let trusted = ShrinkVerifierData::from_trusted_key(proof.vk.clone());
+    prover
+        .verify_shrink_with::<Shrink>(&proof, vk, &trusted, &public_values)
+        .map_err(|e| anyhow::anyhow!("the shrink proof does not verify: {e}"))?;
+    if let Some(dir) = export {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        std::fs::write(dir.join("shrink.bin"), bincode::serialize(&proof)?)?;
+        std::fs::write(dir.join("application_vk.bin"), bincode::serialize(vk)?)?;
+        std::fs::write(
+            dir.join("public_values.bin"),
+            bincode::serialize(&public_values)?,
+        )?;
+    }
+    let profile =
+        Profile::from_trusted_proof(&proof.vk, &proof.proof, Mode::Raw, DERIVED_SUMCHECKS)
+            .map_err(|e| anyhow::anyhow!("shrink wire profile: {}", e.0))?;
+    let packet = profile
+        .encode(&proof.proof)
+        .map_err(|e| anyhow::anyhow!("shrink packet: {}", e.0))?;
+    let profile_id = profile.id();
+    tracing::info!(
+        ms = start.elapsed().as_millis() as u64,
+        packet_bytes = packet.len(),
+        profile_id = %B256::from(profile_id),
+        "shrunk"
+    );
+    Ok(ShrinkProof {
+        public_values: public_values.to_vec(),
+        packet,
+        profile_id,
+    })
 }
 
 /// The proof a spooled request asks for.
@@ -443,7 +577,11 @@ fn answer(request: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 /// The proof bytes `acceptRange` passes to its verifier.
-pub fn onchain_proof(stored: &[u8]) -> Result<Vec<u8>> {
+pub fn onchain_proof(stored: &[u8], mode: AggregationMode) -> Result<Vec<u8>> {
+    if mode == AggregationMode::Shrink {
+        let proof: ShrinkProof = bincode::deserialize(stored)?;
+        return Ok([&shrink_selector()[..], &proof.packet].concat());
+    }
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
     proof.bytes()
 }
@@ -453,6 +591,24 @@ pub type SharedProver = Arc<Prover>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrink_proof_goes_on_chain_behind_its_selector() -> Result<()> {
+        // First four bytes of keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"),
+        // `VERIFIER_HASH()` of `ZirenShrinkZKMVerifier`.
+        assert_eq!(shrink_selector(), [0xf7, 0xf1, 0xa7, 0x2c]);
+        let stored = bincode::serialize(&ShrinkProof {
+            public_values: vec![1, 2],
+            packet: vec![3, 4, 5],
+            profile_id: [6; 32],
+        })?;
+        let sent = onchain_proof(&stored, AggregationMode::Shrink)?;
+        assert_eq!(sent[..4], shrink_selector());
+        assert_eq!(sent[4..], [3, 4, 5]);
+        // The stored form of another mode is not taken for a proof.
+        assert!(onchain_proof(&stored, AggregationMode::Groth16).is_err());
+        Ok(())
+    }
 
     #[test]
     fn spool_round_trip() -> Result<()> {
