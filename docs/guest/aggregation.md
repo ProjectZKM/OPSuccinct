@@ -9,10 +9,13 @@ named proof configuration.
 
 > **Not production-ready.**
 >
-> - The L1 history authentication has not been run against a live Beacon
->   node, and withheld Gloas payloads are tested on made-up data only (see
+> - It is built against a Metis branch that Metis `main` does not hold yet
+>   (see the [range guest](range.md)).
+> - No `acceptRange` has been sent with its proof against the settlement's
+>   current interface, only simulated (see the
+>   [prover service](../prover.md)).
+> - A Gloas L1 that withholds payloads is tested on made-up data only (see
 >   [Limits](../l1-anchor.md#limits)).
-> - The cost below was measured before signature proofs were added.
 
 | Part | Where |
 | --- | --- |

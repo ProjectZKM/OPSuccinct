@@ -306,8 +306,9 @@ from the payload to the body. The host extends it with the siblings inside the
 payload header. A Gloas one holds the checkpoint L1 block hash and the whole
 branch.
 
-No Beacon state and no archive Beacon node are needed. This path has not been
-run against a live Beacon node yet.
+No Beacon state and no archive Beacon node are needed. This path has run
+against the Beacon nodes of local devnets ([runs](e2e.md)), not against
+those of a public network.
 
 In the Ziren executor the authentication costs about 12,000 cycles per
 execution header of real size (about 620 bytes): about 5 million for 400 L1
