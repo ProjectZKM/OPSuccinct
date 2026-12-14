@@ -65,7 +65,7 @@ Every `LOOP_INTERVAL` seconds:
    `N = ceil(encodedLength / 126976)` blobs of the Manifest, fewest blobs
    first, at most `MAX_SETTLEMENT_BATCHES`.
 4. **Ask for proofs**: per frontier Batch one DA proof, one signature proof
-   and range proofs of at most `STATE_PROOF_HEIGHTS` heights over it.
+   and range proofs of at most `RANGE_PROOF_HEIGHTS` heights over it.
 5. **Ask for an aggregation** once `MIN_SETTLEMENT_BATCHES` leading Batches
    have all their proofs (or the oldest has waited `MAX_SETTLEMENT_DELAY`),
    naming the latest registered checkpoint. It waits while that checkpoint is
@@ -91,7 +91,9 @@ A request whose proof fails `MAX_ATTEMPTS` times is not asked again; an
 aggregation is counted under its checkpoint, so a later checkpoint starts
 over. A request whose input could not be read from the nodes, for example
 L1 state the node has pruned, is asked again without being counted; a
-signature request for a height the node has no signed record of is counted.
+signature request for a height the node has no signed record of is counted,
+and so is an input that was read and then fails its guest's check run
+natively (the signature check, the replay, the aggregation).
 A Batch whose Blobs fail the DA check against its Manifest, or whose Manifest
 names other heights than the network signed, is rejected: asking again gives
 the same answer. After `MAX_ATTEMPTS` rejections the Batch is passed over for
@@ -99,7 +101,9 @@ another one registered at the same height on the same parent, if there is
 one. No other failure passes a Batch over.
 A restart cancels the requests that were running (not counted as failures).
 Every query filters on the four program keys and the rollup configuration
-hash, so upgrading a program retires the old rows.
+hash, so upgrading a program retires the old rows and their failure counts.
+An aggregation proof stored under another `AGGREGATION_PROOF_MODE` is
+cancelled when the service comes to send it, and asked for again.
 
 ## Proofs of a settlement
 
@@ -107,7 +111,7 @@ hash, so upgrading a program retires the old rows.
 | --- | --- | --- | --- |
 | DA | Batch | The settlement instance, the BlockID domain, `abi.encode(Manifest)`, the ordered blob versioned hashes, the blobs, a KZG commitment and proof per blob | The Batch, its heights and BlockIDs, its replay and obligations commitments, its blob count |
 | Signature | Batch | The 208-byte journal the Manifest gives, and per height the unsigned record, the keys, signatures and key-reveal sidecars of the node's signed record | The journal |
-| Range | at most `STATE_PROOF_HEIGHTS` heights of a Batch | The unsigned records and Witnesses, the start (Genesis, or the parent's headers and openings), and the Batch's replay accumulator and obligations commitment before the range | Both anchors, both commitments before and after, the History Facts digest |
+| Range | at most `RANGE_PROOF_HEIGHTS` heights of a Batch | The unsigned records and Witnesses, the start (Genesis, or the parent's headers and openings), and the Batch's replay accumulator and obligations commitment before the range | Both anchors, both commitments before and after, the History Facts digest |
 | Aggregation | settlement | The public values of every sub-proof, the History Facts, the history witness and the publication witness. The sub-proofs are written in the order the guest verifies them: every DA proof, every signature proof, every range proof | The 13 settlement fields |
 
 The obligations commitment of a Batch starts at
@@ -254,7 +258,8 @@ does not send it; the proof stays stored and the service tries again on every
 pass of its loop.
 
 - The shrink runs where the service runs, whatever the backend. One
-  aggregation proof took 8 to 13 minutes on 48 CPU threads.
+  aggregation proof took 455 s on 48 CPU threads in the last run, 493 s and
+  803 s in the two before it. The packet is 246,750 bytes.
 - The native check uses the proof's own shrink key, so it checks the proof
   and not the key. The approved key is the one the deployed verifier pins.
 - The mock backend has no shrink proof: the service refuses to start with
@@ -262,28 +267,10 @@ pass of its loop.
 - The log line `shrunk` carries the duration, the packet size and the
   profile ID.
 
-### What does not work yet
-
-The proof verifies on chain, but the settlement cannot be sent as one
-ordinary transaction. Measured on a local L1 (geth, one Batch, the verifier
-behind a `ZKMVerifierGateway`):
-
-| | Measured | Limit |
-|---|---|---|
-| Packet | 246,750 bytes | |
-| `acceptRange` transaction | about 247 KB | 131,072 bytes, geth's transaction pool |
-| `verify` on the verifier alone | 15,940,199 gas | 16,777,216 gas a transaction |
-| `acceptRange` through the gateway | needs a limit of about 17.3M gas | 16,777,216 gas a transaction |
-
-- The node refuses the transaction for its size before it runs. The
-  zero-run and depth-first transports of the verifier make the packet
-  smaller, about 222 KB and 213 KB; the service applies neither, and
-  neither reaches the limit.
-- Called with a higher gas limit (`eth_call`), `acceptRange` succeeds: the
-  proof, the route and the claim are right, and only the two limits stand
-  in the way.
-- Deploying the verifier took 928M gas over 37 kernel contracts on that L1,
-  which prices contract creation after its last fork far above earlier ones.
+The settlement cannot be sent as one ordinary transaction yet: it is larger
+than a node's transaction pool takes and needs more gas than a transaction
+may use. [The run](e2e.md#the-shrink-mode-of-the-service) has the
+measurements.
 
 ## Changing the proof configuration
 

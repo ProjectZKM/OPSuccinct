@@ -29,7 +29,7 @@ same implementation:
 The calldata does not depend on the number of Batches: selector 4,
 configuration name 32, claim 416, offset and length of the proof 64, Groth16
 proof 260, padded to 288. The signed transaction (type 2) is 912 bytes.
-Settlements B and C start their state proofs from the accepted height
+Settlements B and C start their range proofs from the accepted height
 (`metis_getReplayParent`).
 
 The gas is that of the devnet's fork, which is past Osaka; see
@@ -61,11 +61,11 @@ matched to a proof by the order the service finished them, one at a time:
 | --- | --- | --- | --- |
 | DA, 1..=2 | compressed | 6,421,656 | 8 s |
 | Signature, 1..=2 | compressed | 42,422,242 | 8 s |
-| State, 1..=2 | compressed | 74,154,941 | 10 s |
+| Range, 1..=2 | compressed | 74,154,941 | 10 s |
 | Aggregation, A | Groth16 | 3,481,763 | 136 s |
 | DA, 3, 4, 5 | compressed | 266,988,642, 6,029,359, 50,380,933 | 18 s, 6 s, 8 s |
 | Signature, 3, 4, 5 | compressed | 35,794,866, 17,054,793, 48,724,533 | 6 s, 6 s, 8 s |
-| State, 3, 4, 5 | compressed | 522,427,783, 41,247,064, 150,127,616 | 30 s, 8 s, 16 s |
+| Range, 3, 4, 5 | compressed | 522,427,783, 41,247,064, 150,127,616 | 30 s, 8 s, 16 s |
 | Aggregation, B | Groth16 | 60,320,498 | 128 s |
 | Aggregation, C | Groth16 | 63,786,652 | 80 s |
 
@@ -135,7 +135,7 @@ the job ([Run](prover.md#run), `spool`).
    `CUDA_RUN_DOCKER=0` and `CUDA_ENDPOINT=http://localhost:30000/twirp/`.
    The job mounts the spool directory and `~/.zkm/circuits`.
 7. **Settlement A.** Start the service with `PROOF_CONFIG_NAME=name1` and
-   `MIN_SETTLEMENT_BATCHES=1`. It proves DA, signature and state,
+   `MIN_SETTLEMENT_BATCHES=1`. It proves DA, signature and range,
    aggregates, and sends `acceptRange`.
 8. **Next configuration.** Stop the service and call
    `ProxyAdmin.upgradeAndCall(proxy, implementation,
@@ -164,17 +164,17 @@ An earlier devnet of the same day held one Batch filled to capacity: heights
 settlement of that devnet took its program values from a separate contract
 in front of the verifier and no configuration name, which changes the
 `acceptRange` call but no proof. The service split the Batch into one DA
-proof, one signature proof and four state proofs, the last three resuming
-inside the Batch (`STATE_PROOF_HEIGHTS=10`), and settled it:
+proof, one signature proof and four range proofs, the last three resuming
+inside the Batch (`RANGE_PROOF_HEIGHTS=10`), and settled it:
 
 | Proof | Kind | Cycles | Time |
 | --- | --- | --- | --- |
 | DA, heights 1..=39, 133 blobs | compressed | 568,964,207 | 108 s, the first proof after the GPU server started |
 | Signature, 1..=39 | compressed | 1,370,926,321 | 70 s |
-| State, 1..=10 | compressed | 396,470,171 | 32 s |
-| State, 11..=20, resumed after 10 | compressed | 399,195,501 | 32 s |
-| State, 21..=30, resumed after 20 | compressed | 1,172,214,893 | 90 s |
-| State, 31..=39, resumed after 30 | compressed | 1,020,685,555 | 80 s |
+| Range, 1..=10 | compressed | 396,470,171 | 32 s |
+| Range, 11..=20, resumed after 10 | compressed | 399,195,501 | 32 s |
+| Range, 21..=30, resumed after 20 | compressed | 1,172,214,893 | 90 s |
+| Range, 31..=39, resumed after 30 | compressed | 1,020,685,555 | 80 s |
 | Aggregation of 1 Batch in 4 ranges | Groth16 | 11,044,318 | 138 s |
 
 `acceptRange` succeeded with 1,284,461 gas and 772 bytes of calldata, without
@@ -296,3 +296,45 @@ keeps a 64th of the gas back, and each copies the packet.
 So the shrink verifier fits the cap only when called directly. Behind the
 gateway and the adapter, as `L1Settlement` reaches it, it is about 0.6
 million gas over.
+
+### The shrink mode of the service
+
+A later run settled one Batch (heights 1..=2) on a devnet with the service
+in `AGGREGATION_PROOF_MODE=shrink`: geth as the L1, the Ziren revision
+`7d69506d`, the GPU server of the same revision for the compressed proofs,
+and the shrink on 48 CPU threads of the service's host. The verifier was
+built from the proof the service exported (`SHRINK_EXPORT_DIR`) and put
+behind a `ZKMVerifierGateway`.
+
+| Proof | Kind | Time |
+| --- | --- | --- |
+| DA | compressed | 26 s |
+| Signature | compressed | 8 s |
+| Range, 1..=2 | compressed | 12 s |
+| Aggregation | compressed, then shrunk | 461 s, 455 s of them the shrink |
+
+The packet is 246,750 bytes (22,606 field elements and 4,884 hashes), raw
+with derived sumchecks. The verifier's 37 kernel contracts took 928,007,368
+gas to deploy: that L1 prices contract creation after its last fork far above
+earlier ones.
+
+| Call | Calldata | Gas used | Smallest gas limit that succeeds |
+| --- | --- | --- | --- |
+| `verify` on the verifier alone | 246,852 B | 15,813,528 | about 15,813,900 |
+| `acceptRange` through the gateway | 247,396 B | 17,061,441 | about 17,268,700 |
+
+The gas used is from `eth_simulateV1`; the smallest limit is searched with
+`eth_call`.
+
+**The settlement was not sent.** Two limits stand in the way:
+
+- geth's transaction pool takes at most 131,072 bytes a transaction and
+  refuses this one before it runs.
+- `acceptRange` uses 284,225 gas more than the 16,777,216 cap and needs a
+  limit 491,500 above it. The settlement, the gateway and the adapter add
+  1,247,913 gas to the verifier's own.
+
+Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so
+the proof, the route and the claim are right. Under the cap it reverts with
+`InvalidRange`: `L1Settlement` catches whatever the verifier's call fails
+with, running out of gas included, and reverts with that error.
