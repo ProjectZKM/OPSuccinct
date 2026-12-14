@@ -10,10 +10,15 @@
 //!   export_fixture prove <guest.elf> <out> [u32 input] [--derived]
 //!   export_fixture replay <dir with shrink.bin application_vk.bin public_values.bin> <out> [--derived]
 //!   export_fixture shrink <compressed proof.bin> <guest.elf> <public_values.bin> <out> [--derived]
+//!   export_fixture verify-packet <fixture dir> <packet> [--derived]
+//!
+//! `verify-packet` exits non-zero when the packet is rejected.
 //!
 //! `shrink` accepts a saved SDK `ZKMProofWithPublicValues` holding a compressed
 //! proof (such as an EthProofs block proof) and runs only the compact shrink.
+use anyhow::Context;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use ziren_shrink_export::{
     machine,
     wire::{Mode, Profile},
@@ -30,27 +35,34 @@ use zkm_prover::{components::DefaultProverComponents, CompressedSC, ZKMProver, Z
 
 type Shrink = CompactShrink<Keccak256Suite>;
 
-fn main() -> anyhow::Result<()> {
+const USAGE: &str = "usage: export_fixture prove <elf> <out> [input] [--derived] \
+     | replay <dir> <out> [--derived] \
+     | shrink <proof.bin> <elf> <public_values.bin> <out> [--derived] \
+     | verify-packet <fixture dir> <packet> [--derived]";
+
+fn main() -> anyhow::Result<ExitCode> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let derived = args.iter().any(|a| a == "--derived");
     args.retain(|a| a != "--derived");
-    anyhow::ensure!(
-        args.len() >= 3,
-        "usage: export_fixture prove <elf> <out> [input] [--derived] | replay <dir> <out> [--derived]"
-    );
-    let out = PathBuf::from(if args[0] == "shrink" {
-        &args[4]
-    } else {
-        &args[2]
-    });
-    if args[0] != "verify-packet" {
-        std::fs::create_dir_all(&out)?;
+    let mode = args.first().map(String::as_str).context(USAGE)?;
+    // Index of the output directory, for the modes that write one.
+    let (required, out_index) = match mode {
+        "prove" | "replay" => (3, Some(2)),
+        "shrink" => (5, Some(4)),
+        "verify-packet" => (3, None),
+        other => anyhow::bail!("unknown mode {other}\n{USAGE}"),
+    };
+    anyhow::ensure!(args.len() >= required, "{USAGE}");
+    let out = out_index.map(|i| PathBuf::from(&args[i]));
+    if let Some(out) = &out {
+        machine::ensure_outside_repository(&std::path::absolute(out)?)?;
+        std::fs::create_dir_all(out)?;
     }
     let started = std::time::Instant::now();
     let prover = ZKMProver::<DefaultProverComponents>::uninitialized_with(Some(true));
-    if args[0] == "verify-packet" {
-        // verify-packet <fixture dir> <raw packet> [--derived]: decode a profile
-        // packet against the fixture's proof geometry and run native verification.
+    let Some(out) = out else {
+        // verify-packet: decode a profile packet against the fixture's proof
+        // geometry and run native verification.
         let dir = Path::new(&args[1]);
         let shrink: ZKMReduceProof<Shrink> =
             bincode::deserialize(&std::fs::read(dir.join("shrink.bin"))?)?;
@@ -63,18 +75,25 @@ fn main() -> anyhow::Result<()> {
             Ok(proof) => proof,
             Err(e) => {
                 println!("decode-rejected: {e}");
-                return Ok(());
+                return Ok(ExitCode::FAILURE);
             }
         };
         let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
-        match prover.verify_shrink_with::<Shrink>(&candidate, &vk, &trusted, &public_values) {
-            Ok(()) => println!("native-accepted"),
-            Err(e) => println!("native-rejected: {e}"),
-        }
-        return Ok(());
-    }
+        return Ok(
+            match prover.verify_shrink_with::<Shrink>(&candidate, &vk, &trusted, &public_values) {
+                Ok(()) => {
+                    println!("native-accepted");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    println!("native-rejected: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+        );
+    };
     let (shrink, vk, public_values): (ZKMReduceProof<Shrink>, ZKMVerifyingKey, ZKMPublicValues) =
-        match args[0].as_str() {
+        match mode {
             "prove" => {
                 let elf = std::fs::read(&args[1])?;
                 let input: u32 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(10);
@@ -92,14 +111,14 @@ fn main() -> anyhow::Result<()> {
                 (shrink, vk, public_values)
             }
             "shrink" => {
-                anyhow::ensure!(
-                    args.len() >= 5,
-                    "shrink <proof.bin> <elf> <public_values.bin> <out>"
-                );
                 let bytes = std::fs::read(&args[1])?;
                 // SDK wrapper: ZKMProof enum tag (1 = Compressed) precedes the
                 // boxed reduce proof; public values and version follow it.
-                let tag = u32::from_le_bytes(bytes[..4].try_into()?);
+                // A bare reduce proof has no tag and is read whole.
+                let head = bytes
+                    .get(..4)
+                    .context("proof file is shorter than 4 bytes")?;
+                let tag = u32::from_le_bytes(head.try_into()?);
                 let compressed: ZKMReduceProof<CompressedSC> = match tag {
                     1 => bincode::deserialize(&bytes[4..])?,
                     _ => bincode::deserialize(&bytes)?,
@@ -120,7 +139,7 @@ fn main() -> anyhow::Result<()> {
                 let public_values = read_public_values(&dir.join("public_values.bin"))?;
                 (shrink, vk, public_values)
             }
-            other => anyhow::bail!("unknown mode {other}"),
+            _ => unreachable!("mode was validated above"),
         };
 
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
@@ -174,7 +193,7 @@ fn main() -> anyhow::Result<()> {
         out.display(),
         started.elapsed()
     );
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Writes `<name>.bin` (the packet) and `<name>.json` (its manifest) for one mode.
@@ -217,9 +236,12 @@ fn write_variant(
 }
 
 /// Public values saved either bincode-encoded (SDK and this tool) or as the raw
-/// committed buffer (older fixtures).
+/// committed buffer (older fixtures). The bincode form must span the whole
+/// file; anything else is read as the raw buffer.
 fn read_public_values(path: &Path) -> anyhow::Result<ZKMPublicValues> {
     let raw = std::fs::read(path)?;
-    Ok(bincode::deserialize::<ZKMPublicValues>(&raw)
-        .unwrap_or_else(|_| ZKMPublicValues::from(&raw)))
+    let exact = bincode::deserialize::<ZKMPublicValues>(&raw)
+        .ok()
+        .filter(|values| bincode::serialize(values).is_ok_and(|bytes| bytes == raw));
+    Ok(exact.unwrap_or_else(|| ZKMPublicValues::from(&raw)))
 }

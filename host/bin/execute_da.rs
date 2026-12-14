@@ -15,6 +15,7 @@
 //! ```
 use alloy_primitives::{B256, Bytes};
 use alloy_sol_types::SolValue;
+use anyhow::Context;
 use metis_da::{DaInput, DaPublicValues, Manifest, blob_hashes, kzg_witness, verify};
 use zkm_core_executor::{Executor, Program};
 use zkm_pcs::ZKMCoreOpts;
@@ -75,15 +76,16 @@ fn stdin(input: &DaInput) -> anyhow::Result<Vec<Vec<u8>>> {
     ])
 }
 
-/// BlockID domain of the development profile (Metis `genesis/profile.json`).
-const BLOCK_ID_DOMAIN: &str = "0x4d455449535f424c4f434b5f4944000000000000000000000000000000000000";
-
 /// The Metis segment test vector, with KZG proofs at its challenges.
 fn segment_vector() -> anyhow::Result<DaInput> {
     let v: serde_json::Value =
         serde_json::from_str(include_str!("../../crates/da/tests/data/manifest.json"))?;
-    let hash =
-        |name: &str| -> anyhow::Result<B256> { Ok(v[name].as_str().unwrap_or_default().parse()?) };
+    let hash = |name: &str| -> anyhow::Result<B256> {
+        let text = v[name]
+            .as_str()
+            .with_context(|| format!("missing {name}"))?;
+        Ok(text.parse()?)
+    };
     let manifest: Manifest = serde_json::from_value(v["Manifest"].clone())?;
     let manifest = manifest.abi_encode();
     let settlement_instance = hash("Settlement")?.0;
@@ -115,11 +117,14 @@ fn capacity_batch(path: &std::path::Path) -> anyhow::Result<DaInput> {
     let manifest: Manifest = serde_json::from_value(inputs["Prepared"]["Manifest"].clone())?;
     // The recorded public values start with the network and the settlement instance.
     let values: Bytes = serde_json::from_value(accepted["publicValues"].clone())?;
-    let settlement_instance: [u8; 32] = values[32..64].try_into()?;
+    let settlement_instance: [u8; 32] = values
+        .get(32..64)
+        .context("publicValues shorter than 64 bytes")?
+        .try_into()?;
     let published: Vec<B256> =
         serde_json::from_value(inputs["Prepared"]["BlobVersionedHashes"].clone())?;
     let mut kzg = Vec::new();
-    for opening in inputs["Openings"].as_array().unwrap_or(&Vec::new()) {
+    for opening in inputs["Openings"].as_array().context("Openings")? {
         for key in ["Commitment", "Proof"] {
             let bytes: Bytes = serde_json::from_value(opening[key].clone())?;
             kzg.extend_from_slice(&bytes);
@@ -129,7 +134,8 @@ fn capacity_batch(path: &std::path::Path) -> anyhow::Result<DaInput> {
         manifest: manifest.abi_encode(),
         blob_hashes: published.concat(),
         settlement_instance,
-        block_id_domain: BLOCK_ID_DOMAIN.parse::<B256>()?.0,
+        // BlockID domain of the development profile (Metis `genesis/profile.json`).
+        block_id_domain: metis_signature::BLOCK_ID_DOMAIN,
         blobs: archive.read("gloas.blobs")?.to_vec(),
         kzg,
     })

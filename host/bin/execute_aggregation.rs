@@ -54,17 +54,14 @@ fn anchor(height: u64) -> StateAnchor {
     }
 }
 
-/// `batches` Batches of 30 heights, each split into `ranges` range proofs.
-/// The history checkpoint is the last of `l1_blocks` L1 blocks, and `gloas`
-/// the first Gloas slot.
-/// The settlement's state: every Batch of `blobs` blobs published in full,
-/// among `slots` other storage slots and `accounts` other accounts.
+/// Settlement state sizes: blobs per Batch, other storage slots, other accounts.
 struct State {
     blobs: u32,
     slots: usize,
     accounts: usize,
 }
 
+/// Heights per Batch.
 const SIZE: u64 = 30;
 
 fn manifest(b: u64, blobs: u32) -> Manifest {
@@ -84,6 +81,11 @@ fn manifest(b: u64, blobs: u32) -> Manifest {
     }
 }
 
+/// `batches` Batches of `SIZE` heights, each split into `ranges` range proofs.
+/// The history checkpoint is the last of `l1_blocks` L1 blocks, and `gloas`
+/// the first Gloas slot. Every Batch has `state.blobs` blobs published in
+/// full, among `state.slots` other storage slots and `state.accounts` other
+/// accounts.
 fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -> AggregationInput {
     let settlement = alloy_primitives::Address::repeat_byte(0x5e);
     let full = full_bitmap(state.blobs).expect("1 to 256 blobs");
@@ -201,8 +203,8 @@ fn main() -> anyhow::Result<()> {
     let l1_blocks = args.next().map_or(Ok(400), |a| a.parse())?;
     let gloas = args.next().map_or(Ok(u64::MAX), |a| a.parse())?;
     anyhow::ensure!(
-        batches > 0 && (1..=30).contains(&ranges),
-        "1 <= ranges <= 30"
+        batches > 0 && (1..=SIZE).contains(&ranges),
+        "batches >= 1 and 1 <= ranges <= {SIZE}"
     );
     anyhow::ensure!(
         l1_blocks >= batches * ranges + 2,

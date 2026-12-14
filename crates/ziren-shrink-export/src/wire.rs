@@ -550,7 +550,7 @@ impl Visit for FoldOrientation {
         Ok(())
     }
 }
-macro_rules! structure { ($ty:ty {$($field:ident),* $(,)?}) => { impl Visit for $ty { fn visit(&mut self, t: &mut Tape) -> Result<()> { t.label(stringify!($ty)); $(t.label(stringify!($field)); self.$field.visit(t)?;)* Ok(()) } } }; }
+macro_rules! structure { ($ty:ty {$($field:ident),* $(,)?}) => { impl Visit for $ty { fn visit(&mut self, t: &mut Tape) -> Result<()> { t.label(stringify!($ty)); let Self { $($field),* } = self; $(t.label(stringify!($field)); $field.visit(t)?;)* Ok(()) } } }; }
 structure!(zkm_pcs::AirOpenedValues<E> { local, next });
 structure!(zkm_pcs::ChipOpenedValues<E> { preprocessed, main, permutation, quotient, local_cumulative_sum, log_degree });
 structure!(zkm_pcs::ShardOpenedValues<E> { chips });
@@ -787,13 +787,10 @@ fn visit_zerocheck(proof: &mut PartialSumcheckProof<E>, t: &mut Tape) -> Result<
             }
         }
         coefficients[omitted] = value;
-        // Round 0 is evaluated at the skip challenge; round i at the coordinate
-        // the verifier inserted in front of the earlier ones.
-        let alpha = if round == 0 {
-            point[rounds - 1]
-        } else {
-            point[rounds - 1 - round]
-        };
+        // Round 0 is evaluated at the skip challenge, `point[rounds - 1]`;
+        // round i at the coordinate the verifier inserted in front of the
+        // earlier ones.
+        let alpha = point[rounds - 1 - round];
         claim = horner(&coefficients, alpha);
     }
     if t.decoding {
@@ -969,7 +966,8 @@ impl Graph {
         let mut recipes: BTreeMap<Digest, (Digest, Digest)> = BTreeMap::new();
         // Discover only exact Keccak identities among already authenticated
         // nodes. No transcript/query-index guessing or hash truncation occurs.
-        // Decoder/EVM execution follows explicit backward references, O(nodes).
+        // The on-chain reader follows explicit backward references, O(nodes).
+        // `Profile::decode` also re-encodes the proof to check canonicity.
         for level in 0..=maximum {
             let children: Vec<_> = heights
                 .iter()

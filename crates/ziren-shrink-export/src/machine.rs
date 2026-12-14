@@ -102,23 +102,14 @@ impl Rpn {
 
 type ShrinkSC = CompactShrink<Keccak256Suite>;
 
-pub fn export(
-    directory: &Path,
-    prover: &ZKMProver<DefaultProverComponents>,
-    shrink: &ZKMReduceProof<ShrinkSC>,
-    app: &ZKMVerifyingKey,
-    trusted: &zkm_pcs::shrink::ShrinkVerifierData<Keccak256Suite>,
-    public_values: &zkm_primitives::io::ZKMPublicValues,
-    derived_sumchecks: bool,
-) -> anyhow::Result<()> {
+/// Fails if `directory`, or its nearest existing ancestor, lies inside this
+/// source tree. A relative path needs an existing ancestor.
+pub fn ensure_outside_repository(directory: &Path) -> anyhow::Result<()> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap();
-    let parent = directory
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("export needs an external parent directory"))?;
     // A missing source tree cannot contain `directory`, so the guard is skipped.
     let repository = match repository.canonicalize() {
         Ok(path) => Some(path),
@@ -137,11 +128,29 @@ pub fn export(
             "keep generated verifier data outside the repository"
         );
     }
+    Ok(())
+}
+
+pub fn export(
+    directory: &Path,
+    prover: &ZKMProver<DefaultProverComponents>,
+    shrink: &ZKMReduceProof<ShrinkSC>,
+    app: &ZKMVerifyingKey,
+    trusted: &zkm_pcs::shrink::ShrinkVerifierData<Keccak256Suite>,
+    public_values: &zkm_primitives::io::ZKMPublicValues,
+    derived_sumchecks: bool,
+) -> anyhow::Result<()> {
+    let parent = directory
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("export needs an external parent directory"))?;
+    ensure_outside_repository(directory)?;
     prover.verify_shrink_with::<ShrinkSC>(shrink, app, trusted, public_values)?;
     std::fs::create_dir_all(parent)?;
     std::fs::create_dir_all(directory)?;
     // With derived sumchecks the wire omits every sumcheck polynomial's linear
-    // coefficient and final evaluation; markers for those slots decode to the
+    // coefficient and final evaluation, the zerocheck skip message's constant
+    // coefficient (in place of its linear one), the zerocheck point's repeated
+    // skip coordinates and `y_per_chip`; markers for those slots decode to the
     // reconstructed values, which the compiler recognizes structurally.
     let profile =
         Profile::from_trusted_proof(&shrink.vk, &shrink.proof, Mode::Raw, derived_sumchecks)?;
@@ -273,7 +282,7 @@ pub fn export(
         .chain(pv.committed_value_digest.iter().flat_map(|w| w.0.iter().copied()))
         .chain(std::iter::once(pv.exit_code)).chain(pv.vk_root.iter().copied()).collect::<Vec<_>>()},
   "gkr_grinding_bits":zkm_pcs::logup_gkr::gkr_grinding_bits(),
-  "whir_config":zkm_pcs::whir::jagged::whir_config_for_profile(zkm_pcs::whir::jagged::WhirProfile::CompactShrink,21),
+  "whir_config":zkm_pcs::whir::jagged::whir_config_for_profile(zkm_pcs::whir::jagged::WhirProfile::CompactShrink,zkm_pcs::jagged_pcs::DEFAULT_LOG_STACKING_HEIGHT as usize),
   "poseidon_constants":zkm_primitives::RC_16_30.iter().map(|r|canonical(r)).collect::<Vec<_>>()});
     std::fs::write(
         directory.join("machine.json"),
