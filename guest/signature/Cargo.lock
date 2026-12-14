@@ -1864,6 +1864,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -1875,6 +1876,7 @@ dependencies = [
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -1886,6 +1888,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -3433,7 +3436,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=bf52dad99d39e0645d9569fb1951383b16d96603#bf52dad99d39e0645d9569fb1951383b16d96603"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3466,7 +3469,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=bf52dad99d39e0645d9569fb1951383b16d96603#bf52dad99d39e0645d9569fb1951383b16d96603"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
 dependencies = [
  "bincode",
  "blake3",
@@ -3486,7 +3489,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=bf52dad99d39e0645d9569fb1951383b16d96603#bf52dad99d39e0645d9569fb1951383b16d96603"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
 dependencies = [
  "bincode",
  "cfg-if",

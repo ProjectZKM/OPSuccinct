@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 metis-aggregation = { path = "../../crates/aggregation" }
 # Same Ziren branch as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "bf52dad99d39e0645d9569fb1951383b16d96603", features = ["verify"] }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d", features = ["verify"] }
 # Public values digests of the verified sub-proofs (Ziren sha256 precompile patch below).
 sha2 = "0.10"
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
@@ -36,5 +36,5 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
 [patch."https://github.com/metisl2/metis"]
-metis-da-blob = { path = "../../../metis/crates/da-blob" }
-metis-protocol = { path = "../../../metis/crates/protocol" }
+metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
