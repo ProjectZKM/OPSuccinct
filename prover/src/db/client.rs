@@ -17,6 +17,16 @@ pub struct Db {
 const REQUEST_COLUMNS: &str = "id, req_type, status, mode, start_height, end_height, batch_ids, \
      history_checkpoint_id, public_values, facts, proof, attempts, created_at, updated_at";
 
+// The statuses and the type the queries name, as SQL writes them.
+const UNREQUESTED: i16 = RequestStatus::Unrequested as i16;
+const WITNESS_GENERATION: i16 = RequestStatus::WitnessGeneration as i16;
+const PROVE: i16 = RequestStatus::Prove as i16;
+const COMPLETE: i16 = RequestStatus::Complete as i16;
+const RELAYED: i16 = RequestStatus::Relayed as i16;
+const FAILED: i16 = RequestStatus::Failed as i16;
+const CANCELLED: i16 = RequestStatus::Cancelled as i16;
+const AGGREGATION: i16 = RequestType::Aggregation as i16;
+
 /// A chain lock older than this is taken over: its holder stopped refreshing it.
 const LOCK_TIMEOUT_SECS: i64 = 120;
 
@@ -337,7 +347,7 @@ impl Db {
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3 AND end_height > $4
-                 AND status IN (0, 1, 2, 3, 4)
+                 AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE}, {RELAYED})
                  AND da_vkey = $5 AND range_vkey = $6 AND aggregation_vkey = $7 AND rollup_config_hash = $8
                  AND signature_vkey = $9
              ORDER BY start_height, id"
@@ -368,14 +378,14 @@ impl Db {
         c: &Commitments,
     ) -> Result<i64> {
         let ids: Vec<Vec<u8>> = batch_ids.iter().map(|b| b.to_vec()).collect();
-        let (n,): (i64,) = sqlx::query_as(
+        let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3
-                 AND start_height = $4 AND end_height = $5 AND batch_ids = $6 AND status = 5
+                 AND start_height = $4 AND end_height = $5 AND batch_ids = $6 AND status = {FAILED}
                  AND attempts > 0 AND history_checkpoint_id IS NOT DISTINCT FROM $7
                  AND da_vkey = $8 AND range_vkey = $9 AND aggregation_vkey = $10
-                 AND rollup_config_hash = $11 AND signature_vkey = $12",
-        )
+                 AND rollup_config_hash = $11 AND signature_vkey = $12"
+        ))
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(req_type)
@@ -398,13 +408,13 @@ impl Db {
     /// proof that failed while proving, nor an input the nodes did not serve,
     /// nor a rejection by other programs than the current ones.
     pub async fn batch_rejections(&self, batch_id: B256, c: &Commitments) -> Result<i64> {
-        let (n,): (i64,) = sqlx::query_as(
+        let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND batch_ids = $3
-                 AND status = 5 AND batch_rejected
+                 AND status = {FAILED} AND batch_rejected
                  AND da_vkey = $4 AND range_vkey = $5 AND aggregation_vkey = $6
-                 AND rollup_config_hash = $7 AND signature_vkey = $8",
-        )
+                 AND rollup_config_hash = $7 AND signature_vkey = $8"
+        ))
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(vec![batch_id.to_vec()])
@@ -422,10 +432,10 @@ impl Db {
     pub async fn next_unrequested(&self, c: &Commitments) -> Result<Option<Request>> {
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
-             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status = 0
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status = {UNREQUESTED}
                  AND da_vkey = $3 AND range_vkey = $4 AND aggregation_vkey = $5 AND rollup_config_hash = $6
                  AND signature_vkey = $7
-             ORDER BY req_type = 2 DESC, start_height, req_type, id LIMIT 1"
+             ORDER BY req_type = {AGGREGATION} DESC, start_height, req_type, id LIMIT 1"
         ))
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -439,9 +449,9 @@ impl Db {
     }
 
     pub async fn in_progress(&self) -> Result<i64> {
-        let (n,): (i64,) = sqlx::query_as(
-            "SELECT count(*) FROM requests WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN (1, 2)",
-        )
+        let (n,): (i64,) = sqlx::query_as(&format!(
+            "SELECT count(*) FROM requests WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN ({WITNESS_GENERATION}, {PROVE})"
+        ))
         .bind(self.chain_id)
         .bind(&self.settlement)
         .fetch_one(&self.pool)
@@ -486,11 +496,11 @@ impl Db {
         cycles: Option<u64>,
         prove_ms: u64,
     ) -> Result<()> {
-        sqlx::query(
-            "UPDATE requests SET status = 3, public_values = $2, facts = $3, proof = $4, cycles = $5,
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {COMPLETE}, public_values = $2, facts = $3, proof = $4, cycles = $5,
                  prove_duration_ms = $6, updated_at = now()
-             WHERE id = $1 AND status = 2",
-        )
+             WHERE id = $1 AND status = {PROVE}"
+        ))
         .bind(id)
         .bind(public_values)
         .bind(facts)
@@ -503,10 +513,10 @@ impl Db {
     }
 
     pub async fn fail(&self, id: i64, error: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE requests SET status = 5, error = $2, attempts = attempts + 1, updated_at = now()
-             WHERE id = $1 AND status IN (0, 1, 2, 3)",
-        )
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {FAILED}, error = $2, attempts = attempts + 1, updated_at = now()
+             WHERE id = $1 AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE})"
+        ))
         .bind(id)
         .bind(error)
         .execute(&self.pool)
@@ -519,11 +529,11 @@ impl Db {
     /// the same answer, so it is an attempt, and it is counted against the
     /// Batch ([`batch_rejections`](Self::batch_rejections)).
     pub async fn reject(&self, id: i64, error: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE requests SET status = 5, error = $2, attempts = attempts + 1,
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {FAILED}, error = $2, attempts = attempts + 1,
                  batch_rejected = TRUE, updated_at = now()
-             WHERE id = $1 AND status IN (0, 1, 2, 3)",
-        )
+             WHERE id = $1 AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE})"
+        ))
         .bind(id)
         .bind(error)
         .execute(&self.pool)
@@ -534,10 +544,10 @@ impl Db {
     /// Fail a request whose input could not be built. No proof was tried, so
     /// it is not an attempt: `failures` does not count it.
     pub async fn fail_input(&self, id: i64, error: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE requests SET status = 5, error = $2, updated_at = now()
-             WHERE id = $1 AND status IN (0, 1, 2, 3)",
-        )
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {FAILED}, error = $2, updated_at = now()
+             WHERE id = $1 AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE})"
+        ))
         .bind(id)
         .bind(error)
         .execute(&self.pool)
@@ -546,9 +556,9 @@ impl Db {
     }
 
     pub async fn relayed(&self, id: i64, tx: B256) -> Result<()> {
-        sqlx::query(
-            "UPDATE requests SET status = 4, relay_tx_hash = $2, updated_at = now() WHERE id = $1",
-        )
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {RELAYED}, relay_tx_hash = $2, updated_at = now() WHERE id = $1"
+        ))
         .bind(id)
         .bind(tx.as_slice())
         .execute(&self.pool)
@@ -558,10 +568,10 @@ impl Db {
 
     /// Cancel open requests that no longer matter: heights already settled.
     pub async fn cancel_settled(&self, accepted: u64) -> Result<u64> {
-        Ok(sqlx::query(
-            "UPDATE requests SET status = 6, updated_at = now()
-             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN (0, 3) AND start_height <= $3",
-        )
+        Ok(sqlx::query(&format!(
+            "UPDATE requests SET status = {CANCELLED}, updated_at = now()
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN ({UNREQUESTED}, {COMPLETE}) AND start_height <= $3"
+        ))
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(accepted as i64)
@@ -573,10 +583,10 @@ impl Db {
     /// After a restart: work that was in this process is gone. Cancel it (a
     /// restart does not count against the retry limit) so the planner asks again.
     pub async fn cancel_interrupted(&self) -> Result<u64> {
-        Ok(sqlx::query(
-            "UPDATE requests SET status = 6, error = 'interrupted by restart', updated_at = now()
-             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN (1, 2)",
-        )
+        Ok(sqlx::query(&format!(
+            "UPDATE requests SET status = {CANCELLED}, error = 'interrupted by restart', updated_at = now()
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND status IN ({WITNESS_GENERATION}, {PROVE})"
+        ))
         .bind(self.chain_id)
         .bind(&self.settlement)
         .execute(&self.pool)
