@@ -9,7 +9,7 @@ commits to.
 | Part | Where |
 | --- | --- |
 | Checks and public values | [`crates/da`](../../crates/da/src/lib.rs), on Metis `metis-da-blob` `BatchManifest::bind_replay` |
-| Guest entrypoint | [`src/main.rs`](src/main.rs) |
+| Guest entrypoint | [`src/main.rs`](../../guest/da/src/main.rs) |
 | Execution in the Ziren executor | [`host`](../../host/bin/execute_da.rs) `execute-da` |
 
 ## What it checks
@@ -86,7 +86,7 @@ Committed: `abi.encode(DaPublicValues)`, 13 words:
 | `authListCommitment` | The Manifest's, equal to the fold of the records' obligations |
 | `blobCount` | Number of blobs, `ceil(encodedLength / 126976)` |
 
-The aggregation guest ([`guest/aggregation`](../aggregation/)) checks them
+The aggregation guest ([`guest/aggregation`](aggregation.md)) checks them
 against the signature proof, the range proofs, the adjacent Batches and the
 settlement's `publishedBitmap`. The settlement profile is not part of them:
 nothing here depends on it. The BlockID domain needs no separate check: the
@@ -118,7 +118,7 @@ or proof, and proofs made for another settlement instance.
 
 Patches in this workspace (`Cargo.toml`):
 
-- `ethereum_hashing` ([`../patches/ethereum_hashing`](../patches/ethereum_hashing)):
+- `ethereum_hashing` ([`../patches/ethereum_hashing`](../../guest/patches/ethereum_hashing)):
   upstream needs `ring` on every CPU but x86_64, and `ring` does not build for
   the zkVM. The patch has the same API and always uses `sha2`.
 - KZG verification uses Ziren's patched `kzg-rs` (0.2.7) and `bls12_381`

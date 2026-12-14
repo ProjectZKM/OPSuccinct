@@ -6,7 +6,7 @@ Metis settles on Ethereum through its `L1Settlement` contract: Batches of Metis 
 | --- | --- |
 | `L1Settlement`, `HistoryRegistry`, the Metis node, the Batch format, the bridge | The [Metis repository](https://github.com/metisl2/metis) |
 | The four programs a settlement proof is made of | [`guest/`](../guest/), with their checks in [`crates/`](../crates/) |
-| The service that indexes L1, makes the proofs and submits them | [`prover/`](../prover/) |
+| The service that indexes L1, makes the proofs and submits them | [`prover/`](prover.md) |
 | An on-chain verifier of Ziren compact shrink proofs | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/) |
 
 Deposits and withdrawals are not described here: the bridge is Metis's, and its documentation covers it ([assets](https://github.com/metisl2/metis/blob/main/docs/design/contracts/assets.md), [messages](https://github.com/metisl2/metis/blob/main/docs/design/contracts/messages.md)). A settlement proof touches the bridge in one place, the Outbox checkpoint of the anchors it commits ([Public values](#public-values)).
@@ -112,7 +112,7 @@ An anchor (`StateAnchor`) is the consensus height, BlockID and state root, the e
 
 ### Proof configurations
 
-A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name. Only its upgrade authority approves one (`approveProofConfig`, through the proxy admin) and gives the current one a retirement time; at most two are accepted at a time. A rebuilt program, a new Ziren version or a changed network configuration needs a new configuration. [The prover's README](../prover/README.md#changing-the-proof-configuration) gives the steps.
+A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name. Only its upgrade authority approves one (`approveProofConfig`, through the proxy admin) and gives the current one a retirement time; at most two are accepted at a time. A rebuilt program, a new Ziren version or a changed network configuration needs a new configuration. [The prover's README](prover.md#changing-the-proof-configuration) gives the steps.
 
 The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values: the network instance, the chain ID, the execution profile, the two Hub upgrade heights, the execution height of Genesis, whether there is an Outbox and its initial domain, whether a successor domain is scheduled with its activation height and domain, and the hash of the exact text of the L1 authority. Absent values are zero. The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)).
 
@@ -120,10 +120,10 @@ The rollup configuration hash is `keccak256` over the ABI encoding of a domain t
 
 | Program | Per | Shows |
 | --- | --- | --- |
-| [DA](../guest/da/) | Batch | The blobs are the ones `blobHashesRoot` commits to, each bound to its versioned hash by a KZG opening, and they decode to exactly the records and signature obligations the Manifest commits to |
-| [Signature](../guest/signature/) | Batch | The heights the Manifest names were signed by the network: every signature of the signed records verifies, and the obligations fold to `authListCommitment` |
-| [Range](../guest/range/) | Some consecutive heights of one Batch | Replaying the records with the Metis state transition, from Genesis or the parent's state, gives the post anchor; the L1 sources the replay read are committed as History Facts |
-| [Aggregation](../guest/aggregation/) | Settlement | The proofs above verify under the committed keys and join: the Batches are contiguous from the parent anchor, the range proofs of each Batch chain to its commitments, every Batch is published in full, and every History Fact is finalized L1 history under the named checkpoint |
+| [DA](guest/da.md) | Batch | The blobs are the ones `blobHashesRoot` commits to, each bound to its versioned hash by a KZG opening, and they decode to exactly the records and signature obligations the Manifest commits to |
+| [Signature](guest/signature.md) | Batch | The heights the Manifest names were signed by the network: every signature of the signed records verifies, and the obligations fold to `authListCommitment` |
+| [Range](guest/range.md) | Some consecutive heights of one Batch | Replaying the records with the Metis state transition, from Genesis or the parent's state, gives the post anchor; the L1 sources the replay read are committed as History Facts |
+| [Aggregation](guest/aggregation.md) | Settlement | The proofs above verify under the committed keys and join: the Batches are contiguous from the parent anchor, the range proofs of each Batch chain to its commitments, every Batch is published in full, and every History Fact is finalized L1 history under the named checkpoint |
 
 DA, signature and range proofs are compressed Ziren proofs; the aggregation proof verifies them recursively and is the one L1 checks. [How a settlement proof authenticates L1 anchors](l1-anchor.md) describes the last check of the aggregation program.
 
@@ -150,7 +150,7 @@ The DA program is of the second family. Per blob it derives a point from the who
 | Groth16, PLONK | The released Ziren v2.1.0 verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
 | Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), behind the `ZirenShrinkZKMVerifier` adapter | None |
 
-The prover service makes Groth16 or PLONK aggregation proofs (`AGGREGATION_PROOF_MODE`).
+The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of `ZirenShrinkZKMVerifier` followed by the raw packet; see [the service's README](prover.md#shrink-proofs).
 
 ### Verification cost
 

@@ -103,7 +103,7 @@ What differed from the plan:
 The machine gives its GPUs only to scheduled jobs whose containers have no
 network. The service therefore ran on the host, where it reaches the nodes
 and the database, and wrote each proof request to a directory shared with
-the job ([Run](../prover/README.md#run), `spool`).
+the job ([Run](prover.md#run), `spool`).
 
 ## Steps
 

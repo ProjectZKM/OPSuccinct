@@ -1,8 +1,8 @@
 # Metis prover service
 
-Watches Metis `L1Settlement`, proves Batches with the [DA](../guest/da/),
-[signature](../guest/signature/), [range](../guest/range/) and
-[aggregation](../guest/aggregation/) guests and settles them with
+Watches Metis `L1Settlement`, proves Batches with the [DA](guest/da.md),
+[signature](guest/signature.md), [range](guest/range.md) and
+[aggregation](guest/aggregation.md) guests and settles them with
 `acceptRange`. A Postgres `requests` table is the state machine, and every
 loop iteration derives from L1 what is still missing, so a restart needs no
 in-memory state.
@@ -15,7 +15,7 @@ in-memory state.
 >   `metis_getReplayParent`, `metis_getReplayConfig`).
 > - The service has not been run end to end against this interface of the
 >   settlement. A run against an earlier one, with the same four guests, is
->   recorded in [docs/e2e.md](../docs/e2e.md). What is tested is listed under
+>   recorded in [docs/e2e.md](e2e.md). What is tested is listed under
 >   [Tests](#tests).
 > - `acceptRange` takes a proof configuration name (`PROOF_CONFIG_NAME`) and
 >   a claim: the IDs of the Batches in height order, the replay commitment,
@@ -155,7 +155,8 @@ cargo run --release -p metis-prover --bin prover
 | `spool` | Another process, through a directory: the service writes each request under `SPOOL_DIR` and reads the proof back from there |
 
 DA, signature and range proofs are compressed; the aggregation proof is
-`AGGREGATION_PROOF_MODE` (`groth16` or `plonk`). All settings:
+`AGGREGATION_PROOF_MODE` (`groth16`, `plonk` or `shrink`, see
+[shrink proofs](#shrink-proofs)). All settings:
 `cargo run -p metis-prover --bin prover -- --help`.
 
 The four ELFs are read from `DA_ELF`, `SIGNATURE_ELF`, `RANGE_ELF` and
@@ -178,7 +179,8 @@ NETWORK_PROOF_TIMEOUT_SECS=3600  # optional: give up on one proof, then retry
 ```
 
 - The network makes compressed and Groth16 proofs, so the service refuses
-  to start with `AGGREGATION_PROOF_MODE=plonk`.
+  to start with `AGGREGATION_PROOF_MODE=plonk`. With `shrink` it asks the
+  network for a compressed aggregation proof and shrinks it itself.
 - For an `https://` endpoint the SDK also reads `CA_CERT_PATH` (a private CA)
   and `DOMAIN_NAME` (server name, if not the endpoint's host). It reads
   `ZKM_PROOF_POLL_INTERVAL` (milliseconds), `SHARD_SIZE` and `MAX_PROVER_NUM`
@@ -217,6 +219,71 @@ spool-prove --backend cuda --watch /shared/spool
   SDK version under `~/.zkm/circuits`, present beforehand when the job
   cannot download them.
 - The service still sets the programs up locally, for their keys.
+
+## Shrink proofs
+
+With `AGGREGATION_PROOF_MODE=shrink` the settlement is proven for the
+[Solidity shrink verifier](../contracts/ziren-shrink-verifier/) instead of
+Groth16 or PLONK:
+
+1. The backend makes a compressed proof of the aggregation (a spooled
+   request of kind `compressed`).
+2. The service shrinks it in its own process, on its CPUs, to a
+   `CompactShrink<Keccak256Suite>` proof and verifies that natively.
+3. It encodes the proof as a raw packet of its wire profile, with derived
+   sumchecks, and stores it.
+4. `acceptRange` gets the four selector bytes of `ZirenShrinkZKMVerifier`
+   (`0xf7f1a72c`) followed by the packet.
+
+The settlement's `rangeVerifier` must reach a `ZirenShrinkZKMVerifier` built
+for the aggregation program: directly, or through a `ZKMVerifierGateway`
+holding its route. The verifier pins the aggregation key and the proof's
+shape, so it is built from one shrink proof of that program. With
+`SHRINK_EXPORT_DIR` set, the service leaves every shrink proof there as
+`shrink.bin`, `application_vk.bin` and `public_values.bin`:
+
+```sh
+cargo run --release -p ziren-shrink-export --features machine --example export_fixture -- \
+  replay $SHRINK_EXPORT_DIR $WORK/proof --derived
+```
+
+Then build and deploy as from step 3 of
+[the reproduction](development.md#3-build-the-verifier). Until the
+verifier is deployed and routed, `acceptRange` would revert and the service
+does not send it; the proof stays stored and the service tries again on every
+pass of its loop.
+
+- The shrink runs where the service runs, whatever the backend. One
+  aggregation proof took 8 to 13 minutes on 48 CPU threads.
+- The native check uses the proof's own shrink key, so it checks the proof
+  and not the key. The approved key is the one the deployed verifier pins.
+- The mock backend has no shrink proof: the service refuses to start with
+  `PROVER_BACKEND=mock` and this mode.
+- The log line `shrunk` carries the duration, the packet size and the
+  profile ID.
+
+### What does not work yet
+
+The proof verifies on chain, but the settlement cannot be sent as one
+ordinary transaction. Measured on a local L1 (geth, one Batch, the verifier
+behind a `ZKMVerifierGateway`):
+
+| | Measured | Limit |
+|---|---|---|
+| Packet | 246,750 bytes | |
+| `acceptRange` transaction | about 247 KB | 131,072 bytes, geth's transaction pool |
+| `verify` on the verifier alone | 15,940,199 gas | 16,777,216 gas a transaction |
+| `acceptRange` through the gateway | needs a limit of about 17.3M gas | 16,777,216 gas a transaction |
+
+- The node refuses the transaction for its size before it runs. The
+  zero-run and depth-first transports of the verifier make the packet
+  smaller, about 222 KB and 213 KB; the service applies neither, and
+  neither reaches the limit.
+- Called with a higher gas limit (`eth_call`), `acceptRange` succeeds: the
+  proof, the route and the claim are right, and only the two limits stand
+  in the way.
+- Deploying the verifier took 928M gas over 37 kernel contracts on that L1,
+  which prices contract creation after its last fork far above earlier ones.
 
 ## Changing the proof configuration
 

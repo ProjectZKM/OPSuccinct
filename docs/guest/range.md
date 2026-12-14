@@ -5,24 +5,25 @@ Batch, from an accepted state, gives a post-state.
 It runs the Metis state transition (`metis-execution-stf` `RangeReplay`): the
 consensus transition, the EVM execution of NORMAL blocks, and the L1 source
 updates. It checks no signature: it commits the signature obligations of the
-heights it replayed, which the [signature guest](../signature/) proves signed.
-It commits `RangePublicValues` for the [aggregation guest](../aggregation/).
+heights it replayed, which the [signature guest](signature.md) proves signed.
+It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
 
 > **Not production-ready.**
 >
-> - Both `Cargo.toml` files patch the Metis crates to a local `../metis`
->   checkout of the multi-Batch settlement branch.
+> - Both `Cargo.toml` files patch the Metis crates to the multi-Batch
+>   settlement branch (`feat/multi-batch-settlement-v2` of
+>   `felicityin/metis`), which Metis `main` does not hold yet.
 > - A range proof does not show that its L1 sources are finalized, nor that
 >   its records are signed. It is sound only with the aggregation guest, which
 >   authenticates the sources under a registered checkpoint (see
->   [L1 anchor authentication](../../docs/l1-anchor.md)) and requires a
+>   [L1 anchor authentication](../l1-anchor.md)) and requires a
 >   signature proof of the same obligations.
 
 | Part | Where |
 | --- | --- |
 | Input, replay and public values | [`crates/range`](../../crates/range/src/lib.rs) |
 | Inputs from a Metis history archive | [`crates/range/src/archive.rs`](../../crates/range/src/archive.rs) (feature `archive`) |
-| Guest entrypoint | [`src/main.rs`](src/main.rs) |
+| Guest entrypoint | [`src/main.rs`](../../guest/range/src/main.rs) |
 | Execution in the Ziren executor | [`host`](../../host/bin/execute_range.rs) `execute-range` |
 
 ## Where a range starts

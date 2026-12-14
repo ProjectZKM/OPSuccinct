@@ -3,12 +3,12 @@
 One Ziren proof per Metis Batch. The records a Batch carries on L1 are
 unsigned; this program proves that every signature obligation of the Batch's
 heights is met, and commits the Batch's 208-byte journal for the
-[aggregation guest](../aggregation/).
+[aggregation guest](aggregation.md).
 
 | Part | Where |
 | --- | --- |
 | Input, checks and journal | [`crates/signature`](../../crates/signature/src/lib.rs), on Metis `metis-protocol` `SignatureBatchVerifier` |
-| Guest entrypoint | [`src/main.rs`](src/main.rs) |
+| Guest entrypoint | [`src/main.rs`](../../guest/signature/src/main.rs) |
 | Execution in the Ziren executor | [`host`](../../host/bin/execute_signature.rs) `execute-signature` |
 
 ## What it checks

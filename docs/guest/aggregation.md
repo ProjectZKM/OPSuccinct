@@ -17,7 +17,7 @@ named proof configuration.
 >   for a branch into an arbitrary historical state, so opening the facts
 >   there would take a node that keeps historical states, downloading whole
 >   states from it and building the branches. See
->   [Why the execution chain](../../docs/l1-anchor.md#why-the-execution-chain).
+>   [Why the execution chain](../l1-anchor.md#why-the-execution-chain).
 
 | Part | Where |
 | --- | --- |
@@ -25,7 +25,7 @@ named proof configuration.
 | L1 history authentication | [`crates/aggregation/src/history.rs`](../../crates/aggregation/src/history.rs) |
 | Batch publications | [`crates/aggregation/src/publication.rs`](../../crates/aggregation/src/publication.rs) |
 | History witness from node responses | [`crates/aggregation/src/witness.rs`](../../crates/aggregation/src/witness.rs) (feature `witness`) |
-| Guest entrypoint | [`src/main.rs`](src/main.rs) |
+| Guest entrypoint | [`src/main.rs`](../../guest/aggregation/src/main.rs) |
 | Execution in the Ziren executor | [`host`](../../host/bin/execute_aggregation.rs) `execute-aggregation` |
 
 ## What it checks
@@ -79,7 +79,7 @@ profile upgrade settle separately.
 ## L1 history
 
 The whole path, from the replay to the contract, is in
-[L1 anchor authentication](../../docs/l1-anchor.md).
+[L1 anchor authentication](../l1-anchor.md).
 
 A fact is `slot ‖ Beacon block root ‖ execution block hash` (72 bytes, the slot
 big-endian; the fields of Metis `metis-da range-input` facts). It names an L1
@@ -183,12 +183,12 @@ Tested on synthetic tries and on `eth_getProof` responses of anvil.
 The fold tags are `METIS_BATCHES_V1` and `METIS_REPLAYS_V1`. The contract
 takes `batch` and `replay` from the prover's claim and builds the same bytes.
 
-The range proofs come from the [range guest](../range/), whose public values
+The range proofs come from the [range guest](range.md), whose public values
 are `RangePublicValues`: network, instance, profile, BatchID, rollup config
 hash, start and end heights, accumulator before and after, obligations
 commitment before and after, History Facts digest, first Gloas slot, parent
 and post anchors. The signature proofs come from the
-[signature guest](../signature/).
+[signature guest](signature.md).
 
 ## Input
 
