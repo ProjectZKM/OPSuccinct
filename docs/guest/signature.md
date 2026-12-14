@@ -5,6 +5,10 @@ unsigned; this program proves that every signature obligation of the Batch's
 heights is met, and commits the Batch's 208-byte journal for the
 [aggregation guest](aggregation.md).
 
+A height has two signed obligations, the winning Bid by its sequencer's key
+and the block by the validator's key, and one proof of possession per key
+reveal of its candidate.
+
 | Part | Where |
 | --- | --- |
 | Input, checks and journal | [`crates/signature`](../../crates/signature/src/lib.rs), on Metis `metis-protocol` `SignatureBatchVerifier` |
@@ -18,7 +22,7 @@ Per height, in order:
 - the record is of the journal's network and source protocol profile, at the
   next height, the child of the previous BlockID starting at `parentBlockID`;
 - its Open, Selection and body are the ones its header commits to;
-- the winning Bid is signed by the given sequencer key and the result by the
+- the winning Bid is signed by the given sequencer key and the block by the
   given validator key. A key must have the KeyID its obligation names, and
   the algorithms are those the source profile allows;
 - every key-reveal sidecar opens the reveal the candidate commits to, with
@@ -49,7 +53,7 @@ as `signatureVkeyCommitment`.
 
 `write(&SignatureInput)`: the journal to prove, and per height the unsigned
 record (SSZ `ReplayInputs`), the sequencer's and the validator's SSZ
-`SigningKey`, the signatures (Bid, then result) and the
+`SigningKey`, the two signatures (Bid, then block) and the
 SSZ `KeyRevealSidecar`s in candidate order.
 `HeightInput::from_signed_record` builds a height from the signed record a
 node archives.
@@ -58,7 +62,7 @@ Committed raw, 208 bytes (Metis `SignaturePublicValues`): `networkInstanceID`,
 `sourceProfileID`, `signatureProfileID`, `startHeight` and `endHeight` as 8
 big-endian bytes each, `parentBlockID`, `lastBlockID`, `authListCommitment`.
 
-## Build
+## Build and run
 
 ```sh
 guest/build.sh signature

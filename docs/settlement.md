@@ -33,7 +33,7 @@ sequenceDiagram
     participant N as Metis node
     participant V as Ziren verifier
 
-    D->>S: publishDA(manifest, offset, rangeProof), blobs in the transaction
+    D->>S: publishDA(manifest, offset, proof of the blob hashes), blobs in the transaction
     Note over S: authenticate the blobs against blobHashesRoot,<br/>set their positions in publishedBitmap[batchID]
     H-->>H: a finalized Beacon block is registered as a checkpoint
     P->>S: index BatchRegistered, DAPublished, the Accepted cursor
@@ -86,13 +86,18 @@ function acceptRange(bytes32 configName, SettlementClaim calldata claim, bytes c
 
 `acceptRange` ([`L1Settlement.sol`](https://github.com/metisl2/metis/blob/main/contracts/contracts/l1/L1Settlement.sol)) is called by an authorized prover. It:
 
-1. Requires every listed BatchID to be registered (`publishedBitmap[id] != 0`).
-2. Folds the IDs into one commitment: the ID itself for one Batch, and for several `chainDigest(BATCHES_TAG, previous, next)` from left to right.
-3. Builds the public values from its own state and the claim ([below](#public-values)).
-4. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier it was deployed with.
-5. Stores `claim.post` as the accepted anchor and emits `RangeAccepted` and `BatchesAccepted(accepted, batches)`.
+1. Requires `claim.post` to follow its current anchor: the consensus height advances, the execution height does not go back nor advance more than the consensus height, an unchanged execution height keeps the execution state and the Outbox, and the Outbox is of the configured domain and loses nothing.
+2. Requires `claim.historyCheckpointID` to be registered in `HistoryRegistry`.
+3. Requires the configuration named by `configName` to be accepted.
+4. Requires every listed BatchID to be registered (`publishedBitmap[id] != 0`).
+5. Folds the IDs into one commitment: the ID itself for one Batch, and for several `chainDigest(BATCHES_TAG, previous, next)` from left to right.
+6. Builds the public values from its own state and the claim ([below](#public-values)).
+7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier it was deployed with.
+8. Stores `claim.post` as the accepted anchor and emits `RangeAccepted` and `BatchesAccepted(accepted, batches)`.
 
-The first step is needed because the fold alone does not fix the list: `[a, b, c]`, `[H(a, b), c]` and `[H(H(a, b), c)]` give the same commitment. Only the list of registered IDs passes, so the list in `BatchesAccepted` is the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them.
+Any of these that fails, a rejected proof included, reverts with `InvalidRange`.
+
+Step 4 is needed because the fold alone does not fix the list: `[a, b, c]`, `[H(a, b), c]` and `[H(H(a, b), c)]` give the same commitment. Only the list of registered IDs passes, so the list in `BatchesAccepted` is the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them.
 
 That every listed Batch is published in full is not checked by the transaction. The aggregation program proves it, from `publishedBitmap` in the settlement's storage at the checkpoint's L1 block.
 
@@ -112,7 +117,7 @@ An anchor (`StateAnchor`) is the consensus height, BlockID and state root, the e
 
 ### Proof configurations
 
-A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name. Only its upgrade authority approves one (`approveProofConfig`, through the proxy admin) and gives the current one a retirement time; at most two are accepted at a time. A rebuilt program, a new Ziren version or a changed network configuration needs a new configuration. [The prover's README](prover.md#changing-the-proof-configuration) gives the steps.
+A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name. Only its upgrade authority approves one (`approveProofConfig`, through the proxy admin) and gives the current one a retirement time; at most two are accepted at a time. A rebuilt program, a new Ziren version or a changed network configuration needs a new configuration. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
 
 The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values: the network instance, the chain ID, the execution profile, the two Hub upgrade heights, the execution height of Genesis, whether there is an Outbox and its initial domain, whether a successor domain is scheduled with its activation height and domain, and the hash of the exact text of the L1 authority. Absent values are zero. The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)).
 
@@ -150,11 +155,11 @@ The DA program is of the second family. Per blob it derives a point from the who
 | Groth16, PLONK | The released Ziren v2.1.0 verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
 | Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), behind the `ZirenShrinkZKMVerifier` adapter | None |
 
-The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of `ZirenShrinkZKMVerifier` followed by the raw packet; see [the service's README](prover.md#shrink-proofs).
+The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of `ZirenShrinkZKMVerifier` followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
 
 ### Verification cost
 
-Settlements on a local devnet (Osaka, 2026-12-11), with Batches of one or two heights and no Outbox:
+Settlements on a local devnet (2026-12-11), with Batches of one or two heights and no Outbox:
 
 | Settlement | Verifier | Gas | Calldata |
 | --- | --- | --- | --- |
@@ -163,14 +168,14 @@ Settlements on a local devnet (Osaka, 2026-12-11), with Batches of one or two he
 | 1 Batch | Development fixture, no proof verified | 1,090,547 | 644 bytes |
 | 3 Batches, one `acceptRange` | Development fixture | 1,013,325 | 708 bytes |
 
-The gas is that of the whole transaction. Each further Batch adds 32 bytes of calldata and one storage read; the proof does not grow.
+The gas is that of the whole transaction. Each further Batch adds 32 bytes of calldata and one storage read; the proof does not grow. A devnet that runs Gloas is past Osaka on its execution chain, and its gas is not Osaka's: a Groth16 settlement that took 1,288,193 gas on such a devnet took 507,750 on an Osaka node ([measurement](e2e.md#gas-under-osaka)).
 
-The compact shrink verifier used **15,817,400 gas** for a small test program, including the 3,433,032 calldata gas of its 219 KB packet, on a local Osaka node enforcing the 16,777,216-gas transaction cap. It has not been measured on a settlement proof. [Its README](../contracts/ziren-shrink-verifier/README.md) breaks the figure down.
+The compact shrink verifier used **15,817,400 gas** for a small test program, including the 3,433,032 calldata gas of its 219 KB packet, on a local Osaka node enforcing the 16,777,216-gas transaction cap. That is the verifier called directly. A settlement reaches it through `L1Settlement`, a gateway and the adapter, and there a settlement proof did not fit: its `acceptRange` used 17,061,441 gas, above the cap, and is 247,396 bytes, more than a node's transaction pool takes ([measurement](e2e.md#the-shrink-mode-of-the-service)). [Its README](../contracts/ziren-shrink-verifier/README.md) breaks the figure down.
 
 Not measured: publication (`publishDA`) at representative Batch sizes, proving time and cost of full Batches, and a settlement on a network with an Outbox.
 
 ## Settling several Batches
 
-Publication continues with every Batch; acceptance need not follow each one. One `acceptRange` settles any number of contiguous Batches, at the proving cost of all of them and the L1 cost of one verification. The service settles once `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs, or the oldest has waited `MAX_SETTLEMENT_DELAY`, and takes at most `MAX_SETTLEMENT_BATCHES`.
+Publication continues with every Batch; acceptance need not follow each one. One `acceptRange` settles any number of contiguous Batches, at the proving cost of all of them and the L1 cost of one verification. The service settles once `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs of the first were complete, and takes at most `MAX_SETTLEMENT_BATCHES`.
 
 The contract sets no limit on the number of Batches. Two things bound it in practice: proving capacity, since every Batch needs its own DA, signature and range proofs, and the Metis node, which serves the Manifests of one settlement to its peers in a single reply of about 204 at most.

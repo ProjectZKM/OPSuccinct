@@ -25,8 +25,8 @@ cargo test --locked -p ziren-shrink-export --lib
 
 ## 2. Make a shrink proof
 
-Pick one source. Both write `machine/`, `raw.bin` and `statement.json` to
-`$WORK/proof` and run Ziren's native verifier first.
+Pick one source. Each writes `machine/`, `raw.bin` and `statement.json` to
+`$WORK/proof` and runs Ziren's native verifier first.
 
 **A small guest** (proves from scratch; `10` is the guest's `u32` input):
 
@@ -43,6 +43,15 @@ EthProofs worker output, with its `proof.bin`, `public_values.bin` and the
 cargo run --release -p ziren-shrink-export --features machine --example export_fixture -- \
   shrink /path/to/proof.bin /path/to/program.elf /path/to/public_values.bin \
   $WORK/proof --derived
+```
+
+**A saved shrink proof**: a directory with `shrink.bin`,
+`application_vk.bin` and `public_values.bin`, as the two sources above and
+the prover service (`SHRINK_EXPORT_DIR`) leave. Nothing is proven:
+
+```sh
+cargo run --release -p ziren-shrink-export --features machine --example export_fixture -- \
+  replay /path/to/saved $WORK/proof --derived
 ```
 
 The example derives the verifier data from the proof's own key. That is fine for
@@ -94,6 +103,8 @@ geometry does not guarantee identical gas for every packet or guest build.
   `build-native.py` to reproduce a previous build's boundaries and bytecode.
 - **Comparing acceptance**: `export_fixture verify-packet <fixture> <packet> --derived`
   runs Ziren's native verifier on any profile packet, for example a modified one.
+  It prints `native-accepted`, `native-rejected` or `decode-rejected`, and
+  exits 1 unless the packet is accepted.
 
 ## Export from your own host
 
@@ -139,7 +150,8 @@ WIRE_FIXTURE=$WORK/proof NATIVE_BUILD=$WORK/build \
 ```
 
 For more differential checks against independent checkpoint vectors, run
-`contracts/ziren-shrink-verifier/native/run-tests.py` and drop `--skip-checkpoints`.
+`contracts/ziren-shrink-verifier/native/run-tests.py --build $WORK/build --fixtures $WORK/proof`,
+and run `measure.py` of step 4 without `--skip-checkpoints`.
 
 How the proof is used in a Metis settlement is described in [settlement.md](settlement.md). Groth16 and PLONK
 proofs are verified by the released Ziren v2.1.0 verifiers in

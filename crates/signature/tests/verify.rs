@@ -3,7 +3,8 @@
 //! heights with key reveals, whose journal is Metis's
 //! vector `spec/testvectors/da/signature-public-values.json`) and
 //! `TestInvalidKeyReveal.json.gz` (a height whose candidate has a key reveal
-//! with an invalid proof of possession), both of metis fcc4a12.
+//! with an invalid proof of possession), both of the Metis revision
+//! `Cargo.lock` pins.
 use alloy_primitives::{B256, hex};
 use metis_protocol::{
     BlockIDDomain, Hash, HeaderRoot, derive_block_id,

@@ -91,7 +91,8 @@ against the signature proof, the range proofs, the adjacent Batches and the
 settlement's `publishedBitmap`. The settlement profile is not part of them:
 nothing here depends on it. The BlockID domain needs no separate check: the
 Manifest fixes `parentBlockId` and `lastBlockId`, and another domain derives
-other BlockIDs, so the chain would not end at `lastBlockId`.
+other BlockIDs, so the chain would not end at `lastBlockId`. Aggregation
+still requires one domain across the Batches of a settlement.
 
 ## Build and run
 

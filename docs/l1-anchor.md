@@ -97,8 +97,7 @@ slot big-endian. Sorted facts therefore order by slot. The range proof commits
 the digest of its sorted list (`historyFactsDigest`). The aggregation guest
 checks each list against its digest, merges the lists and removes duplicates.
 
-The fields are those of Metis `metis-da range-input` facts. The encoding and
-the digest are defined by these programs: only the range and aggregation
+The encoding and the digest are defined by these programs: only the range and aggregation
 programs read them, and the digest is not an L1 public value.
 
 The range guest also commits `gloasSlot`, the first Gloas slot of L1: the
@@ -284,9 +283,9 @@ On Metis `source-history`, in the Ziren executor:
 
 The checkpoint's execution header, the first of the chain above, also gives
 the L1 state root. The aggregation guest uses it once more: it proves there
-that every Batch of the settlement is registered and published in
+that every blob of every Batch of the settlement is published in
 `L1Settlement`'s storage, so `acceptRange` needs no Manifest. See
-[Registrations and publications](guest/aggregation.md#registrations-and-publications).
+[Publications](guest/aggregation.md#publications).
 For this the checkpoint must not be older than the last publication either.
 
 ## Witness and cost

@@ -48,8 +48,7 @@
 //!
 //! Metis defines the checkpoint ID (`HistoryRegistry.sol`). The History Facts
 //! encoding and digest are defined here, since only the range and aggregation
-//! programs read them. [`Fact::encode`] holds the fields of Metis
-//! `metis-da range-input` facts.
+//! programs read them.
 use alloy_primitives::{B256, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, ensure};

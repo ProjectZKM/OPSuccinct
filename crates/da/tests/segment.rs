@@ -1,8 +1,8 @@
 //! Metis test vectors `spec/testvectors/da/segment` (one record in one Zstd
 //! segment in one blob, with the challenge and evaluation Metis's Go
 //! publisher computed) and `spec/testvectors/da/pair` (two records over two
-//! blobs), both of metis fcc4a12. KZG commitments and proofs come from
-//! `c-kzg`.
+//! blobs), both of the Metis revision `Cargo.lock` pins. KZG commitments and
+//! proofs come from `c-kzg`.
 use alloy_primitives::B256;
 use alloy_sol_types::SolValue;
 use metis_da::{DaInput, DaPublicValues, Manifest, blob_hashes, kzg_witness, verify};

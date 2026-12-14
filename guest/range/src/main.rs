@@ -4,8 +4,7 @@
 //!
 //! Output: `abi.encode(RangePublicValues)`.
 //!
-//! Not production-ready: the rollup config hash and History Facts encodings
-//! are drafts.
+//! Not production-ready: the History Facts encoding is a draft.
 #![no_main]
 zkm_zkvm::entrypoint!(main);
 

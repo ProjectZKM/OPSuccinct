@@ -1,14 +1,18 @@
 # End-to-end run with real proofs
 
 A record of settling Metis Batches on a local L1 devnet with real Ziren
-proofs, made on a GPU and verified on chain by the Groth16 verifier.
+proofs, made on a GPU and verified on chain: by the Groth16 verifier in the
+settlements that were sent, by the shrink verifier in the ones that were
+tried.
 
 [Result](#result) is the run of 2026-12-10: four programs (DA, signature,
 range, aggregation), a settlement that takes a claim and the name of a proof
 configuration, and Blob coverage checked in the proof. Where a case was run
 more than once, only the latest run is recorded.
-[A full Batch](#a-full-batch) is of an earlier devnet of the same day, and
-[Earlier measurements](#earlier-measurements) of 2026-12-09.
+[A full Batch](#a-full-batch) is of an earlier devnet of the same day,
+[Earlier measurements](#earlier-measurements) of 2026-12-09, and
+[The shrink mode of the service](#the-shrink-mode-of-the-service) of
+2026-12-14.
 
 ## Result
 
@@ -31,6 +35,10 @@ configuration name 32, claim 416, offset and length of the proof 64, Groth16
 proof 260, padded to 288. The signed transaction (type 2) is 912 bytes.
 Settlements B and C start their range proofs from the accepted height
 (`metis_getReplayParent`).
+
+That is the claim of the settlement then, which named the Batches by one
+commitment. The claim now lists the Batch IDs, so the calldata grows by 32
+bytes a Batch: the run of 2026-12-14 has that claim.
 
 The gas is that of the devnet's fork, which is past Osaka; see
 [Gas under Osaka](#gas-under-osaka).
@@ -94,7 +102,7 @@ What differed from the plan:
 | Part | What ran |
 | --- | --- |
 | L1 | geth v1.17.11 and Prysm (`develop-minimal-6272efe`), two nodes each, minimal preset, 2 s slots, Gloas at slot 128 |
-| Metis | Contracts and node of the branch this repository's `[patch]` points to; a standalone node serving the replay RPC, with the signed records |
+| Metis | Contracts and node of the settlement branch as it was that day; a standalone node serving the replay RPC, with the signed records |
 | Prover service | `prover`, release build, `PROVER_BACKEND=spool`, `AGGREGATION_PROOF_MODE=groth16`, `L1_BLOCK_TAG=finalized` |
 | Proofs | Ziren SDK v2.1.0, `spool-prove --backend cuda --watch`, in a container of `ghcr.io/projectzkm/ziren-gpu:6e9bdda-6dfbec03` with one RTX 5090 and 10 CPUs |
 | Verifier | `ZKMVerifierGroth16` of zkm-contracts v2.1.0, `VERIFIER_HASH` `0x54ee6d74…958f` |
@@ -244,15 +252,18 @@ By any run:
 - A multisig or timelock as upgrade owner with the real verifier.
 - reth as the L1 execution node.
 - The proving network backend.
+- A Groth16 settlement with the claim that lists the Batch IDs.
+- A settlement in shrink mode sent as a transaction: see
+  [The shrink mode of the service](#the-shrink-mode-of-the-service).
 
 ## Earlier measurements
 
 The two sections below are of 2026-12-09, with three programs (no signature
 program) and signed records in the Blobs. They use the settlement of a full
-Batch made then, which took 1,288,193 gas on the devnet. They were not
-measured again.
+Batch made then, which took 1,288,193 gas on the devnet: not the one of
+[A full Batch](#a-full-batch). They were not measured again.
 
-## Gas under Osaka
+### Gas under Osaka
 
 The devnet's execution chain is past Osaka: its blocks carry a block access
 list (`blockAccessListHash`). The gas figures of this record are that fork's
@@ -266,7 +277,7 @@ the block before it: the same claim and Groth16 proof, with a
 devnet. The contract built the same 960 bytes of public values as the proof
 commits.
 
-## Settling with the shrink verifier
+### Settling with the shrink verifier
 
 The same settlement was tried with the native shrink verifier in place of
 Groth16, on the local Osaka node of the section above:
@@ -294,13 +305,14 @@ call on the way to the verifier (`L1Settlement`, gateway, adapter, terminal)
 keeps a 64th of the gas back, and each copies the packet.
 
 So the shrink verifier fits the cap only when called directly. Behind the
-gateway and the adapter, as `L1Settlement` reaches it, it is about 0.6
-million gas over.
+gateway and the adapter, as `L1Settlement` reaches it, the smallest gas
+limit is about 0.6 million (zero-run) to 0.9 million (raw) above the cap.
 
-### The shrink mode of the service
+## The shrink mode of the service
 
-A later run settled one Batch (heights 1..=2) on a devnet with the service
-in `AGGREGATION_PROOF_MODE=shrink`: geth as the L1, the Ziren revision
+A run of 2026-12-14 proved one Batch (heights 1..=2) on a devnet with the
+service in `AGGREGATION_PROOF_MODE=shrink` and simulated its settlement;
+the transaction was not sent. It ran geth as the L1, the Ziren revision
 `7d69506d`, the GPU server of the same revision for the compressed proofs,
 and the shrink on 48 CPU threads of the service's host. The verifier was
 built from the proof the service exported (`SHRINK_EXPORT_DIR`) and put
@@ -330,8 +342,8 @@ The gas used is from `eth_simulateV1`; the smallest limit is searched with
 
 - geth's transaction pool takes at most 131,072 bytes a transaction and
   refuses this one before it runs.
-- `acceptRange` uses 284,225 gas more than the 16,777,216 cap and needs a
-  limit 491,500 above it. The settlement, the gateway and the adapter add
+- `acceptRange` uses 284,225 gas more than the 16,777,216 cap, and the
+  smallest gas limit it succeeds with is 491,500 above the cap. The settlement, the gateway and the adapter add
   1,247,913 gas to the verifier's own.
 
 Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so

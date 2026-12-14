@@ -1,7 +1,7 @@
 //! Range replay of Metis test vectors `spec/testvectors/source-history.tar.gz`
 //! (heights 1..=5 from Genesis, with a source switch at 4) and
 //! `gloas-history.tar.gz` (the same over an L1 that activates Gloas), both of
-//! metis fcc4a12.
+//! the Metis revision `Cargo.lock` pins.
 use alloy_primitives::B256;
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result};

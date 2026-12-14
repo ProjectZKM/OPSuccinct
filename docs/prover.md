@@ -13,9 +13,11 @@ in-memory state.
 >   `acceptRange(bytes32 configName, SettlementClaim, bytes)` and named proof
 >   configurations (`proofConfigs`), and a Metis node with the replay RPC (`metis_getReplayInput`, `metis_getReplayWitness`,
 >   `metis_getReplayParent`, `metis_getReplayConfig`).
-> - The service has not been run end to end against this interface of the
->   settlement. A run against an earlier one, with the same four guests, is
->   recorded in [docs/e2e.md](e2e.md). What is tested is listed under
+> - No `acceptRange` has been sent against this interface of the settlement.
+>   The service has proven one Batch against it and simulated the settlement,
+>   in [shrink mode](e2e.md#the-shrink-mode-of-the-service); the Groth16
+>   settlements recorded in [docs/e2e.md](e2e.md) were sent against an
+>   earlier one, with the same four guests. What is tested is listed under
 >   [Tests](#tests).
 > - `acceptRange` takes a proof configuration name (`PROOF_CONFIG_NAME`) and
 >   a claim: the IDs of the Batches in height order, the replay commitment,
@@ -49,9 +51,10 @@ in-memory state.
 
 ## Loop
 
-Every `LOOP_INTERVAL` seconds:
+Every `LOOP_INTERVAL` seconds, after refreshing its
+[lock](#one-service-per-settlement):
 
-1. **Index L1** (`src/l1.rs`): `BatchRegistered(batchID, manifest)`,
+1. **Index L1** (`prover/src/l1.rs`): `BatchRegistered(batchID, manifest)`,
    `DAPublished(batchID, offset, count)` and `HistoryRegistry`
    `CheckpointRegistered`, up to `L1_BLOCK_TAG`. A publication is the blob
    transaction that emitted `DAPublished`: its blobs are the Batch's at
@@ -67,8 +70,10 @@ Every `LOOP_INTERVAL` seconds:
 4. **Ask for proofs**: per frontier Batch one DA proof, one signature proof
    and range proofs of at most `RANGE_PROOF_HEIGHTS` heights over it.
 5. **Ask for an aggregation** once `MIN_SETTLEMENT_BATCHES` leading Batches
-   have all their proofs (or the oldest has waited `MAX_SETTLEMENT_DELAY`),
-   naming the latest registered checkpoint. It waits while that checkpoint is
+   have all their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs
+   of the first of them were complete, or at once when the group ends at a
+   profile change and cannot grow. It names the latest registered
+   checkpoint, or `HISTORY_CHECKPOINT_ID` if that is set. It waits while that checkpoint is
    older than the newest L1 source the range proofs used, or than the
    publication that completed the bitmap of one of the Batches: the proof
    reads the bitmaps in the state the checkpoint proves, its own block's
@@ -86,6 +91,9 @@ Every `LOOP_INTERVAL` seconds:
    sent. In mock mode the configuration's four values are not compared, and
    the pair `(values, keccak256(values))` is first pinned on
    `DevelopmentProofFixtures`, which is the settlement's verifier there.
+   A sent `acceptRange` whose receipt has not come is waited for over the
+   next passes, for 10 minutes, before it is sent again. An aggregation that
+   does not start at the cursor is cancelled.
 
 A request whose proof fails `MAX_ATTEMPTS` times is not asked again; an
 aggregation is counted under its checkpoint, so a later checkpoint starts
@@ -100,10 +108,20 @@ the same answer. After `MAX_ATTEMPTS` rejections the Batch is passed over for
 another one registered at the same height on the same parent, if there is
 one. No other failure passes a Batch over.
 A restart cancels the requests that were running (not counted as failures).
-Every query filters on the four program keys and the rollup configuration
-hash, so upgrading a program retires the old rows and their failure counts.
+Requests are planned, counted and started under the four program keys and
+the rollup configuration hash, so upgrading a program retires the old rows
+and their failure counts.
 An aggregation proof stored under another `AGGREGATION_PROOF_MODE` is
 cancelled when the service comes to send it, and asked for again.
+
+### One service per settlement
+
+One service runs per settlement contract and database. It holds a lock in
+the database (`chain_locks`), owned by its process, and refreshes it at the
+start and the end of every pass. A second service stops at startup with
+"another prover holds the lock", and one whose lock was taken stops in its
+next pass. A lock not refreshed for 120 seconds can be taken over. A stopped
+service does not release its lock, so start the next one 120 seconds later.
 
 ## Proofs of a settlement
 
@@ -179,8 +197,11 @@ The network backend needs:
 PROVER_BACKEND=network
 ENDPOINT=https://...             # gRPC endpoint of the proving network
 FLEET_TOKEN_FILE=/path/to/token  # user token, sent with every request
-NETWORK_PROOF_TIMEOUT_SECS=3600  # optional: give up on one proof, then retry
 ```
+
+`NETWORK_PROOF_TIMEOUT_SECS` (unset: no limit) gives up on one proof, which
+is then asked for again. It applies to the network, cpu, cuda and spool
+backends, and does not bound the shrink the service runs itself.
 
 - The network makes compressed and Groth16 proofs, so the service refuses
   to start with `AGGREGATION_PROOF_MODE=plonk`. With `shrink` it asks the
@@ -203,7 +224,6 @@ nodes and the database; the job proves:
 ```sh
 PROVER_BACKEND=spool
 SPOOL_DIR=/shared/spool          # seen by the service and by the job
-NETWORK_PROOF_TIMEOUT_SECS=3600  # optional: withdraw an unanswered request
 ```
 
 ```sh
@@ -258,8 +278,8 @@ does not send it; the proof stays stored and the service tries again on every
 pass of its loop.
 
 - The shrink runs where the service runs, whatever the backend. One
-  aggregation proof took 455 s on 48 CPU threads in the last run, 493 s and
-  803 s in the two before it. The packet is 246,750 bytes.
+  aggregation proof took 455 s on 48 CPU threads, and the packet is
+  246,750 bytes ([run](e2e.md#the-shrink-mode-of-the-service)).
 - The native check uses the proof's own shrink key, so it checks the proof
   and not the key. The approved key is the one the deployed verifier pins.
 - The mock backend has no shrink proof: the service refuses to start with
@@ -300,15 +320,23 @@ rollup config hash, and needs a new configuration:
 
 ## Database
 
-Migrations in `migrations/` run at startup. `02_claim_settlement.sql` adds
-the signature program's key to `requests`, replaces the `publications`
-table and clears the L1 index, which is then scanned again from
-`L1_START_BLOCK`.
+Migrations in `prover/migrations/` run at startup:
+
+- `01_init.sql`: the `requests` table, the L1 index and the lock.
+- `02_claim_settlement.sql` adds the signature program's key to `requests`,
+  replaces the `publications` table and clears the L1 index, which is then
+  scanned again from `L1_START_BLOCK`.
+- `03_batch_rejected.sql` adds `requests.batch_rejected`, which marks a
+  failure that is the Batch's own.
+- `04_lock_owner.sql` adds `chain_locks.owner`.
+
+A migration that ran is checked against its file at every start, so a
+database made before a file changed has to be made again.
 
 ## Tests
 
 ```sh
-cargo test -p metis-prover
+cargo test -p metis-prover   # CI runs the unit tests only: --lib
 # With the database tests, and the L1 index part of the anvil test:
 TEST_DATABASE_URL=postgres://... cargo test -p metis-prover
 # Publication witness of a deployed L1Settlement, from a live execution node:
@@ -316,11 +344,11 @@ METIS_LIVE_L1=http://... METIS_LIVE_SETTLEMENT=0x... \
     cargo test -p metis-prover --lib live_publication_witness -- --ignored --nocapture
 ```
 
-- `tests/node.rs` serves a Metis history archive through a mock of the
+- `prover/tests/node.rs` serves a Metis history archive through a mock of the
   node's replay RPC and builds range and signature inputs from it: ranges
   split at every height replay natively and chain to the whole Batch, and a
   height without a signed record fails the signature input.
-- `tests/l1.rs` deploys Metis's compiled `L1Settlement` behind a
+- `prover/tests/l1.rs` deploys Metis's compiled `L1Settlement` behind a
   transparent proxy, `HistoryRegistry` and `DevelopmentProofFixtures` on a
   local `anvil` (it needs `anvil`, `cast` and the Metis checkout's
   `contracts/out` beside this repository, and says so when one is missing):
@@ -328,4 +356,6 @@ METIS_LIVE_L1=http://... METIS_LIVE_SETTLEMENT=0x... \
   configuration approved through the proxy admin, the bytes compared before
   a submission, a two-blob Batch published in two blob transactions, the
   index of it and its bitmap witness.
-- `tests/db.rs` runs against Postgres when `TEST_DATABASE_URL` is set.
+- `prover/tests/db.rs` runs against Postgres when `TEST_DATABASE_URL` is set.
+- `prover/tests/spool.rs` (ignored) has `spool-prove` answer for a prover
+  that dies.

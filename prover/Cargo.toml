@@ -1,6 +1,6 @@
 [package]
 name = "metis-prover"
-description = "Prover service for Metis settlement: proves Batches with the DA, state and aggregation guests and calls L1Settlement.acceptRange"
+description = "Prover service for Metis settlement: proves Batches with the DA, signature, range and aggregation guests and calls L1Settlement.acceptRange"
 version = { workspace = true }
 edition = "2024"
 license = { workspace = true }

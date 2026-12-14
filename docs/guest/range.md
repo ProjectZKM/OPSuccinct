@@ -10,7 +10,7 @@ It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
 
 > **Not production-ready.**
 >
-> - Both `Cargo.toml` files patch the Metis crates to the multi-Batch
+> - The workspace `Cargo.toml` and every `guest/*/Cargo.toml` patch the Metis crates to the multi-Batch
 >   settlement branch (`feat/multi-batch-settlement-v2` of
 >   `felicityin/metis`), which Metis `main` does not hold yet.
 > - A range proof does not show that its L1 sources are finalized, nor that
@@ -47,12 +47,14 @@ It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
   A pending L1 source (supplied but not yet published) is not carried over.
   The first height that needs it gets its History again.
 
+## What it checks
+
 Each record and witness is checked against the parent head
 (`RangeReplay::advance_unsigned`): height, parent, network and profiles, the
 validator and the winning sequencer as the parent state binds them, the
 auction, the selection and the result. What remains are the signatures. The
 replay returns the roots of the obligations it derived from those roles: the
-winning Bid by the sequencer's key, the result by the validator's key, and
+winning Bid by the sequencer's key, the block by the validator's key, and
 the key-reveal proofs of possession.
 The guest folds them with Metis `append_auth_height(auth, height, roots)`,
 from the `authBefore` it is given.
@@ -61,6 +63,11 @@ The source protocol profile is pinned by the replay: it computes the protocol
 and execution profiles of a height from the profile definition compiled into
 `metis-execution-stf` and the upgrade heights of the rollup configuration, and
 rejects a record that names another.
+
+A present Outbox in the post-state must be of the domain the rollup
+configuration gives for the post execution height (the initial one, or the
+successor from its activation height). `acceptRange` requires the same of
+the claim.
 
 The replay runs no L1 light client (Metis `Finality::External`). Of an L1
 source's evidence it checks that the finalized Beacon header proves the
@@ -74,22 +81,6 @@ So the replay trusts its parent, its rollup configuration, the finality of
 its L1 sources and that its obligations are signed, and it commits each of
 them.
 
-## Output
-
-`abi.encode(RangePublicValues)`:
-
-| Field | Value |
-| --- | --- |
-| `network` | Metis network instance ID of the configuration |
-| `instance`, `profile`, `batch` | Settlement instance, settlement profile and BatchID, as given. Aggregation checks them against the Batch's DA proof |
-| `rollupConfigHash` | `keccak256(abi.encode(keccak256("METIS_ROLLUP_CONFIG_V1"), instance, chainId, executionProfile, upgrades[0], upgrades[1], executionGenesis, hasOutbox, outboxInitial, hasSuccessor, successorHeight, successorDomain, keccak256(authority JSON)))` (draft) |
-| `startHeight`, `endHeight` | Parent height + 1, last replayed height |
-| `accumulatorBefore`, `accumulatorAfter` | The Batch replay accumulator before the first and after the last height, stepped per record as Metis `ReplayAccumulator::push_replay` |
-| `authBefore`, `authAfter` | The commitment to the Batch's signature obligations before the first height, as given, and after the last. Aggregation requires the chain of a Batch to run from Metis `initial_auth_list_commitment` to the Batch's `authListCommitment` |
-| `historyFactsDigest` | `history_facts_digest` of the L1 sources the replay used. Each is `slot ‖ Beacon block root ‖ execution block hash`, the slot big-endian, sorted. Aggregation authenticates them under a checkpoint registered on L1 |
-| `gloasSlot` | First Gloas slot of L1 under the authority (`gloasEpoch` times the preset's slots per epoch), `type(uint64).max` if Gloas is not scheduled. Aggregation reads the checkpoint block as a block of its fork, and authenticates the Beacon block of a fact along the execution headers before it and along Beacon headers from it on |
-| `parent`, `post` | `StateAnchor` of the parent and of the last height: consensus height, BlockID and state root; execution height, block hash and state root; Outbox checkpoint |
-
 ## Input
 
 `write(&RangeInput)`: the rollup configuration, the settlement context, the
@@ -97,6 +88,22 @@ accumulator and the obligations commitment before the first height, the start
 (Genesis head and evidence, or the parent's header, execution header and
 openings), and per height its unsigned record (SSZ `ReplayInputs`), witness, execution or
 candidate header, requests, release code and optional History.
+
+## Output
+
+`abi.encode(RangePublicValues)`:
+
+| Field | Value |
+| --- | --- |
+| `network` | Metis network instance ID of the configuration |
+| `instance`, `profile`, `batch` | Settlement instance, settlement profile and BatchID, as given. Aggregation checks `instance` and `batch` against the Batch's DA proof, and requires one `profile` across the range proofs; the contract supplies its own |
+| `rollupConfigHash` | `keccak256(abi.encode(keccak256("METIS_ROLLUP_CONFIG_V1"), instance, chainId, executionProfile, upgrades[0], upgrades[1], executionGenesis, hasOutbox, outboxInitial, hasSuccessor, successorHeight, successorDomain, keccak256(authority JSON)))`, the `rollupConfigHash` of Metis `SettlementRange.sol` |
+| `startHeight`, `endHeight` | Parent height + 1, last replayed height |
+| `accumulatorBefore`, `accumulatorAfter` | The Batch replay accumulator before the first and after the last height, stepped per record as Metis `ReplayAccumulator::push_replay` |
+| `authBefore`, `authAfter` | The commitment to the Batch's signature obligations before the first height, as given, and after the last. Aggregation requires the chain of a Batch to run from Metis `initial_auth_list_commitment` to the Batch's `authListCommitment` |
+| `historyFactsDigest` | `history_facts_digest` of the L1 sources the replay used. Each is `slot ‖ Beacon block root ‖ execution block hash`, the slot big-endian, sorted. Aggregation authenticates them under a checkpoint registered on L1 |
+| `gloasSlot` | First Gloas slot of L1 under the authority (`gloasEpoch` times the preset's slots per epoch), `type(uint64).max` if Gloas is not scheduled. Aggregation reads the checkpoint block as a block of its fork, and authenticates the Beacon block of a fact along the execution headers before it and along Beacon headers from it on |
+| `parent`, `post` | `StateAnchor` of the parent and of the last height: consensus height, BlockID and state root; execution height, block hash and state root; Outbox checkpoint |
 
 ## Build and run
 
@@ -114,7 +121,7 @@ of a Metis history archive and checks the committed bytes against
 
 Native tests: `cargo test -p metis-range`. They use Metis
 `spec/testvectors/source-history.tar.gz` and `gloas-history.tar.gz`
-(metis fcc4a12) and check:
+(of the Metis revision `Cargo.lock` pins) and check:
 
 - a range over the whole Batch ends at the archive head, Metis
   `ReplayAccumulator` gives the same replay and obligations commitments over

@@ -9,15 +9,10 @@ named proof configuration.
 
 > **Not production-ready.**
 >
-> - From Gloas on, that a source's Beacon block builds on its execution block
->   is checked by the range guest, not here (see [L1 history](#l1-history)).
-> - It reads no Beacon state and follows the execution chain instead, so it
->   does not open each fact in the checkpoint's Beacon state. This way the
->   prover never reads Beacon state: the standard Beacon API has no endpoint
->   for a branch into an arbitrary historical state, so opening the facts
->   there would take a node that keeps historical states, downloading whole
->   states from it and building the branches. See
->   [Why the execution chain](../l1-anchor.md#why-the-execution-chain).
+> - The L1 history authentication has not been run against a live Beacon
+>   node, and withheld Gloas payloads are tested on made-up data only (see
+>   [Limits](../l1-anchor.md#limits)).
+> - The cost below was measured before signature proofs were added.
 
 | Part | Where |
 | --- | --- |
@@ -69,75 +64,45 @@ named proof configuration.
    `gloasSlot`. The lists are merged into one sorted set, and every fact of it
    is authenticated under one finalized checkpoint (below).
 8. **Publications.** Every blob of every Batch is published (below).
+9. **Settled transition.** From the first range proof's parent to the last
+   one's post-state the consensus height advances, the execution height does
+   not go back nor advance more than the consensus height, an unchanged
+   execution height keeps the execution state and the Outbox, an absent
+   Outbox is all zero, and a present one stays present and, within one
+   domain, loses no message and keeps its root while its count is unchanged.
+   `acceptRange` requires the same of the claim.
 
 The source protocol profile needs no schedule here. The range guest computes
 the profile of every height from the rollup configuration and rejects a
 record under another, and the records are the DA proof's. The Batches of one
-settlement must share one source protocol profile; Batches on both sides of a
-profile upgrade settle separately.
+settlement must share one source protocol profile and one BlockID domain;
+Batches on both sides of a profile upgrade settle separately.
 
 ## L1 history
 
-The whole path, from the replay to the contract, is in
-[L1 anchor authentication](../l1-anchor.md).
+[L1 anchor authentication](../l1-anchor.md) owns this subject: what a fact
+is, the witness, every check and what they prove. In short:
 
-A fact is `slot ‖ Beacon block root ‖ execution block hash` (72 bytes, the slot
-big-endian; the fields of Metis `metis-da range-input` facts). It names an L1
-source the replay used: a finalized Beacon block and the execution block Metis
-pairs with it. Before Gloas that is the block's own payload. From Gloas
-(EIP-7732) on the Beacon block carries a builder's bid, and the source's
-execution block is the parent of the bid's block: the last payload executed
-before it. The range guest emits one fact per source.
+- A fact is `slot ‖ Beacon block root ‖ execution block hash` (72 bytes, the
+  slot big-endian). It names an L1 source the replay used, also called an
+  L1 anchor: a finalized Beacon block and the execution block Metis pairs
+  with it. The range guest emits one per source.
+- The checkpoint is a finalized Beacon block that `HistoryRegistry`
+  registered. The guest recomputes its ID from the block's header and
+  commits it as `historyCheckpointID`; `L1Settlement` accepts only a
+  registered one.
+- From that block the guest opens one execution block hash, follows
+  execution headers down to the oldest fact, and requires every fact's
+  execution block to be one of them and its Beacon block to be the
+  checkpoint block or an ancestor of it
+  ([the checks](../l1-anchor.md#what-the-aggregation-guest-checks)).
+- From Gloas on, that a source's Beacon block builds on its execution block
+  is checked by the range guest, not here
+  ([From Gloas on](../l1-anchor.md#from-gloas-on)).
 
-The checkpoint is a finalized Beacon block that `HistoryRegistry` registered
-from EIP-4788. The guest authenticates the facts from it along the execution
-chain:
-
-1. It recomputes the checkpoint ID,
-   `keccak256(abi.encode(keccak256("METIS_HISTORY_CHECKPOINT_V1"), network, instance, epoch, slot, blockRoot, stateRoot, historyProfile))`,
-   from the checkpoint block's header and commits it. `L1Settlement` accepts
-   only a registered ID, which binds every field of the preimage.
-2. An SSZ branch from the header's `body_root` gives the **checkpoint L1 block
-   hash**: the hash of the block's own execution payload (generalized index
-   812) before Gloas, of the parent of its bid's block (2856) from Gloas on.
-   The fork is told by the
-   checkpoint's slot against `gloasSlot`, the first Gloas slot the range guest
-   derives from the rollup configuration's authority.
-3. RLP execution headers hash-link the checkpoint L1 block down to the oldest
-   fact's execution block. Every fact's execution hash must be one of them, in slot order, and
-   no header may be left below the oldest fact.
-4. Before Gloas, a fact's Beacon header must hash to its Beacon root and hold
-   its slot, and that block must be the one that carried the execution block:
-   - its root is the `parentBeaconBlockRoot` (EIP-4788) of the header above
-     the execution block, or the checkpoint's own block root for the
-     checkpoint L1 block. At the fork, Gloas blocks whose payloads are not in
-     the chain can lie in between; their Beacon headers then link down to it
-     by `parent_root`;
-   - its `parent_root` is the `parentBeaconBlockRoot` of the execution block
-     itself.
-
-5. From Gloas on, a fact's Beacon root and slot must be those of an ancestor
-   of the checkpoint block: Beacon headers hash-link the checkpoint block down
-   to the oldest such fact by `parent_root`.
-
-Two facts of one slot are rejected. No Beacon state is needed: the witness is
-the checkpoint block's header and execution branch, the execution headers, one
-Beacon header per fact before Gloas, the Beacon headers of that gap, and the
-Beacon headers below the checkpoint down to the oldest fact from Gloas on.
-
-### A fact from Gloas on
-
-A Gloas Beacon block carries a bid, and its source's execution block is the
-one the block builds on. No execution header names that Beacon block, so step
-4 cannot be done. Step 5 shows that the Beacon block is finalized, and step 3
-that the execution block is. That the first builds on the second is checked
-by the range guest: a source's Beacon header must prove the execution hash in
-its body (Metis `l1::external`).
-
-Cost in the Ziren executor: about 12,000 cycles per execution header of real
-size (about 620 bytes), so about 5 million for 400 L1 blocks below the
-checkpoint and 90 million for a day of them (7,500). From Gloas on, about
-9,600 more per Beacon header, one per slot: 10 million and 163 million.
+No Beacon state is read
+([Why the execution chain](../l1-anchor.md#why-the-execution-chain)). The
+cost is in [Witness and cost](../l1-anchor.md#witness-and-cost).
 
 ## Publications
 
@@ -165,9 +130,27 @@ block's own state is proven, from Gloas on the state of the block below it.
 
 Tested on synthetic tries and on `eth_getProof` responses of anvil.
 
+## Input
+
+`write(&AggregationInput)`: the three program key digests, the DA public
+values in Batch order, the signature journals in Batch order, the range
+public values in height order, one facts list per range proof, the history
+witness (`HistoryWitness`), the settlement's address and the publication
+witness (`PublicationWitness`): the account and its proof, and per Batch the
+storage proof of its bitmap. Then one `write_proof` per sub-proof, in the
+order the guest verifies them: every DA proof, then every signature proof,
+then every range proof.
+
+The range proofs come from the [range guest](range.md), whose public values
+are `RangePublicValues`: network, instance, profile, BatchID, rollup config
+hash, start and end heights, accumulator before and after, obligations
+commitment before and after, History Facts digest, first Gloas slot, parent
+and post anchors. The signature proofs come from the
+[signature guest](signature.md).
+
 ## Output
 
-`abi.encode` of Metis `SettlementProofValues` (`SettlementRange.sol`; `SettlementPublicValues` here), 992 bytes:
+`abi.encode` of Metis `SettlementProofValues` (`SettlementRange.sol`), 992 bytes. This repository calls the struct `SettlementPublicValues`, which in Metis names another struct of 8 fields:
 
 | Field | Value |
 | --- | --- |
@@ -181,25 +164,8 @@ Tested on synthetic tries and on `eth_getProof` responses of anvil.
 | `parent`, `post` | First range proof's parent, last one's post-state |
 
 The fold tags are `METIS_BATCHES_V1` and `METIS_REPLAYS_V1`. The contract
-takes `batch` and `replay` from the prover's claim and builds the same bytes.
-
-The range proofs come from the [range guest](range.md), whose public values
-are `RangePublicValues`: network, instance, profile, BatchID, rollup config
-hash, start and end heights, accumulator before and after, obligations
-commitment before and after, History Facts digest, first Gloas slot, parent
-and post anchors. The signature proofs come from the
-[signature guest](signature.md).
-
-## Input
-
-`write(&AggregationInput)`: the three program key digests, the DA public
-values in Batch order, the signature journals in Batch order, the range
-public values in height order, one facts list per range proof, the history
-witness (`HistoryWitness`), the settlement's address and the publication
-witness (`PublicationWitness`): the account and its proof, and per Batch the
-storage proof of its bitmap. Then one `write_proof` per sub-proof, in the
-order the guest verifies them: every DA proof, then every signature proof,
-then every range proof.
+folds `batch` from the claim's list of BatchIDs, takes `replay` from the
+claim and builds the same bytes.
 
 ## Build and run
 
