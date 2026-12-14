@@ -24,8 +24,8 @@
 //!   with one batched pairing check (`kzg-rs`'s, computed in [`kzg`]). Since
 //!   `z` is derived from the blob itself, this binds the decoded blob to the
 //!   versioned hash;
-//! - the BatchStream is `LE32(length) ‖ segments` with an exact length, and
-//!   the Segments decode exactly (NONE or Zstd), within the Segment and Batch
+//! - the BatchStream is `LE32(length) ‖ segments ‖ public key dictionary`
+//!   with an exact segment length, and the Segments decode exactly (NONE or Zstd), within the Segment and Batch
 //!   size limits;
 //! - the records are canonical SSZ `ReplayInputs` whose Open, Selection and
 //!   body are the ones their header commits to, at consecutive heights from
@@ -131,8 +131,15 @@ impl DaPublicValues {
         self.abi_encode()
     }
 
+    /// The values of exactly the bytes a guest commits: nothing else decodes.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        <Self as SolType>::abi_decode(bytes).map_err(|e| anyhow!("invalid DA public values: {e}"))
+        let values = <Self as SolType>::abi_decode(bytes)
+            .map_err(|e| anyhow!("invalid DA public values: {e}"))?;
+        ensure!(
+            values.abi_encode() == bytes,
+            "DA public values are not canonically encoded"
+        );
+        Ok(values)
     }
 }
 
@@ -247,12 +254,19 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
         let declared = usize::try_from(u64::from_le_bytes(header[6..14].try_into()?))?;
         ensure!(declared <= budget, "batch raw byte budget exceeded");
         let raw = decode_segment(segment, MAX_SEGMENT_BYTES)?;
-        budget -= raw.len();
-        // decode_segment has already checked every record extent and the count.
+        budget = budget
+            .checked_sub(raw.len())
+            .ok_or_else(|| anyhow!("batch raw byte budget exceeded"))?;
+        // decode_segment has already checked every record extent and the
+        // count; these checks do not rest on it.
         let mut records = raw.as_slice();
         while !records.is_empty() {
-            let len = u32::from_le_bytes(records[..4].try_into()?) as usize;
-            let (bytes, rest) = records[4..].split_at(len);
+            let (len, body) = records
+                .split_first_chunk::<4>()
+                .ok_or_else(|| anyhow!("short record length"))?;
+            let (bytes, rest) = body
+                .split_at_checked(u32::from_le_bytes(*len) as usize)
+                .ok_or_else(|| anyhow!("short record"))?;
             let record = replay.push(bytes)?;
             if record.header.kind == 1 {
                 let policy = SignaturePolicy::for_profile(record.open.protocol_profile)?;

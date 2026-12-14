@@ -201,7 +201,7 @@ fn rejects_wrong_witnesses() {
             input.heights[0].signatures.push(extra);
         },
     );
-    rejects("no signature", "height without signatures", &|input| {
+    rejects("no signature", "incomplete signature witness", &|input| {
         input.heights[0].signatures.clear()
     });
     rejects(

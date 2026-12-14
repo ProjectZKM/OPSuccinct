@@ -55,7 +55,7 @@
 //! aggregation programs read them.
 use alloy_primitives::{Address, B256, keccak256};
 use alloy_sol_types::{SolValue, sol};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Result, anyhow, ensure};
 use metis_da::DaPublicValues;
 use serde::{Deserialize, Serialize};
 
@@ -366,6 +366,7 @@ pub fn aggregate(
 /// [`aggregate`] without the publication of the Batches: what the sub-proofs
 /// and the history prove on their own. Not a settlement; for tests on an L1
 /// whose state is not at hand.
+#[cfg(feature = "unpublished")]
 pub fn aggregate_proofs(
     input: &AggregationInput,
     verify: impl FnMut(&[u32; 8], &[u8]),
@@ -447,7 +448,8 @@ fn run(
             "Batches are not consecutive"
         );
         ensure!(
-            pair[0].sourceProtocolProfile == pair[1].sourceProtocolProfile,
+            pair[0].sourceProtocolProfile == pair[1].sourceProtocolProfile
+                && pair[0].blockIdDomain == pair[1].blockIdDomain,
             "Batches are of different source profiles"
         );
     }
@@ -559,11 +561,7 @@ fn run(
     // history authenticated.
     let settlement = Address::from(input.settlement);
     if publications {
-        let block = input
-            .history
-            .headers
-            .first()
-            .context("no checkpoint L1 block header")?;
+        let block = input.history.checkpoint_block()?;
         let batches: Vec<(B256, u32)> = das.iter().map(|d| (d.batch, d.blobCount)).collect();
         authenticate_publications(
             &input.publications,

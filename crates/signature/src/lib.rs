@@ -48,7 +48,7 @@
 //! carry or compare them. A journal naming another signature profile is
 //! rejected.
 use alloy_primitives::{B256, b256};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use metis_protocol::{
     BlockIDDomain, Hash, SigningKey,
     key_reveal::KeyRevealSidecar,
@@ -139,15 +139,10 @@ pub fn verify(input: &SignatureInput) -> Result<[u8; JOURNAL_BYTES]> {
             SigningKey::from_ssz_bytes(bytes).map_err(|e| anyhow!("signing key SSZ: {e:?}"))
         };
         let (bid_key, validator_key) = (key(&height.bid_key)?, key(&height.validator_key)?);
-        ensure!(!height.signatures.is_empty(), "height without signatures");
-        // The first obligation is the winning Bid's; the others are the
-        // validator's.
-        let keys: Vec<&SigningKey> = core::iter::once(&bid_key)
-            .chain(core::iter::repeat_n(
-                &validator_key,
-                height.signatures.len() - 1,
-            ))
-            .collect();
+        // A height has two signed obligations: the winning Bid, by its
+        // sequencer, and the block, by the validator. `push` refuses any
+        // other number of signatures.
+        let keys = [&bid_key, &validator_key];
         let signatures: Vec<&[u8]> = height.signatures.iter().map(Vec::as_slice).collect();
         let reveals = height
             .reveals

@@ -345,6 +345,24 @@ pub fn authenticate_history(
     ))
 }
 
+impl HistoryWitness {
+    /// The header of the checkpoint L1 block: the one whose hash the
+    /// checkpoint's Beacon block commits ([`authenticate_history`] checks that
+    /// commitment). Checked here against that hash too, so that a caller
+    /// does not rest on where the header sits in the witness.
+    pub fn checkpoint_block(&self) -> Result<&[u8]> {
+        let header = self
+            .headers
+            .first()
+            .context("no checkpoint L1 block header")?;
+        ensure!(
+            keccak256(header) == B256::from(self.checkpoint.execution),
+            "not the header of the checkpoint L1 block"
+        );
+        Ok(header)
+    }
+}
+
 /// `parentHash` and `parentBeaconBlockRoot` of an RLP execution header: its
 /// fields 0 and 19.
 pub fn header_links(raw: &[u8]) -> Result<(B256, B256)> {

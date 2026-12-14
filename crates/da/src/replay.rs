@@ -14,9 +14,8 @@
 //! compares them with Metis's accumulator record by record.
 //!
 //! The obligations of a record are the roots Metis's
-//! `ReplayInputs::auth_roots` derives from it: the winning Bid, the recovery
-//! notice if there is one, the result, and the key-reveal proofs of
-//! possession. Their fold starts at
+//! `ReplayInputs::auth_roots` derives from it: the winning Bid, the block,
+//! and the key-reveal proofs of possession. Their fold starts at
 //! `initial_auth_list_commitment(network, sourceProfile, start, end, parent)`
 //! and takes one `append_auth_height` step per record. The range guest folds
 //! the roots its replay derives the same way, and the signature program
