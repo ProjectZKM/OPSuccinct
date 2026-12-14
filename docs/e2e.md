@@ -104,12 +104,11 @@ What differed from the plan:
 | L1 | geth v1.17.11 and Prysm (`develop-minimal-6272efe`), two nodes each, minimal preset, 2 s slots, Gloas at slot 128 |
 | Metis | Contracts and node of the settlement branch as it was that day; a standalone node serving the replay RPC, with the signed records |
 | Prover service | `prover`, release build, `PROVER_BACKEND=spool`, `AGGREGATION_PROOF_MODE=groth16`, `L1_BLOCK_TAG=finalized` |
-| Proofs | Ziren SDK v2.1.0, `spool-prove --backend cuda --watch`, in a container of `ghcr.io/projectzkm/ziren-gpu:6e9bdda-6dfbec03` with one RTX 5090 and 10 CPUs |
+| Proofs | Ziren SDK v2.1.0 (`f3e69bb2`), `spool-prove --backend cuda --watch`, in a container of `ghcr.io/projectzkm/ziren-gpu:6e9bdda-6dfbec03` with one RTX 5090 and 10 CPUs |
 | Verifier | `ZKMVerifierGroth16` of zkm-contracts v2.1.0, `VERIFIER_HASH` `0x54ee6d74…958f` |
 | Database | Postgres 16 |
 
-The machine gives its GPUs only to scheduled jobs whose containers have no
-network. The service therefore ran on the host, where it reaches the nodes
+The service used the [spool backend](prover.md#run), so it ran on the host, where it reaches the nodes
 and the database, and wrote each proof request to a directory shared with
 the job ([Run](prover.md#run), `spool`).
 
@@ -231,8 +230,8 @@ with that order.
   serves state for about the last 128 blocks, here about four minutes. A
   checkpoint older than that makes the aggregation's input unavailable; the
   service keeps asking and goes on when a later checkpoint is registered.
-  Production needs an archive node, or `--rpc.eth-proof-window` on reth, or
-  checkpoints registered often enough.
+  [L1 node requirements](prover.md#l1-node-requirements) says what
+  production needs.
 
 ## Not covered
 

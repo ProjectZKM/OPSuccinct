@@ -9,45 +9,43 @@ in-memory state.
 
 > **Not production-ready.**
 >
-> - It needs Metis's `L1Settlement` with
->   `acceptRange(bytes32 configName, SettlementClaim, bytes)` and named proof
->   configurations (`proofConfigs`), and a Metis node with the replay RPC (`metis_getReplayInput`, `metis_getReplayWitness`,
->   `metis_getReplayParent`, `metis_getReplayConfig`).
+> - It needs a Metis whose `L1Settlement` and node have the interface under
+>   [What it needs from Metis](#what-it-needs-from-metis).
 > - No `acceptRange` has been sent against this interface of the settlement.
 >   The service has proven one Batch against it and simulated the settlement,
 >   in [shrink mode](e2e.md#the-shrink-mode-of-the-service); the Groth16
 >   settlements recorded in [docs/e2e.md](e2e.md) were sent against an
 >   earlier one, with the same four guests. What is tested is listed under
 >   [Tests](#tests).
-> - `acceptRange` takes a proof configuration name (`PROOF_CONFIG_NAME`) and
->   a claim: the IDs of the Batches in height order, the replay commitment,
->   the history checkpoint and the post anchor. `L1Settlement` folds the IDs
->   into the batch commitment the proof carries. `L1Settlement` builds the rest of the 13 fields the
->   aggregation guest commits from its own state (`proofPublicValues`): its
->   network, instance, address and profile, its current anchor as the
->   parent, and the named configuration's rollup config hash and range, DA
->   and signature key commitments. It verifies the proof over them with its
->   Ziren verifier (`rangeVerifier()`) under the configuration's
->   `aggregationVkey`.
-> - The transaction carries no Manifest: the aggregation guest proves that
->   every Batch is published in full, from `publishedBitmap` in the
->   settlement's storage at the checkpoint's L1 block.
-> - A range proof that does not start at Genesis resumes from two openings of
->   the parent's state, which it takes from `metis_getReplayParent`.
-> - A height whose NORMAL candidate was rejected for its execution hash is
->   replayed with that candidate's header, which the node returns as
->   `candidateHeader` only for heights it installed since it keeps them.
-> - The signatures of a Batch are proven from the signed records of the
->   node (`record` of `metis_getReplayInput`). A node that recovered a
->   height from DA has no signed record of it (`record` is null) and cannot
->   serve the signature proof of that height's Batch: the request fails with
->   that reason and, after `MAX_ATTEMPTS` failures, is not asked again. The
->   Batch is not settled without its signature proof. Point `METIS_RPC` at a
->   node that installed the heights with their signatures.
-> - The history witness relies on the Beacon node serving
->   `light_client/bootstrap` for the checkpoint's block root.
 > - L1 is scanned only up to the `safe` (or `finalized`) block; there is no
 >   reorg rollback.
+> - A node that recovered a height from DA cannot serve the signature proof
+>   of that height's Batch, and the Batch is then not settled.
+
+## What it needs from Metis
+
+- **The settlement.** `L1Settlement` with
+  `acceptRange(bytes32 configName, SettlementClaim, bytes)` and named proof
+  configurations (`proofConfigs`). The claim is the IDs of the Batches in
+  height order, the replay commitment, the history checkpoint and the post
+  anchor. [Settlement proof](settlement.md#acceptance) describes what the
+  contract checks and how it builds the 13 public values
+  (`proofPublicValues`) the aggregation guest commits.
+- **The node.** A Metis node with the replay RPC: `metis_getReplayInput`,
+  `metis_getReplayWitness`, `metis_getReplayParent`, `metis_getReplayConfig`.
+  - A range proof that does not start at Genesis resumes from two openings
+    of the parent's state, which it takes from `metis_getReplayParent`.
+  - A height whose NORMAL candidate was rejected for its execution hash is
+    replayed with that candidate's header. The node returns it as
+    `candidateHeader`, only for heights it installed since it keeps them.
+  - The signatures of a Batch are proven from the node's signed records
+    (`record` of `metis_getReplayInput`). A node that recovered a height
+    from DA has none (`record` is null): the signature request fails with
+    that reason and, after `MAX_ATTEMPTS` failures, is not asked again.
+    Point `METIS_RPC` at a node that installed the heights with their
+    signatures.
+- **The Beacon node.** The history witness relies on it serving
+  `light_client/bootstrap` for the checkpoint's block root.
 
 ## Loop
 
@@ -95,24 +93,28 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    next passes, for 10 minutes, before it is sent again. An aggregation that
    does not start at the cursor is cancelled.
 
-A request whose proof fails `MAX_ATTEMPTS` times is not asked again; an
-aggregation is counted under its checkpoint, so a later checkpoint starts
-over. A request whose input could not be read from the nodes, for example
-L1 state the node has pruned, is asked again without being counted; a
-signature request for a height the node has no signed record of is counted,
-and so is an input that was read and then fails its guest's check run
-natively (the signature check, the replay, the aggregation).
-A Batch whose Blobs fail the DA check against its Manifest, or whose Manifest
-names other heights than the network signed, is rejected: asking again gives
-the same answer. After `MAX_ATTEMPTS` rejections the Batch is passed over for
-another one registered at the same height on the same parent, if there is
-one. No other failure passes a Batch over.
-A restart cancels the requests that were running (not counted as failures).
-Requests are planned, counted and started under the four program keys and
-the rollup configuration hash, so upgrading a program retires the old rows
-and their failure counts.
-An aggregation proof stored under another `AGGREGATION_PROOF_MODE` is
-cancelled when the service comes to send it, and asked for again.
+### Failures
+
+A request that fails is asked for again, as a new request. What the failure
+was decides whether it counts:
+
+| Failure | Counts against `MAX_ATTEMPTS` | Then |
+| --- | --- | --- |
+| The proof failed, or timed out | Yes | Not asked again after `MAX_ATTEMPTS` |
+| The input was read and its guest's check, run natively, refuses it (the signature check, the replay, the aggregation) | Yes | Same |
+| The node has no signed record of a height | Yes | Same |
+| The Batch's Blobs fail the DA check against its Manifest, or its Manifest names other heights than the network signed | Yes, and against the Batch | After `MAX_ATTEMPTS` the Batch is passed over for another one registered at the same height on the same parent, if there is one |
+| The input could not be read from the nodes, for example L1 state the node has pruned | No | Asked again on every pass |
+| The service restarted while the request ran | No | The request is cancelled and asked again |
+
+- No other failure than the fourth passes a Batch over.
+- An aggregation is counted under its checkpoint, so a later checkpoint
+  starts over.
+- Requests are planned, counted and started under the four program keys and
+  the rollup configuration hash, so upgrading a program retires the old rows
+  and their failure counts.
+- An aggregation proof stored under another `AGGREGATION_PROOF_MODE` is
+  cancelled when the service comes to send it, and asked for again.
 
 ### One service per settlement
 
@@ -144,8 +146,8 @@ which the DA proof and the signature journal also commit.
 | Data | From |
 | --- | --- |
 | Batches, publications and their blob hashes, checkpoints, Accepted cursor, the proof configuration | L1 execution RPC (`L1_RPC`) |
-| Publication witness | `L1_RPC` `eth_getProof` of the settlement at the checkpoint's execution block: its account and `publishedBitmap[batchID]` of each Batch (mapping at storage slot 10), 100 storage keys per request. That block is finalized and can be older than the state a default node keeps, so `L1_RPC` must be an archive node or keep enough state history. reth answers `eth_getProof` only for the newest block by default (error 4444, `distance to target block exceeds maximum proof window`): start it with `--rpc.eth-proof-window` set to cover the oldest checkpoint a settlement may use. The aggregation check verifies every proof |
-| History witness | Checkpoint block: Beacon API `/eth/v1/beacon/headers/{slot}` and `/eth/v1/beacon/light_client/bootstrap/{root}`. Execution headers from the checkpoint's execution block down to the oldest L1 source: `L1_RPC` `eth_getBlockByHash`, `eth_getBlockByNumber`. Beacon header per source before Gloas: `/eth/v1/beacon/headers/{root}`. From Gloas on, the Beacon headers from the checkpoint down to the oldest source, by the same endpoint. The registry's `network`, `instance`, `historyProfile`: `L1_RPC`. The aggregation check verifies every hash |
+| Publication witness | `L1_RPC` `eth_getProof` of the settlement at the checkpoint's execution block, 100 storage keys per request (see [L1 node requirements](#l1-node-requirements)) |
+| History witness | Beacon API and `L1_RPC`, see [Witness and cost](l1-anchor.md#witness-and-cost) |
 | Blobs | Beacon API (`L1_BEACON_RPC`) `/eth/v1/beacon/blobs/{root}`; every blob's KZG commitment is recomputed and must hash to the wanted versioned hash |
 | Signed and unsigned records, witnesses, execution headers, L1 History, published and pending L1 sources, parent openings, Genesis files | Metis node (`METIS_RPC`): `metis_getReplayInput`, `metis_getReplayWitness`, `metis_getReplayParent`, `metis_getReplayConfig` |
 
@@ -159,7 +161,33 @@ plans the same successor and has no History of its own. Everything taken
 from the node is checked by the programs, natively here and again in the
 guests.
 
+### L1 node requirements
+
+The publication witness is the settlement's account and
+`publishedBitmap[batchID]` of each Batch (the mapping at storage slot 10),
+proven at the checkpoint's execution block. That block is finalized and can
+be older than the state a default node keeps, so `L1_RPC` must be an archive
+node, or keep enough state history, or checkpoints must be registered often
+enough. reth answers `eth_getProof` only for the newest block by default
+(error 4444, `distance to target block exceeds maximum proof window`): start
+it with `--rpc.eth-proof-window` set to cover the oldest checkpoint a
+settlement may use.
+
+The service trusts neither witness: the aggregation check verifies every
+proof and every hash of them before a proof is asked for.
+
 ## Run
+
+Before the first run:
+
+- Clone with `--recurse-submodules`.
+- Install the `zkm` Rust toolchain (Ziren's `cargo ziren install`) and
+  clang, which `guest/build.sh` needs.
+- Have a Postgres database. The service creates its tables.
+- Have the settlement authorize the sender (`L1Settlement.setProver`).
+- With a real backend, have the settlement accept a proof configuration of
+  the four ELFs you built
+  ([Changing the proof configuration](#changing-the-proof-configuration)).
 
 ```sh
 guest/build.sh da && guest/build.sh signature && guest/build.sh range && guest/build.sh aggregation
@@ -178,8 +206,39 @@ cargo run --release -p metis-prover --bin prover
 
 DA, signature and range proofs are compressed; the aggregation proof is
 `AGGREGATION_PROOF_MODE` (`groth16`, `plonk` or `shrink`, see
-[shrink proofs](#shrink-proofs)). All settings:
-`cargo run -p metis-prover --bin prover -- --help`.
+[shrink proofs](#shrink-proofs)).
+
+Settings are environment variables, read from `.env` too, or flags
+(`cargo run -p metis-prover --bin prover -- --help`):
+
+| Setting | Default | |
+| --- | --- | --- |
+| `DATABASE_URL` | required | Postgres connection string |
+| `L1_RPC` | required | L1 execution JSON-RPC |
+| `L1_BEACON_RPC` | required | L1 Beacon REST API |
+| `METIS_RPC` | required | Metis node JSON-RPC with the replay RPC |
+| `SETTLEMENT_ADDRESS` | required | `L1Settlement` (the proxy) |
+| `PROVER_PRIVATE_KEY` | required | Key of an authorized prover, the sender of `acceptRange` |
+| `PIN_PRIVATE_KEY` | none | Required with `mock`: the key that pins proofs on `DevelopmentProofFixtures` (its deployer) |
+| `PROOF_CONFIG_NAME` | `keccak256("metis_genesis_proof_config")` | The proof configuration to prove and settle under |
+| `L1_START_BLOCK` | 0 | First L1 block to scan: the settlement's deployment block |
+| `L1_BLOCK_TAG` | `safe` | Scan L1 up to `latest`, `safe` or `finalized` |
+| `PROVER_BACKEND` | `mock` | See above |
+| `AGGREGATION_PROOF_MODE` | `groth16` | `groth16`, `plonk` or `shrink` |
+| `DA_ELF`, `SIGNATURE_ELF`, `RANGE_ELF`, `AGGREGATION_ELF` | Where `guest/build.sh` leaves them | The four programs |
+| `ENDPOINT`, `FLEET_TOKEN_FILE` | none | Required with `network` |
+| `SPOOL_DIR` | none | Required with `spool` |
+| `NETWORK_PROOF_TIMEOUT_SECS` | no limit | Give up on one proof and ask again; every backend but `mock` |
+| `SHRINK_EXPORT_DIR` | none | Shrink mode: where to leave every shrink proof for the verifier build |
+| `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
+| `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
+| `MAX_SETTLEMENT_BATCHES` | 16 | Most Batches per settlement |
+| `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
+| `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
+| `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
+| `LOOP_INTERVAL` | 30 | Seconds between passes |
+| `EXECUTION_GENESIS` | 0 | Execution height of Metis Genesis, part of the rollup configuration |
+| `HISTORY_CHECKPOINT_ID` | the latest registered | The history checkpoint to settle under |
 
 The four ELFs are read from `DA_ELF`, `SIGNATURE_ELF`, `RANGE_ELF` and
 `AGGREGATION_ELF` (default: where `guest/build.sh` leaves them), in every
@@ -228,9 +287,12 @@ SPOOL_DIR=/shared/spool          # seen by the service and by the job
 
 ```sh
 # In the job. Proves every request that is ready; --watch keeps waiting.
+# Built with: cargo build --release -p metis-prover --bin spool-prove
 spool-prove --backend cuda --watch /shared/spool
 ```
 
+- `--backend` is `mock`, `cpu` or `cuda` (default `cpu`, or
+  `PROVER_BACKEND` of the job's environment).
 - A request is a directory holding `program.elf`, `stdin.bin`, `kind`
   (`compressed`, `groth16` or `plonk`) and, written last, `ready`. The
   answer is `proof.bin` or `error.txt`.

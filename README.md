@@ -18,7 +18,7 @@ Cargo dependency; OPSuccinct supplies the exporter, on-chain verifier and bridge
 | [Reproduction](docs/development.md) | Generate a Ziren proof, export, build and verify on a local EVM |
 
 The Solidity backend verifies `CompactShrink<Keccak256Suite>` proofs of
-Ziren 2.1, the revision Cargo pins, whose challenges are in the quintic
+Ziren at the revision Cargo pins (main `7d69506d`), whose challenges are in the quintic
 extension (wire format v2). It does not verify proofs of earlier revisions,
 whose challenges are in the quartic extension.
 Metis `L1Settlement` calls an `IZKMVerifier` of [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts),

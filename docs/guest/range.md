@@ -4,7 +4,8 @@ Ziren proof that replaying the unsigned records of consecutive heights of one
 Batch, from an accepted state, gives a post-state.
 It runs the Metis state transition (`metis-execution-stf` `RangeReplay`): the
 consensus transition, the EVM execution of NORMAL blocks, and the L1 source
-updates. It checks no signature: it commits the signature obligations of the
+updates (an L1 source is the L1 anchor of
+[L1 anchor authentication](../l1-anchor.md)). It checks no signature: it commits the signature obligations of the
 heights it replayed, which the [signature guest](signature.md) proves signed.
 It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
 

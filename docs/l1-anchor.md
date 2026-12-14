@@ -12,8 +12,10 @@ A settlement proof does it in two parts, and runs no light client:
 | Fields | Range guest, inside the Metis replay | The anchor's number, state root, time and fees are those of its execution header, and its finalized Beacon header proves that header's hash |
 | Finality | Aggregation guest | The anchor's execution block is an ancestor of the one a registered checkpoint proves, and its Beacon block an ancestor of the checkpoint block |
 
-The trust root is the checkpoint: a finalized Beacon block that
-`HistoryRegistry` registered on L1 from EIP-4788. A range proof alone does not
+The trust root is the history checkpoint, below just the checkpoint: a
+finalized Beacon block that `HistoryRegistry` registered on L1 from
+EIP-4788. On this page an anchor is always an L1 anchor, not the state
+anchor a settlement accepts. A range proof alone does not
 show that its anchors are finalized. It is sound only inside a settlement
 proof, where the aggregation guest authenticates every anchor it committed.
 
@@ -26,38 +28,10 @@ The finality part reads no Beacon state. It follows the execution chain
 instead. [Why the execution chain](#why-the-execution-chain) gives the
 reasons and [Limits](#limits) what it costs.
 
-## Why the execution chain
-
-A checkpoint is a finalized Beacon block. An older anchor can be authenticated
-under it in two ways:
-
-| | In the Beacon state | Along the execution chain (this repository) |
-| --- | --- | --- |
-| How | Open the anchor's block root in the checkpoint state's `block_roots`, or in `historical_summaries` for one older than about 27 hours, then open the execution hash in that block | Open one execution hash in the checkpoint block, then follow `parentHash` down to the anchor |
-| Prover needs | Merkle proofs into the Beacon state of the checkpoint, and for an old anchor into the state or blocks of its period | Block headers only |
-| Proof work | Two short branches per anchor | One execution header per L1 block down to the oldest anchor, and from Gloas on one Beacon header per slot |
-
-The execution chain was chosen so that the prover never reads Beacon state.
-
-A proof in the Beacon state needs Merkle branches into the state of the
-checkpoint, and for an old anchor into the state or blocks of its period.
-Ordinary Beacon nodes keep recent states and prune the rest, and the Beacon
-API has no standard endpoint for a branch into an arbitrary state. The prover
-would need a node that keeps or rebuilds historical states, download whole
-states from it and build the branches itself.
-
-Along the execution chain the witness is block headers only: one light-client
-header for the checkpoint, execution headers by number, and Beacon headers by
-root. A Beacon node is still queried, but for headers, which any node serving
-the light-client API has. This also holds however long after its Batches a
-settlement is proven, and under whatever checkpoint is registered by then.
-
-The price is the proof work, which grows with the distance from the checkpoint
-to the oldest anchor (see [Witness and cost](#witness-and-cost)).
-
 ## An anchor
 
-An anchor (`metis_protocol::l1::Anchor`) holds:
+An L1 anchor (`metis_protocol::l1::Anchor`; Metis and the guest pages call
+it an L1 source) holds:
 
 | Field | Of |
 | --- | --- |
@@ -229,10 +203,39 @@ it: the anchor's Beacon header must prove the execution hash in its body, as
 the parent of its bid's block. The header that hashes to the authenticated
 Beacon root is unique, so the two checks are about the same block.
 
+## Why the execution chain
+
+A checkpoint is a finalized Beacon block. An older anchor can be authenticated
+under it in two ways:
+
+| | In the Beacon state | Along the execution chain (this repository) |
+| --- | --- | --- |
+| How | Open the anchor's block root in the checkpoint state's `block_roots`, or in `historical_summaries` for one older than about 27 hours, then open the execution hash in that block | Open one execution hash in the checkpoint block, then follow `parentHash` down to the anchor |
+| Prover needs | Merkle proofs into the Beacon state of the checkpoint, and for an old anchor into the state or blocks of its period | Block headers only |
+| Proof work | Two short branches per anchor | One execution header per L1 block down to the oldest anchor, and from Gloas on one Beacon header per slot |
+
+The execution chain was chosen so that the prover never reads Beacon state.
+
+A proof in the Beacon state needs Merkle branches into the state of the
+checkpoint, and for an old anchor into the state or blocks of its period.
+Ordinary Beacon nodes keep recent states and prune the rest, and the Beacon
+API has no standard endpoint for a branch into an arbitrary state. The prover
+would need a node that keeps or rebuilds historical states, download whole
+states from it and build the branches itself.
+
+Along the execution chain the witness is block headers only: one light-client
+header for the checkpoint, execution headers by number, and Beacon headers by
+root. A Beacon node is still queried, but for headers, which any node serving
+the light-client API has. This also holds however long after its Batches a
+settlement is proven, and under whatever checkpoint is registered by then.
+
+The price is the proof work, which grows with the distance from the checkpoint
+to the oldest anchor (see [Witness and cost](#witness-and-cost)).
+
 ## Limits
 
-- **The checkpoint must cover the anchors.** Its executed block must be at or
-  above every fact's. The prover waits for a later registered checkpoint
+- **The checkpoint must cover the anchors.** The checkpoint L1 block must be
+  at or above every fact's execution block. The prover waits for a later registered checkpoint
   while the newest fact's slot is above the latest one's.
 - **Withheld payloads are tested on made-up data only.** The Gloas test
   vector has a payload in every slot. The rule that a payload's
@@ -270,12 +273,9 @@ The evidence a range needs shrinks with it: the finalized light-client header
 and the execution header (`metis_range::bare_evidence`). No bootstrap,
 committee update or signature is read.
 
-On Metis `source-history`, in the Ziren executor:
-
-| Range | With the light client | Without |
-| --- | --- | --- |
-| 1..=5 from Genesis | 13.5B cycles | 0.74B |
-| 4..=5 resumed after 3 | 4.41B | 0.17B |
+On Metis `source-history` a range of five heights from Genesis fell from
+13.5 to 0.74 billion cycles; the [range guest](guest/range.md#cost) has the
+measurements.
 
 `Finality` is not in Metis yet (see the [range guest](guest/range.md)).
 
@@ -312,8 +312,8 @@ run against a live Beacon node yet.
 In the Ziren executor the authentication costs about 12,000 cycles per
 execution header of real size (about 620 bytes): about 5 million for 400 L1
 blocks below the checkpoint, about 90 million for a day of them (7,500).
-From Gloas on a Beacon header per slot adds about 9,600 cycles: about 10
-million and 163 million for the same distances.
+From Gloas on a Beacon header per slot adds about 9,600 cycles: about 9
+million and 163 million in all for the same distances.
 
 ## Tests
 

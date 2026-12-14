@@ -113,7 +113,7 @@ The proof commits the ABI encoding of 13 fields. The prover supplies four of the
 | `parent` | The contract's current anchor |
 | `rollupConfigHash`, `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | The proof configuration named by `configName` |
 
-An anchor (`StateAnchor`) is the consensus height, BlockID and state root, the execution height, block hash and state root, and the Outbox checkpoint at that height.
+A state anchor (`StateAnchor`), on this page just an anchor, is the consensus height, BlockID and state root, the execution height, block hash and state root, and the Outbox checkpoint at that height.
 
 ### Proof configurations
 
