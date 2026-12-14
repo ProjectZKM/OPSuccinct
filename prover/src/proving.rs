@@ -16,7 +16,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -503,6 +502,7 @@ impl Spool {
             }
             if request.join(ERROR).exists() {
                 let error = std::fs::read_to_string(request.join(ERROR))?;
+                std::fs::remove_dir_all(&request)?;
                 anyhow::bail!(
                     "spooled request {} failed: {}",
                     request.display(),
@@ -563,7 +563,8 @@ pub fn prove_spooled(client: &ProverClient, request: &Path, mock: bool) -> Resul
 /// For a prover that died without answering: the SDK panics on some
 /// failures, and its Groth16 and PLONK provers abort the process.
 pub fn fail_spooled(request: &Path, error: &str) -> Result<()> {
-    if request.join(PROOF).exists() || request.join(ERROR).exists() {
+    // Gone: the asker gave up and withdrew the request. Nobody reads an answer.
+    if !request.exists() || request.join(PROOF).exists() || request.join(ERROR).exists() {
         return Ok(());
     }
     answer(request, ERROR, error.as_bytes())
@@ -583,10 +584,12 @@ pub fn onchain_proof(stored: &[u8], mode: AggregationMode) -> Result<Vec<u8>> {
         return Ok([&shrink_selector()[..], &proof.packet].concat());
     }
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
-    proof.bytes()
+    match (&proof.proof, mode) {
+        (ZKMProof::Groth16(_), AggregationMode::Groth16)
+        | (ZKMProof::Plonk(_), AggregationMode::Plonk) => proof.bytes(),
+        _ => anyhow::bail!("the stored proof is not a {mode:?} proof"),
+    }
 }
-
-pub type SharedProver = Arc<Prover>;
 
 #[cfg(test)]
 mod tests {
@@ -620,7 +623,7 @@ mod tests {
         // The other side: answer the first request with a mock proof.
         let elf = include_bytes!("../../guest/aggregation/Cargo.toml").to_vec();
         let answer = std::thread::spawn({
-            let dir = dir.clone();
+            let (dir, elf) = (dir.clone(), elf.clone());
             move || -> Result<PathBuf> {
                 loop {
                     if let Some(request) = spooled_requests(&dir)?.pop() {
@@ -628,6 +631,7 @@ mod tests {
                         let stdin: ZKMStdin =
                             bincode::deserialize(&std::fs::read(request.join("stdin.bin"))?)?;
                         assert_eq!(stdin.buffer, vec![vec![7u8, 8, 9]]);
+                        assert_eq!(std::fs::read(request.join("program.elf"))?, elf);
                         std::fs::write(request.join("error.txt.tmp"), "no prover here")?;
                         std::fs::rename(request.join("error.txt.tmp"), request.join("error.txt"))?;
                         return Ok(request);
@@ -644,8 +648,8 @@ mod tests {
             .to_string();
         let request = answer.join().unwrap()?;
         assert!(error.contains("no prover here"), "{error}");
-        assert_eq!(std::fs::read(request.join("program.elf"))?, elf);
-        // An answered request is no longer offered.
+        // A request that was answered, with an error too, is taken away.
+        assert!(!request.exists());
         assert!(spooled_requests(&dir)?.is_empty());
 
         // A request nobody answers is withdrawn at the timeout.
@@ -654,7 +658,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(error, "spooled proof timed out");
-        assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+        assert_eq!(std::fs::read_dir(&dir)?.count(), 0);
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

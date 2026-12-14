@@ -2,8 +2,8 @@ use alloy_primitives::B256;
 use chrono::NaiveDateTime;
 use sqlx::FromRow;
 
-/// Where a request is. Proving runs in this process, so there is no
-/// separate execution state.
+/// Where a request is. The service drives the proof to its end itself,
+/// whichever backend makes it, so there is no separate execution state.
 #[derive(sqlx::Type, Debug, Copy, Clone, PartialEq, Eq)]
 #[sqlx(type_name = "smallint")]
 #[repr(i16)]
@@ -20,7 +20,8 @@ pub enum RequestStatus {
     Relayed = 4,
     /// Gave up; a new request replaces it.
     Failed = 5,
-    /// No longer needed (settled by someone else, or a program changed).
+    /// No longer needed: settled by someone else, interrupted by a restart,
+    /// or an aggregation proof of another mode than the configured one.
     Cancelled = 6,
 }
 
@@ -31,7 +32,7 @@ pub enum RequestType {
     /// One Batch's blobs (DA guest).
     Da = 0,
     /// Consecutive heights of one Batch (range guest).
-    State = 1,
+    Range = 1,
     /// One settlement (aggregation guest).
     Aggregation = 2,
     /// One Batch's signatures (signature guest).
@@ -61,6 +62,7 @@ pub struct Request {
     pub proof: Option<Vec<u8>>,
     pub attempts: i32,
     pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
 }
 
 impl Request {

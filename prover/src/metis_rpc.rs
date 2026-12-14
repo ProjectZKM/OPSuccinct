@@ -204,7 +204,7 @@ impl MetisRpc {
     pub fn new(url: &str) -> Self {
         Self {
             url: url.into(),
-            client: reqwest::Client::new(),
+            client: crate::http_client(),
             id: AtomicU64::new(1),
         }
     }

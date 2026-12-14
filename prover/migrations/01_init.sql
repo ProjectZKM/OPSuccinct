@@ -5,18 +5,18 @@
 -- Every proof the service asks for.
 CREATE TABLE requests (
     id BIGSERIAL PRIMARY KEY,
-    -- RequestType: 0 DA (one Batch), 1 State (heights of one Batch),
+    -- RequestType: 0 DA (one Batch), 1 Range (heights of one Batch),
     -- 2 Aggregation (one settlement).
     req_type SMALLINT NOT NULL,
     -- RequestStatus, see src/db/types.rs.
     status SMALLINT NOT NULL,
     -- RequestMode: 0 Real, 1 Mock.
     mode SMALLINT NOT NULL,
-    -- Heights covered, inclusive. DA: the Batch. State: a sub-range of one
+    -- Heights covered, inclusive. DA: the Batch. Range: a sub-range of one
     -- Batch. Aggregation: the whole settlement.
     start_height BIGINT NOT NULL,
     end_height BIGINT NOT NULL,
-    -- DA and State: their Batch. Aggregation: the settled Batches, in order.
+    -- DA and Range: their Batch. Aggregation: the settled Batches, in order.
     batch_ids BYTEA[] NOT NULL,
     -- Aggregation: the history checkpoint the settlement names.
     history_checkpoint_id BYTEA,
@@ -28,9 +28,9 @@ CREATE TABLE requests (
     rollup_config_hash BYTEA NOT NULL,
     -- Committed public values (abi.encode of the guest's output).
     public_values BYTEA,
-    -- State: the History Facts consumed, as a JSON array of hex strings.
+    -- Range: the History Facts consumed, as a JSON array of hex strings.
     facts JSONB,
-    -- bincode(ZKMProofWithPublicValues): compressed for DA and State, the
+    -- bincode(ZKMProofWithPublicValues): compressed for DA and Range, the
     -- on-chain proof for Aggregation.
     proof BYTEA,
     cycles BIGINT,

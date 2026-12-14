@@ -47,9 +47,9 @@ async fn request_lifecycle() {
         )
         .await
         .unwrap();
-    let state = db
+    let range = db
         .insert_request(
-            RequestType::State,
+            RequestType::Range,
             RequestMode::Mock,
             1,
             10,
@@ -79,7 +79,7 @@ async fn request_lifecycle() {
             .await
             .unwrap()
     );
-    // Then the lowest heights, DA before state at the same height.
+    // Then the lowest heights, DA before range at the same height.
     let next = db.next_unrequested(&c).await.unwrap().unwrap();
     assert_eq!(next.id, da);
 
@@ -137,21 +137,35 @@ async fn request_lifecycle() {
     assert_eq!(live[0].batch_ids(), vec![batch]);
 
     // Failures count per heights and Batches.
-    db.fail(state, "boom").await.unwrap();
+    db.fail(range, "boom").await.unwrap();
+    // ... and per programs: a failure under other keys is not one of these.
     assert_eq!(
-        db.failures(RequestType::State, 1, 10, &[batch], None)
+        db.failures(
+            RequestType::Range,
+            1,
+            10,
+            &[batch],
+            None,
+            &commitments(0x11)
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.failures(RequestType::Range, 1, 10, &[batch], None, &c)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        db.failures(RequestType::State, 1, 10, &[B256::ZERO], None)
+        db.failures(RequestType::Range, 1, 10, &[B256::ZERO], None, &c)
             .await
             .unwrap(),
         0
     );
     assert!(
-        db.live_requests(RequestType::State, 0, &c)
+        db.live_requests(RequestType::Range, 0, &c)
             .await
             .unwrap()
             .is_empty()
@@ -160,7 +174,7 @@ async fn request_lifecycle() {
     // Settled heights are cancelled; a restart cancels in-flight work.
     let again = db
         .insert_request(
-            RequestType::State,
+            RequestType::Range,
             RequestMode::Mock,
             1,
             10,
@@ -191,7 +205,8 @@ async fn failures_count_proofs_under_one_checkpoint() {
     let c = commitments(0x30);
     let batches = [B256::repeat_byte(0xbc)];
     let (old, new) = (B256::repeat_byte(1), B256::repeat_byte(2));
-    let failures = |checkpoint| db.failures(RequestType::Aggregation, 1, 39, &batches, checkpoint);
+    let failures =
+        |checkpoint| db.failures(RequestType::Aggregation, 1, 39, &batches, checkpoint, &c);
     let ask = |checkpoint| {
         db.insert_request(
             RequestType::Aggregation,
@@ -236,7 +251,7 @@ async fn only_rejections_count_against_a_batch() {
                 .unwrap()
         }
     };
-    assert_eq!(db.batch_rejections(bad).await.unwrap(), 0);
+    assert_eq!(db.batch_rejections(bad, &c).await.unwrap(), 0);
 
     // A proof that failed while proving and an input that could not be
     // built say nothing about the Batch.
@@ -248,24 +263,24 @@ async fn only_rejections_count_against_a_batch() {
     db.fail(id, "the node has no signed record of height 7")
         .await
         .unwrap();
-    let id = ask(RequestType::State, bad).await;
+    let id = ask(RequestType::Range, bad).await;
     db.fail_input(id, "state pruned").await.unwrap();
-    assert_eq!(db.batch_rejections(bad).await.unwrap(), 0);
+    assert_eq!(db.batch_rejections(bad, &c).await.unwrap(), 0);
 
     // A rejection does, of its Batch only, and it is an attempt of its
     // request like any failed proof.
     let before = db
-        .failures(RequestType::Da, 1, 39, &[bad], None)
+        .failures(RequestType::Da, 1, 39, &[bad], None, &c)
         .await
         .unwrap();
     for _ in 0..2 {
         let id = ask(RequestType::Da, bad).await;
         db.reject(id, "blobs do not decode").await.unwrap();
     }
-    assert_eq!(db.batch_rejections(bad).await.unwrap(), 2);
-    assert_eq!(db.batch_rejections(good).await.unwrap(), 0);
+    assert_eq!(db.batch_rejections(bad, &c).await.unwrap(), 2);
+    assert_eq!(db.batch_rejections(good, &c).await.unwrap(), 0);
     assert_eq!(
-        db.failures(RequestType::Da, 1, 39, &[bad], None)
+        db.failures(RequestType::Da, 1, 39, &[bad], None, &c)
             .await
             .unwrap(),
         before + 2
@@ -439,7 +454,7 @@ async fn signature_requests_are_per_batch() {
     db.fail(signature, "the node has no signed record of height 7")
         .await
         .unwrap();
-    let failures = |t| db.failures(t, 1, 39, std::slice::from_ref(&batch), None);
+    let failures = |t| db.failures(t, 1, 39, std::slice::from_ref(&batch), None, &c);
     assert_eq!(failures(RequestType::Signature).await.unwrap(), 1);
     assert_eq!(failures(RequestType::Da).await.unwrap(), 0);
     assert!(

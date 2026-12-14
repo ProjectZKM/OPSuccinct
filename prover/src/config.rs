@@ -66,8 +66,9 @@ pub struct Config {
     /// Network backend: file holding the proving network's user token.
     #[arg(long = "network-token-file", env = "FLEET_TOKEN_FILE")]
     pub network_token_file: Option<String>,
-    /// Network backend: give up on one proof after this many seconds, and
-    /// request it again. Unset waits without limit.
+    /// Give up on one proof after this many seconds, and request it again:
+    /// on the network, cpu, cuda and spool backends. It does not bound the
+    /// shrink the service runs itself. Unset waits without limit.
     #[arg(long = "network-proof-timeout", env = "NETWORK_PROOF_TIMEOUT_SECS")]
     pub network_proof_timeout_secs: Option<u64>,
     /// Spool backend: directory the requests are written to and the proofs
@@ -105,8 +106,8 @@ pub struct Config {
     pub aggregation_elf: PathBuf,
 
     /// Heights per range proof; a Batch is split into proofs of at most this many.
-    #[arg(long, env = "STATE_PROOF_HEIGHTS", default_value_t = 10)]
-    pub state_proof_heights: u64,
+    #[arg(long, env = "RANGE_PROOF_HEIGHTS", default_value_t = 10)]
+    pub range_proof_heights: u64,
     /// Settle once this many contiguous Batches are proven.
     #[arg(long, env = "MIN_SETTLEMENT_BATCHES", default_value_t = 1)]
     pub min_settlement_batches: usize,

@@ -74,7 +74,7 @@ pub fn from_proofs(responses: &[Value], batches: &[B256]) -> Result<PublicationW
 
 /// Fetch the witness of `batches` in the storage of `settlement` at L1 block
 /// `number`: the checkpoint's execution block, which is finalized. The node
-/// must still serve state proofs at that block.
+/// must still serve `eth_getProof` at that block.
 pub async fn witness(
     l1: &DynProvider,
     settlement: Address,
@@ -91,7 +91,7 @@ pub async fn witness(
             )
             .await
             .with_context(|| format!("eth_getProof of {settlement} at L1 block {number}"))?;
-        ensure!(!response.is_null(), "no state proof at L1 block {number}");
+        ensure!(!response.is_null(), "no account proof at L1 block {number}");
         responses.push(response);
     }
     from_proofs(&responses, batches)

@@ -16,7 +16,7 @@ pub struct Beacon {
 
 impl Beacon {
     pub async fn connect(url: &str) -> Result<Self> {
-        let client = reqwest::Client::new();
+        let client = crate::http_client();
         let get = |path: &str| {
             let client = client.clone();
             let url = format!("{}{path}", url.trim_end_matches('/'));

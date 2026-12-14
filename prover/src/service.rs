@@ -35,7 +35,14 @@ use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, bail, ensure};
 use metis_aggregation::aggregate;
 use metis_range::{RollupConfig, Schedule};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long a sent `acceptRange` is waited for before it is sent again.
+const SENT_TIMEOUT: Duration = Duration::from_secs(600);
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use zkm_sdk::ZKMStdin;
@@ -72,6 +79,11 @@ pub struct Service {
     commitments: Commitments,
     mode: RequestMode,
     tasks: HashMap<i64, JoinHandle<Result<()>>>,
+    /// Failures of ended tasks the database has not taken yet.
+    unrecorded: Vec<(i64, anyhow::Error)>,
+    /// The `acceptRange` sent and not yet seen mined: the request, the
+    /// transaction and when it was sent.
+    sent: Option<(i64, B256, Instant)>,
 }
 
 /// The keys and configuration hash requests are made under.
@@ -287,6 +299,8 @@ impl Service {
             commitments,
             mode,
             tasks: HashMap::new(),
+            unrecorded: Vec::new(),
+            sent: None,
         })
     }
 
@@ -302,6 +316,8 @@ impl Service {
 
     async fn iteration(&mut self) -> Result<()> {
         let ctx = self.ctx.clone();
+        // First, so that a failing step below does not let the lock lapse.
+        ctx.db.refresh_lock().await?;
         let l1_head = self.indexer.sync(&ctx.db).await?;
         let contract = IL1Settlement::new(ctx.settlement_address, &ctx.l1);
         let anchor = contract.currentAnchor().call().await?;
@@ -339,7 +355,9 @@ impl Service {
             let mut next = None;
             for b in self.ctx.db.batches_at(start, parent).await? {
                 let id = B256::from_slice(&b.batch_id);
-                if self.ctx.db.batch_rejections(id).await? >= self.ctx.config.max_attempts {
+                if self.ctx.db.batch_rejections(id, &self.commitments).await?
+                    >= self.ctx.config.max_attempts
+                {
                     warn!(batch = %id, start, "the Batch was rejected too often; passing it over");
                     continue;
                 }
@@ -361,11 +379,11 @@ impl Service {
         Ok(out)
     }
 
-    fn state_ranges(&self, b: &Batch) -> Vec<(u64, u64)> {
-        state_ranges(
+    fn range_splits(&self, b: &Batch) -> Vec<(u64, u64)> {
+        range_splits(
             b.start_height as u64,
             b.end_height as u64,
-            self.ctx.config.state_proof_heights,
+            self.ctx.config.range_proof_heights,
         )
     }
 
@@ -378,7 +396,10 @@ impl Service {
         checkpoint: Option<B256>,
     ) -> Result<()> {
         let db = &self.ctx.db;
-        if db.failures(t, start, end, batches, checkpoint).await? >= self.ctx.config.max_attempts {
+        let failed = db
+            .failures(t, start, end, batches, checkpoint, &self.commitments)
+            .await?;
+        if failed >= self.ctx.config.max_attempts {
             warn!(?t, start, end, "request failed too often; not retrying");
             return Ok(());
         }
@@ -405,7 +426,7 @@ impl Service {
         let live = |t| db.live_requests(t, after, &self.commitments);
         let da = live(RequestType::Da).await?;
         let signature = live(RequestType::Signature).await?;
-        let state = live(RequestType::State).await?;
+        let range_requests = live(RequestType::Range).await?;
         for b in frontier {
             let id = B256::from_slice(&b.batch_id);
             let ids = [id];
@@ -416,12 +437,12 @@ impl Service {
                     self.ask(t, start, end, &ids, None).await?;
                 }
             }
-            for (s, e) in self.state_ranges(b) {
-                let have = state.iter().any(|r| {
+            for (s, e) in self.range_splits(b) {
+                let have = range_requests.iter().any(|r| {
                     r.batch_ids() == ids && r.start_height as u64 == s && r.end_height as u64 == e
                 });
                 if !have {
-                    self.ask(RequestType::State, s, e, &ids, None).await?;
+                    self.ask(RequestType::Range, s, e, &ids, None).await?;
                 }
             }
         }
@@ -430,7 +451,7 @@ impl Service {
 
     /// The leading frontier Batches whose DA, signature and range proofs are
     /// complete, each with the source protocol profile its DA proof commits,
-    /// and when the first of them was asked for.
+    /// and when the proofs of the first of them were complete.
     async fn proven_prefix(
         &self,
         frontier: &[Batch],
@@ -444,7 +465,7 @@ impl Service {
         let live = |t| db.live_requests(t, after, &self.commitments);
         let da = live(RequestType::Da).await?;
         let signature = live(RequestType::Signature).await?;
-        let state = live(RequestType::State).await?;
+        let range_requests = live(RequestType::Range).await?;
         let mut out = Vec::new();
         let mut oldest = None;
         for b in frontier {
@@ -452,26 +473,24 @@ impl Service {
             let Some(d) = da.iter().find(|r| r.batch_ids() == ids && done(r)) else {
                 break;
             };
-            if !signature.iter().any(|r| r.batch_ids() == ids && done(r)) {
+            let Some(s) = signature.iter().find(|r| r.batch_ids() == ids && done(r)) else {
                 break;
-            }
-            let complete = self.state_ranges(b).iter().all(|(s, e)| {
-                state.iter().any(|r| {
-                    r.batch_ids() == ids
-                        && r.start_height as u64 == *s
-                        && r.end_height as u64 == *e
-                        && done(r)
-                })
-            });
-            if !complete {
+            };
+            let Some(ranges) = range_proofs(&range_requests, ids[0], &self.range_splits(b)) else {
                 break;
-            }
+            };
+            let complete_at = ranges
+                .iter()
+                .map(|r| r.updated_at)
+                .chain([d.updated_at, s.updated_at])
+                .max()
+                .expect("non-empty");
             let values = metis_da::DaPublicValues::decode(
                 d.public_values
                     .as_deref()
                     .context("DA proof without public values")?,
             )?;
-            oldest = oldest.or(Some(d.created_at));
+            oldest = oldest.or(Some(complete_at));
             out.push((b.clone(), values.sourceProtocolProfile));
         }
         Ok((out, oldest))
@@ -487,6 +506,7 @@ impl Service {
             return Ok(());
         }
         let (proven, oldest) = self.proven_prefix(frontier).await?;
+        let now = db.now().await?;
         // One settlement holds Batches of one source protocol profile only;
         // the aggregation guest rejects any other. The Manifest does not
         // name the profile: it is the one a Batch's DA proof commits.
@@ -498,7 +518,7 @@ impl Service {
         // A group that ends at a source profile change cannot grow.
         let closed = group.len() < proven.len();
         let waited = oldest
-            .map(|t| (chrono::Utc::now().naive_utc() - t).num_seconds() as u64)
+            .map(|t| (now - t).num_seconds().max(0) as u64)
             .unwrap_or_default();
         if !closed
             && group.len() < self.ctx.config.min_settlement_batches
@@ -512,10 +532,13 @@ impl Service {
             .collect();
         let registry = self.indexer.registry;
         let checkpoint = match self.ctx.config.history_checkpoint_id {
-            Some(id) => db
-                .checkpoint(registry, id)
-                .await?
-                .with_context(|| format!("HISTORY_CHECKPOINT_ID {id} is not registered"))?,
+            Some(id) => match db.checkpoint(registry, id).await? {
+                Some(c) => c,
+                None => {
+                    warn!(%id, "HISTORY_CHECKPOINT_ID is not registered yet; waiting");
+                    return Ok(());
+                }
+            },
             None => match db.latest_checkpoint(registry).await? {
                 Some(c) => c,
                 None => {
@@ -526,11 +549,11 @@ impl Service {
         };
         // The checkpoint must not be older than any L1 source the range
         // proofs used: the facts are authenticated below its block.
-        let state = db
-            .live_requests(RequestType::State, start - 1, &self.commitments)
+        let range_requests = db
+            .live_requests(RequestType::Range, start - 1, &self.commitments)
             .await?;
         let mut newest = None;
-        for r in state.iter().filter(|r| {
+        for r in range_requests.iter().filter(|r| {
             r.status == RequestStatus::Complete && r.batch_ids().iter().all(|id| ids.contains(id))
         }) {
             let facts = request_facts(r)?;
@@ -556,8 +579,10 @@ impl Service {
         let mut completed = None;
         for (b, _) in group {
             let pubs = db.publications(B256::from_slice(&b.batch_id)).await?;
-            let done = published(b.blob_count as u32, &pubs)?
-                .context("the Batch is no longer published in full")?;
+            let Some(done) = published(b.blob_count as u32, &pubs)? else {
+                warn!(batch = %B256::from_slice(&b.batch_id), "the Batch is no longer published in full; waiting");
+                return Ok(());
+            };
             let time = pubs[done.completed_by].l1_block_time as u64;
             completed = completed.max(Some(self.ctx.beacon.slot_at(time)));
         }
@@ -597,14 +622,21 @@ impl Service {
             };
             if let Err(e) = outcome {
                 error!(id, "request failed: {e:#}");
-                if e.is::<BatchRejected>() {
-                    self.ctx.db.reject(id, &format!("{e:#}")).await?;
-                } else if e.is::<InputUnavailable>() {
-                    self.ctx.db.fail_input(id, &format!("{e:#}")).await?;
-                } else {
-                    self.ctx.db.fail(id, &format!("{e:#}")).await?;
-                }
+                self.unrecorded.push((id, e));
             }
+        }
+        // A failure stays here until the database has it: lost, its request
+        // would stay in progress and never be asked again.
+        while let Some((id, e)) = self.unrecorded.last() {
+            let (id, text) = (*id, format!("{e:#}"));
+            if e.is::<BatchRejected>() {
+                self.ctx.db.reject(id, &text).await?;
+            } else if e.is::<InputUnavailable>() {
+                self.ctx.db.fail_input(id, &text).await?;
+            } else {
+                self.ctx.db.fail(id, &text).await?;
+            }
+            self.unrecorded.pop();
         }
         Ok(())
     }
@@ -636,8 +668,25 @@ impl Service {
     }
 
     /// Submit the finished aggregation that starts at the Accepted cursor.
-    async fn relay(&self, anchor: &StateAnchor) -> Result<()> {
-        let ctx = &self.ctx;
+    async fn relay(&mut self, anchor: &StateAnchor) -> Result<()> {
+        let ctx = self.ctx.clone();
+        // A settlement already sent is waited for, not sent a second time.
+        if let Some((id, tx, at)) = self.sent {
+            match ctx.l1.get_transaction_receipt(tx).await? {
+                Some(receipt) => {
+                    self.sent = None;
+                    ensure!(receipt.status(), "acceptRange reverted: {tx}");
+                    ctx.db.relayed(id, tx).await?;
+                    info!(id, %tx, "settled");
+                    return Ok(());
+                }
+                None if at.elapsed() < SENT_TIMEOUT => return Ok(()),
+                None => {
+                    warn!(id, %tx, "acceptRange was not mined; sending again");
+                    self.sent = None;
+                }
+            }
+        }
         let start = anchor.consensusHeight + 1;
         let live = ctx
             .db
@@ -704,19 +753,42 @@ impl Service {
             // A real proof verifies only over the bytes the guest committed.
             None => {
                 check_submission(committed, &values, true)?;
-                Bytes::from(onchain_proof(
-                    request
-                        .proof
-                        .as_deref()
-                        .context("aggregation without proof")?,
-                    ctx.config.aggregation_mode,
-                )?)
+                let stored = request
+                    .proof
+                    .as_deref()
+                    .context("aggregation without proof")?;
+                match onchain_proof(stored, ctx.config.aggregation_mode) {
+                    Ok(proof) => Bytes::from(proof),
+                    // Proved before a restart in another mode: this verifier
+                    // route cannot take it. Without the request the Batches
+                    // are asked for again, in this mode.
+                    Err(e) => {
+                        warn!(
+                            id = request.id,
+                            "aggregation proof is not of the configured mode ({e:#}); cancelling"
+                        );
+                        ctx.db
+                            .transition(
+                                request.id,
+                                RequestStatus::Complete,
+                                RequestStatus::Cancelled,
+                            )
+                            .await?;
+                        return Ok(());
+                    }
+                }
             }
         };
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
         let call = contract.acceptRange(name, claim, proof);
         call.call().await.context("acceptRange would revert")?;
-        let receipt = call.send().await?.get_receipt().await?;
+        let pending = call.send().await.context("send acceptRange")?;
+        self.sent = Some((request.id, *pending.tx_hash(), Instant::now()));
+        let receipt = pending
+            .get_receipt()
+            .await
+            .context("receipt of acceptRange")?;
+        self.sent = None;
         ensure!(
             receipt.status(),
             "acceptRange reverted: {}",
@@ -750,15 +822,37 @@ pub fn state_includes(checkpoint: u64, slot: u64, gloas_slot: u64) -> bool {
     }
 }
 
+/// The complete range proofs of `batch` over exactly `splits`, in their
+/// order, or `None` while one is missing. Proofs of another split of the
+/// same Batch, left by an earlier `RANGE_PROOF_HEIGHTS`, are not taken.
+fn range_proofs<'a>(
+    requests: &'a [Request],
+    batch: B256,
+    splits: &[(u64, u64)],
+) -> Option<Vec<&'a Request>> {
+    splits
+        .iter()
+        .map(|&(start, end)| {
+            requests.iter().find(|r| {
+                r.status == RequestStatus::Complete
+                    && r.batch_ids() == [batch]
+                    && r.start_height as u64 == start
+                    && r.end_height as u64 == end
+            })
+        })
+        .collect()
+}
+
 /// Split heights `start..=end` of a Batch into range proofs of at most `size` heights.
-pub fn state_ranges(start: u64, end: u64, size: u64) -> Vec<(u64, u64)> {
+pub fn range_splits(start: u64, end: u64, size: u64) -> Vec<(u64, u64)> {
     let size = size.max(1);
     let mut out = Vec::new();
     let mut s = start;
     while s <= end {
         let e = s.saturating_add(size - 1).min(end);
         out.push((s, e));
-        s = e + 1;
+        let Some(next) = e.checked_add(1) else { break };
+        s = next;
     }
     out
 }
@@ -805,12 +899,29 @@ impl std::fmt::Display for BatchRejected {
 
 impl std::error::Error for BatchRejected {}
 
+/// Marks an input that was built and then failed the check its guest makes,
+/// run natively before proving. The same input fails it again, so the failure
+/// counts against `MAX_ATTEMPTS`; an aggregation is counted under its
+/// checkpoint, and a later checkpoint starts over.
+#[derive(Debug)]
+struct CheckFailed;
+
+impl std::fmt::Display for CheckFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the input fails its guest's check")
+    }
+}
+
+impl std::error::Error for CheckFailed {}
+
 /// Whether a failure to build an input is retried without being counted.
-/// A height the node holds without signatures stays so, and a rejected Batch
-/// stays rejected: those failures count, and the request stops being asked
-/// after `MAX_ATTEMPTS`.
+/// A height the node holds without signatures stays so, a rejected Batch
+/// stays rejected and an input its guest refuses stays refused: those
+/// failures count, and the request stops being asked after `MAX_ATTEMPTS`.
 fn retried_uncounted(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<SignedRecordUnavailable>().is_none() && !e.is::<BatchRejected>()
+    e.downcast_ref::<SignedRecordUnavailable>().is_none()
+        && !e.is::<BatchRejected>()
+        && !e.is::<CheckFailed>()
 }
 
 /// Build the input of `request`, prove it and store the result.
@@ -830,7 +941,7 @@ async fn input(ctx: &Shared, request: &Request) -> Result<Input> {
     Ok(match request.req_type {
         RequestType::Da => (da_stdin(ctx, request).await?, None, vec![]),
         RequestType::Signature => (signature_stdin(ctx, request).await?, None, vec![]),
-        RequestType::State => {
+        RequestType::Range => {
             let (stdin, facts) = state_stdin(ctx, request).await?;
             (stdin, Some(facts), vec![])
         }
@@ -872,7 +983,7 @@ async fn prove_input(
     let proved = tokio::task::spawn_blocking(move || match req_type {
         RequestType::Da => prover.prove_compressed(&prover.da, stdin),
         RequestType::Signature => prover.prove_compressed(&prover.signature, stdin),
-        RequestType::State => prover.prove_compressed(&prover.range, stdin),
+        RequestType::Range => prover.prove_compressed(&prover.range, stdin),
         RequestType::Aggregation => prover.prove_aggregation(stdin, &subproofs),
     })
     .await??;
@@ -925,7 +1036,8 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
         move || metis_signature::verify(&input)
     })
     .await?
-    .context("signatures rejected by the native check")?;
+    .context("signatures rejected by the native check")
+    .context(CheckFailed)?;
     // The journal on the left is of the heights the network signed, the one
     // on the right of the Batch's Manifest: the Batch names other heights.
     if journal[..] != input.journal[..] {
@@ -967,7 +1079,8 @@ async fn state_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde
         move || metis_range::replay(&input)
     })
     .await?
-    .context("heights rejected by the native replay")?;
+    .context("heights rejected by the native replay")
+    .context(CheckFailed)?;
     let facts = serde_json::to_value(
         output
             .facts
@@ -991,7 +1104,7 @@ async fn aggregation_stdin(
     let live = |t| ctx.db.live_requests(t, after, &ctx.commitments);
     let da = live(RequestType::Da).await?;
     let signature = live(RequestType::Signature).await?;
-    let state = live(RequestType::State).await?;
+    let range_requests = live(RequestType::Range).await?;
     let complete = |r: &&Request| r.status == RequestStatus::Complete;
     let proven = |r: &Request, what: &str| -> Result<Proven> {
         Ok(Proven {
@@ -1025,12 +1138,18 @@ async fn aggregation_stdin(
                 .with_context(|| format!("missing {what} proof"))?;
             proven(r, what)
         };
-        let mut ranges: Vec<&Request> = state
+        // The Batch's heights are those of its DA request.
+        let batch = da
             .iter()
             .filter(complete)
-            .filter(|r| r.batch_ids() == ids)
-            .collect();
-        ranges.sort_by_key(|r| r.start_height);
+            .find(|r| r.batch_ids() == ids)
+            .context("missing DA proof")?;
+        let splits = range_splits(
+            batch.start_height as u64,
+            batch.end_height as u64,
+            ctx.config.range_proof_heights,
+        );
+        let ranges = range_proofs(&range_requests, id, &splits).context("missing range proof")?;
         batches.push(BatchProofs {
             da: of(&da, "DA")?,
             signature: of(&signature, "signature")?,
@@ -1087,11 +1206,16 @@ async fn aggregation_stdin(
     .context("publication witness")?;
     // Admission: the sub-proofs must join up, and every Batch be published
     // in full in that state, before the expensive proof.
-    let expected = aggregate(&input, |_, _| {}).context("sub-proofs do not aggregate")?;
-    ensure!(
-        expected.historyCheckpointID == checkpoint,
-        "aggregation names another checkpoint"
-    );
+    let expected = tokio::task::spawn_blocking({
+        let input = input.clone();
+        move || aggregate(&input, |_, _| {})
+    })
+    .await?
+    .context("sub-proofs do not aggregate")
+    .context(CheckFailed)?;
+    if expected.historyCheckpointID != checkpoint {
+        return Err(anyhow::anyhow!("aggregation names another checkpoint").context(CheckFailed));
+    }
     let mut stdin = ZKMStdin::new();
     stdin.write(&input);
     Ok((stdin, subproofs))
@@ -1102,14 +1226,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_a_batch_into_state_ranges() {
+    fn splits_a_batch_into_range_proofs() {
         assert_eq!(
-            state_ranges(1, 39, 10),
+            range_splits(1, 39, 10),
             vec![(1, 10), (11, 20), (21, 30), (31, 39)]
         );
-        assert_eq!(state_ranges(40, 40, 10), vec![(40, 40)]);
+        assert_eq!(range_splits(40, 40, 10), vec![(40, 40)]);
         assert_eq!(
-            state_ranges(5, 9, 0),
+            range_splits(5, 9, 0),
             vec![(5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
         );
     }

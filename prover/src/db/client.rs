@@ -10,10 +10,12 @@ pub struct Db {
     pool: PgPool,
     chain_id: i64,
     settlement: Vec<u8>,
+    /// This connection's name on the chain lock.
+    owner: String,
 }
 
 const REQUEST_COLUMNS: &str = "id, req_type, status, mode, start_height, end_height, batch_ids, \
-     history_checkpoint_id, public_values, facts, proof, attempts, created_at";
+     history_checkpoint_id, public_values, facts, proof, attempts, created_at, updated_at";
 
 /// A chain lock older than this is taken over: its holder stopped refreshing it.
 const LOCK_TIMEOUT_SECS: i64 = 120;
@@ -22,7 +24,11 @@ impl Db {
     pub async fn connect(url: &str, chain_id: u64, settlement: Address) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
         Ok(Self {
+            owner: format!("{}-{started:x}", std::process::id()),
             pool,
             chain_id: chain_id as i64,
             settlement: settlement.to_vec(),
@@ -33,13 +39,16 @@ impl Db {
     /// prove and submit for it from one database.
     pub async fn lock(&self) -> Result<()> {
         let taken = sqlx::query(
-            "INSERT INTO chain_locks (l1_chain_id, settlement_address, locked_at) VALUES ($1, $2, now())
-             ON CONFLICT (l1_chain_id, settlement_address) DO UPDATE SET locked_at = now()
+            "INSERT INTO chain_locks (l1_chain_id, settlement_address, locked_at, owner)
+             VALUES ($1, $2, now(), $4)
+             ON CONFLICT (l1_chain_id, settlement_address)
+             DO UPDATE SET locked_at = now(), owner = EXCLUDED.owner
              WHERE chain_locks.locked_at < now() - make_interval(secs => $3)",
         )
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(LOCK_TIMEOUT_SECS as f64)
+        .bind(&self.owner)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -50,22 +59,46 @@ impl Db {
         Ok(())
     }
 
+    /// Keep the lock. Fails when it is no longer this service's: it went
+    /// unrefreshed for the timeout and another service took it.
     pub async fn refresh_lock(&self) -> Result<()> {
-        sqlx::query("UPDATE chain_locks SET locked_at = now() WHERE l1_chain_id = $1 AND settlement_address = $2")
-            .bind(self.chain_id)
-            .bind(&self.settlement)
-            .execute(&self.pool)
-            .await?;
+        let kept = sqlx::query(
+            "UPDATE chain_locks SET locked_at = now()
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND owner = $3",
+        )
+        .bind(self.chain_id)
+        .bind(&self.settlement)
+        .bind(&self.owner)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        ensure!(
+            kept == 1,
+            "another prover took the lock for this settlement contract"
+        );
         Ok(())
     }
 
+    /// Release the lock, if it is this service's.
     pub async fn unlock(&self) -> Result<()> {
-        sqlx::query("DELETE FROM chain_locks WHERE l1_chain_id = $1 AND settlement_address = $2")
-            .bind(self.chain_id)
-            .bind(&self.settlement)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "DELETE FROM chain_locks
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND owner = $3",
+        )
+        .bind(self.chain_id)
+        .bind(&self.settlement)
+        .bind(&self.owner)
+        .execute(&self.pool)
+        .await?;
         Ok(())
+    }
+
+    /// The database's clock, as the timestamps of the requests are written.
+    pub async fn now(&self) -> Result<chrono::NaiveDateTime> {
+        let (now,): (chrono::NaiveDateTime,) = sqlx::query_as("SELECT localtimestamp")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(now)
     }
 
     // ----- L1 index -----
@@ -322,7 +355,9 @@ impl Db {
         .await?)
     }
 
-    /// How often a request for exactly these heights and Batches has failed.
+    /// How often a request for exactly these heights and Batches has failed
+    /// under the current commitments: a failure of other programs says
+    /// nothing about these.
     pub async fn failures(
         &self,
         req_type: RequestType,
@@ -330,13 +365,16 @@ impl Db {
         end: u64,
         batch_ids: &[B256],
         checkpoint: Option<B256>,
+        c: &Commitments,
     ) -> Result<i64> {
         let ids: Vec<Vec<u8>> = batch_ids.iter().map(|b| b.to_vec()).collect();
         let (n,): (i64,) = sqlx::query_as(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3
                  AND start_height = $4 AND end_height = $5 AND batch_ids = $6 AND status = 5
-                 AND attempts > 0 AND history_checkpoint_id IS NOT DISTINCT FROM $7",
+                 AND attempts > 0 AND history_checkpoint_id IS NOT DISTINCT FROM $7
+                 AND da_vkey = $8 AND range_vkey = $9 AND aggregation_vkey = $10
+                 AND rollup_config_hash = $11 AND signature_vkey = $12",
         )
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -345,6 +383,11 @@ impl Db {
         .bind(end as i64)
         .bind(ids)
         .bind(checkpoint.map(|c| c.to_vec()))
+        .bind(c.da_vkey.as_slice())
+        .bind(c.range_vkey.as_slice())
+        .bind(c.aggregation_vkey.as_slice())
+        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.signature_vkey.as_slice())
         .fetch_one(&self.pool)
         .await?;
         Ok(n)
@@ -352,16 +395,24 @@ impl Db {
 
     /// How often a proof of one Batch was refused because of the Batch
     /// itself ([`reject`](Self::reject)). No other failure is counted: not a
-    /// proof that failed while proving, nor an input the nodes did not serve.
-    pub async fn batch_rejections(&self, batch_id: B256) -> Result<i64> {
+    /// proof that failed while proving, nor an input the nodes did not serve,
+    /// nor a rejection by other programs than the current ones.
+    pub async fn batch_rejections(&self, batch_id: B256, c: &Commitments) -> Result<i64> {
         let (n,): (i64,) = sqlx::query_as(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND batch_ids = $3
-                 AND status = 5 AND batch_rejected",
+                 AND status = 5 AND batch_rejected
+                 AND da_vkey = $4 AND range_vkey = $5 AND aggregation_vkey = $6
+                 AND rollup_config_hash = $7 AND signature_vkey = $8",
         )
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(vec![batch_id.to_vec()])
+        .bind(c.da_vkey.as_slice())
+        .bind(c.range_vkey.as_slice())
+        .bind(c.aggregation_vkey.as_slice())
+        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.signature_vkey.as_slice())
         .fetch_one(&self.pool)
         .await?;
         Ok(n)
