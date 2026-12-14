@@ -10,7 +10,7 @@ range, aggregation), a settlement that takes a claim and the name of a proof
 configuration, and Blob coverage checked in the proof. Where a case was run
 more than once, only the latest run is recorded.
 [A full Batch](#a-full-batch) is of an earlier devnet of the same day,
-[Earlier measurements](#earlier-measurements) of 2026-12-09, and
+[Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
 2026-12-14.
 
@@ -237,7 +237,6 @@ with that order.
 
 By the run of 2026-12-10:
 
-- A full Batch through `acceptRange` with a configuration name.
 - The bridges after a configuration is approved; of
   `L1AcceptedFinalityVerifier` only the authentication of Accepted records.
 - A proof under a configuration that is still in its overlap when the next
@@ -246,6 +245,7 @@ By the run of 2026-12-10:
 
 By any run:
 
+- A full Batch settled through the current `acceptRange`.
 - Several Batches of several ranges each in one settlement.
 - A PLONK aggregation proof.
 - A multisig or timelock as upgrade owner with the real verifier.
@@ -255,14 +255,11 @@ By any run:
 - A settlement in shrink mode sent as a transaction: see
   [The shrink mode of the service](#the-shrink-mode-of-the-service).
 
-## Earlier measurements
+## Gas under Osaka
 
-The two sections below are of 2026-12-09, with three programs (no signature
-program) and signed records in the Blobs. They use the settlement of a full
-Batch made then, which took 1,288,193 gas on the devnet: not the one of
-[A full Batch](#a-full-batch). They were not measured again.
-
-### Gas under Osaka
+Measured on 2026-12-09, with three programs (no signature program) and
+signed records in the Blobs, on the settlement of a full Batch made then.
+It was not measured again.
 
 The devnet's execution chain is past Osaka: its blocks carry a block access
 list (`blockAccessListHash`). The gas figures of this record are that fork's
@@ -275,37 +272,6 @@ the block before it: the same claim and Groth16 proof, with a
 `ZKMVerifierGroth16`. It used **507,750 gas**, against 1,288,193 on the
 devnet. The contract built the same 960 bytes of public values as the proof
 commits.
-
-### Settling with the shrink verifier
-
-The same settlement was tried with the native shrink verifier in place of
-Groth16, on the local Osaka node of the section above:
-
-- The aggregation's input was proven again as a compressed proof on the GPU,
-  shrunk on a CPU (22 minutes) and exported as a packet of 256,030 bytes.
-- The native verifier was built for the aggregation program, which it pins,
-  and deployed (147,627,146 gas). Called directly, it verifies the packet in
-  16,006,765 gas.
-- `ZirenShrinkZKMVerifier` was deployed over it with the aggregation key, and
-  added to the `ZKMVerifierGateway` as a second route, next to Groth16.
-- `acceptRange` was sent with the selector and the packet as the proof.
-
-| Proof passed to `acceptRange` | Calldata | Gas used | Smallest gas limit that succeeds |
-| --- | --- | --- | --- |
-| Groth16 | 804 B | 507,750 | |
-| Shrink, zero-run transport | 222,500 B | 16,654,174 | about 17,383,000 |
-| Shrink, raw packet | 256,580 B | 16,984,929 | about 17,699,000 |
-
-**Under the 16,777,216-gas transaction cap both shrink settlements fail**:
-the node accepts the transaction and it reverts with about 15.9 million gas
-used. Without the cap both succeed and move `latestAcceptedHeight` to 39. The
-zero-run one uses less gas than the cap, but needs a limit above it: every
-call on the way to the verifier (`L1Settlement`, gateway, adapter, terminal)
-keeps a 64th of the gas back, and each copies the packet.
-
-So the shrink verifier fits the cap only when called directly. Behind the
-gateway and the adapter, as `L1Settlement` reaches it, the smallest gas
-limit is about 0.6 million (zero-run) to 0.9 million (raw) above the cap.
 
 ## The shrink mode of the service
 
@@ -342,8 +308,10 @@ The gas used is from `eth_simulateV1`; the smallest limit is searched with
 - geth's transaction pool takes at most 131,072 bytes a transaction and
   refuses this one before it runs.
 - `acceptRange` uses 284,225 gas more than the 16,777,216 cap, and the
-  smallest gas limit it succeeds with is 491,500 above the cap. The settlement, the gateway and the adapter add
-  1,247,913 gas to the verifier's own.
+  smallest gas limit it succeeds with is 491,500 above the cap. The
+  settlement, the gateway and the adapter add 1,247,913 gas to the
+  verifier's own. The limit has to exceed the gas used because every call
+  on the way to the verifier keeps a 64th of the gas back.
 
 Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so
 the proof, the route and the claim are right. Under the cap it reverts with
