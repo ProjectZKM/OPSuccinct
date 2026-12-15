@@ -450,6 +450,18 @@ pub struct Spool {
 const READY: &str = "ready";
 const PROOF: &str = "proof.bin";
 const ERROR: &str = "error.txt";
+
+/// Whether `request` holds a file called `name`, by listing the directory.
+/// The asker and the prover may be two hosts over NFS, where a client that
+/// looked a name up before the file existed can keep answering "absent" for
+/// as long as the directory's modification time has not moved, and a file
+/// made in the same second does not move it. A listing is not answered from
+/// that cache.
+fn holds(request: &Path, name: &str) -> bool {
+    std::fs::read_dir(request)
+        .map(|entries| entries.flatten().any(|e| e.file_name() == name))
+        .unwrap_or(false)
+}
 const SPOOL_POLL: Duration = Duration::from_secs(2);
 
 impl Spool {
@@ -486,13 +498,13 @@ impl Spool {
 
         let start = Instant::now();
         loop {
-            if request.join(PROOF).exists() {
+            if holds(&request, PROOF) {
                 let proof = bincode::deserialize(&std::fs::read(request.join(PROOF))?)
                     .context("spooled proof")?;
                 std::fs::remove_dir_all(&request)?;
                 return Ok(proof);
             }
-            if request.join(ERROR).exists() {
+            if holds(&request, ERROR) {
                 let error = std::fs::read_to_string(request.join(ERROR))?;
                 std::fs::remove_dir_all(&request)?;
                 anyhow::bail!(
@@ -516,7 +528,7 @@ pub fn spooled_requests(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.join(READY).exists() && !path.join(PROOF).exists() && !path.join(ERROR).exists() {
+        if holds(&path, READY) && !holds(&path, PROOF) && !holds(&path, ERROR) {
             out.push(path);
         }
     }
@@ -556,7 +568,7 @@ pub fn prove_spooled(client: &ProverClient, request: &Path, mock: bool) -> Resul
 /// failures, and its Groth16 and PLONK provers abort the process.
 pub fn fail_spooled(request: &Path, error: &str) -> Result<()> {
     // Gone: the asker gave up and withdrew the request. Nobody reads an answer.
-    if !request.exists() || request.join(PROOF).exists() || request.join(ERROR).exists() {
+    if !request.exists() || holds(request, PROOF) || holds(request, ERROR) {
         return Ok(());
     }
     answer(request, ERROR, error.as_bytes())
