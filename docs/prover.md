@@ -265,7 +265,8 @@ FLEET_TOKEN_FILE=/path/to/token  # user token, sent with every request
 
 `NETWORK_PROOF_TIMEOUT_SECS` (unset: no limit) gives up on one proof, which
 is then asked for again. It applies to the network, cpu, cuda and spool
-backends, and does not bound the shrink of a compressed aggregation proof.
+backends, and does not bound the shrink of a network's compressed
+aggregation proof.
 
 - The network makes compressed and Groth16 proofs, so the service refuses
   to start with `AGGREGATION_PROOF_MODE=plonk`. With `shrink` it asks the
@@ -300,7 +301,7 @@ spool-prove --backend cuda --watch /shared/spool
 - `--backend` is `mock`, `cpu` or `cuda` (default `cpu`, or
   `PROVER_BACKEND` of the job's environment).
 - A request is a directory holding `program.elf`, `stdin.bin`, `kind`
-  (`compressed`, `groth16` or `plonk`) and, written last, `ready`. The
+  (`compressed`, `groth16`, `plonk` or `shrink`) and, written last, `ready`. The
   answer is `proof.bin` or `error.txt`.
 - `spool-prove` proves each request in a child process, and answers with
   an error for a child that died, so a crash of the SDK's prover fails the
@@ -318,12 +319,13 @@ With `AGGREGATION_PROOF_MODE=shrink` the settlement is proven for the
 [Solidity shrink verifier](../contracts/ziren-shrink-verifier/) instead of
 Groth16 or PLONK:
 
-1. The backend makes a compressed proof of the aggregation (a spooled
-   request of kind `compressed`).
-2. It is shrunk to a `CompactShrink<Keccak256Suite>` proof: with
-   `PROVER_BACKEND=cuda` on the GPU server, with every other backend in the
-   service's own process, on its CPUs. The two make the same proof. The
-   service verifies it natively.
+1. The cpu, cuda and spool backends make the aggregation proof in the
+   SDK's shrink mode (a spooled request of kind `shrink`): a
+   `CompactShrink<Keccak256Suite>` proof. A cuda backend, and a spool
+   prover with `--backend cuda`, shrink on the GPU server. A network makes
+   a compressed proof, which the service shrinks in its own process, on its
+   CPUs. Every way makes the same proof.
+2. The service verifies the shrink proof natively.
 3. It encodes the proof as a raw packet of its wire profile, with derived
    sumchecks, and stores it.
 4. `acceptRange` gets the four selector bytes of the shrink verifier
@@ -351,11 +353,13 @@ verifier is deployed and reached, the service finds no verifier to read the
 selector from, or `acceptRange` would revert, and it sends nothing; the proof
 stays stored and the service tries again on every pass of its loop.
 
-- Off the cuda backend the shrink runs where the service runs. One
-  aggregation proof took 455 s on 48 CPU threads, and the packet is
-  246,750 bytes ([run](e2e.md#the-shrink-mode-of-the-service)). The cuda
-  backend needs a GPU server with the device compact shrink; an older
-  server proves it on its own CPUs.
+- On CPUs one shrink of an aggregation proof took 455 s on 48 threads,
+  and the packet is 246,750 bytes
+  ([run](e2e.md#the-shrink-mode-of-the-service)). A GPU server needs the
+  device compact shrink to do better; an older server proves it on its own
+  CPUs.
+- A spool prover must know the `shrink` kind: an older one answers the
+  request with an error.
 - The native check uses the proof's own shrink key, so it checks the proof
   and not the key. The approved key is the one the deployed verifier pins.
 - The mock backend has no shrink proof: the service refuses to start with

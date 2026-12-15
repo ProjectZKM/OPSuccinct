@@ -9,9 +9,11 @@
 //! checks. A proving network makes compressed and Groth16 proofs, so the
 //! aggregation proof is Groth16 there, or a compressed proof this process shrinks.
 //!
-//! A shrink proof is made in two steps: the backend makes a compressed proof of
-//! the aggregation, and [`shrink`] shrinks it: the cuda backend on its GPU
-//! server, every other backend in this process, on its CPUs.
+//! The cpu, cuda and spool backends make a shrink proof as one proof of the
+//! SDK's shrink mode, so the shrink runs where the proof is made: on the GPU
+//! server of a cuda backend or of a cuda spool prover. A proving network makes
+//! a compressed proof of the aggregation, which this process shrinks on its
+//! CPUs. [`shrink`] takes either.
 use alloy_primitives::B256;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -83,8 +85,8 @@ pub enum AggregationMode {
     Groth16,
     Plonk,
     /// A compact shrink proof with Keccak-256 commitments, for the Solidity
-    /// shrink verifier. The backend makes a compressed proof, which the cuda
-    /// backend shrinks on its GPU server and this process shrinks otherwise.
+    /// shrink verifier. The cpu, cuda and spool backends make it; of a proving
+    /// network this process shrinks a compressed proof.
     Shrink,
 }
 
@@ -286,7 +288,7 @@ impl Prover {
             let kind = match self.aggregation_mode {
                 AggregationMode::Groth16 => ProofKind::Groth16,
                 AggregationMode::Plonk => ProofKind::Plonk,
-                AggregationMode::Shrink => ProofKind::Compressed,
+                AggregationMode::Shrink => ProofKind::Shrink,
             };
             let proof = spool.prove(kind, &self.aggregation.elf, &stdin, self.timeout)?;
             if shrink {
@@ -305,7 +307,13 @@ impl Prover {
             AggregationMode::Groth16 => prove.groth16().run()?,
             AggregationMode::Plonk => prove.plonk().run()?,
             AggregationMode::Shrink => {
-                return self.finish_shrink(prove.compressed().run()?, cycles, start);
+                // A proving network has no shrink mode: its compressed proof
+                // is shrunk here.
+                let proof = match self.backend {
+                    Backend::Network => prove.compressed().run()?,
+                    _ => prove.shrink().run()?,
+                };
+                return self.finish_shrink(proof, cycles, start);
             }
         };
         Self::finish(proof, cycles, start)
@@ -313,14 +321,14 @@ impl Prover {
 
     fn finish_shrink(
         &self,
-        compressed: ZKMProofWithPublicValues,
+        aggregation: ZKMProofWithPublicValues,
         cycles: Option<u64>,
         start: Instant,
     ) -> Result<Proved> {
         let proof = shrink(
             &self.client,
             &self.aggregation.vk,
-            compressed,
+            aggregation,
             self.shrink_export.as_deref(),
         )?;
         Ok(Proved {
@@ -351,12 +359,12 @@ pub struct ShrinkProof {
     pub profile_id: [u8; 32],
 }
 
-/// Shrink a compressed proof of the program of `vk` and encode it for the
-/// Solidity verifier.
+/// Encode a shrink proof of the program of `vk` for the Solidity verifier.
 ///
-/// The proof is made where `client` proves a shrink: the cuda backend asks
-/// its GPU server, every other backend proves in this process. The two make
-/// the same proof.
+/// `proof` is a proof of the SDK's shrink mode under Keccak-256, or a
+/// compressed proof, which is shrunk first where `client` proves a shrink:
+/// the cuda backend asks its GPU server, every other backend proves in this
+/// process. Every way makes the same proof.
 ///
 /// The shrink proof is verified here against its own key, which checks the
 /// proof and not the key: only the verifier on chain holds the approved one.
@@ -368,18 +376,19 @@ pub struct ShrinkProof {
 pub fn shrink(
     client: &ProverClient,
     vk: &ZKMVerifyingKey,
-    compressed: ZKMProofWithPublicValues,
+    proof: ZKMProofWithPublicValues,
     export: Option<&Path>,
 ) -> Result<ShrinkProof> {
     let start = Instant::now();
-    let ZKMProof::Compressed(reduced) = compressed.proof else {
-        anyhow::bail!("the proof to shrink is not compressed");
+    let public_values: ZKMPublicValues = proof.public_values;
+    let proof = match proof.proof {
+        ZKMProof::Shrink(proof) => proof,
+        ZKMProof::Compressed(reduced) => client
+            .prover
+            .shrink_compressed(*reduced, ShrinkSuite::Keccak256, ZKMProverOpts::default())
+            .map_err(|e| anyhow::anyhow!("shrink: {e}"))?,
+        _ => anyhow::bail!("the proof is neither a shrink proof nor a compressed one"),
     };
-    let public_values: ZKMPublicValues = compressed.public_values;
-    let proof = client
-        .prover
-        .shrink_compressed(*reduced, ShrinkSuite::Keccak256, ZKMProverOpts::default())
-        .map_err(|e| anyhow::anyhow!("shrink: {e}"))?;
     let zkm_sdk::ShrinkProof::Keccak256(proof) = proof else {
         anyhow::bail!("the shrink proof is not under Keccak-256");
     };
@@ -424,6 +433,8 @@ pub enum ProofKind {
     Compressed,
     Groth16,
     Plonk,
+    /// The SDK's shrink mode under Keccak-256.
+    Shrink,
 }
 
 impl ProofKind {
@@ -432,6 +443,7 @@ impl ProofKind {
             Self::Compressed => "compressed",
             Self::Groth16 => "groth16",
             Self::Plonk => "plonk",
+            Self::Shrink => "shrink",
         }
     }
 
@@ -440,6 +452,7 @@ impl ProofKind {
             "compressed" => Self::Compressed,
             "groth16" => Self::Groth16,
             "plonk" => Self::Plonk,
+            "shrink" => Self::Shrink,
             other => anyhow::bail!("unknown proof kind {other:?}"),
         })
     }
@@ -561,6 +574,7 @@ pub fn prove_spooled(client: &ProverClient, request: &Path, mock: bool) -> Resul
             ProofKind::Compressed => prove.compressed().run()?,
             ProofKind::Groth16 => prove.groth16().run()?,
             ProofKind::Plonk => prove.plonk().run()?,
+            ProofKind::Shrink => prove.shrink().run()?,
         };
         Ok(bincode::serialize(&proof)?)
     };
