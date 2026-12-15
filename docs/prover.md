@@ -362,8 +362,9 @@ stays stored and the service tries again on every pass of its loop.
   request with an error.
 - The native check uses the proof's own shrink key, so it checks the proof
   and not the key. The approved key is the one the deployed verifier pins.
-- The mock backend has no shrink proof: the service refuses to start with
-  `PROVER_BACKEND=mock` and this mode.
+- With the mock backend the shrink proof is a placeholder with no packet:
+  as in the other modes, the values are pinned on the development verifier
+  and no proof is sent.
 - The log line `shrunk` carries the duration, the packet size and the
   profile ID.
 

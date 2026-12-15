@@ -144,7 +144,7 @@ pub struct Prover {
 /// A finished proof: what the guest committed and the stored proof bytes.
 pub struct Proved {
     pub public_values: Vec<u8>,
-    /// bincode of the `ZKMProofWithPublicValues`, or of the [`ShrinkProof`]
+    /// bincode of the `ZKMProofWithPublicValues`, or of the [`ShrinkPacket`]
     /// of a shrink aggregation.
     pub proof: Vec<u8>,
     pub cycles: Option<u64>,
@@ -160,11 +160,6 @@ impl Prover {
         shrink_export: Option<&Path>,
         elfs: Elfs<'_>,
     ) -> Result<Self> {
-        if backend == Backend::Mock && aggregation_mode == AggregationMode::Shrink {
-            anyhow::bail!(
-                "the mock backend has no shrink proof: use AGGREGATION_PROOF_MODE=groth16 with it"
-            );
-        }
         let spool = match backend {
             Backend::Spool => Some(Spool::open(
                 spool_dir.context("the spool backend needs SPOOL_DIR")?,
@@ -325,12 +320,16 @@ impl Prover {
         cycles: Option<u64>,
         start: Instant,
     ) -> Result<Proved> {
-        let proof = shrink_packet(
-            &self.client,
-            &self.aggregation.vk,
-            aggregation,
-            self.shrink_export.as_deref(),
-        )?;
+        let proof = if self.backend == Backend::Mock {
+            ShrinkPacket::placeholder(aggregation)?
+        } else {
+            shrink_packet(
+                &self.client,
+                &self.aggregation.vk,
+                aggregation,
+                self.shrink_export.as_deref(),
+            )?
+        };
         Ok(Proved {
             proof: bincode::serialize(&proof)?,
             public_values: proof.public_values,
@@ -349,7 +348,7 @@ const DERIVED_SUMCHECKS: bool = true;
 
 /// A shrink aggregation proof as the service stores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShrinkProof {
+pub struct ShrinkPacket {
     /// What the guest committed.
     pub public_values: Vec<u8>,
     /// The proof in the raw encoding of its wire profile, as the Solidity
@@ -357,6 +356,24 @@ pub struct ShrinkProof {
     pub packet: Vec<u8>,
     /// Identifies the proof's shape and shrink key. A verifier is built for one.
     pub profile_id: [u8; 32],
+}
+
+impl ShrinkPacket {
+    /// The mock backend's shrink proof: the public values of the execution
+    /// with no packet and no profile. Mock mode pins the values on the
+    /// development verifier and sends no proof, so nothing reads the packet;
+    /// the Solidity verifier would reject it.
+    fn placeholder(proof: ZKMProofWithPublicValues) -> Result<Self> {
+        anyhow::ensure!(
+            matches!(proof.proof, ZKMProof::Shrink(_)),
+            "the mock proof is not a shrink proof"
+        );
+        Ok(Self {
+            public_values: proof.public_values.to_vec(),
+            packet: Vec::new(),
+            profile_id: [0; 32],
+        })
+    }
 }
 
 /// Encode a shrink proof of the program of `vk` for the Solidity verifier.
@@ -378,7 +395,7 @@ pub fn shrink_packet(
     vk: &ZKMVerifyingKey,
     proof: ZKMProofWithPublicValues,
     export: Option<&Path>,
-) -> Result<ShrinkProof> {
+) -> Result<ShrinkPacket> {
     let start = Instant::now();
     let public_values: ZKMPublicValues = proof.public_values;
     let proof = match proof.proof {
@@ -420,7 +437,7 @@ pub fn shrink_packet(
         profile_id = %B256::from(profile_id),
         "shrunk"
     );
-    Ok(ShrinkProof {
+    Ok(ShrinkPacket {
         public_values: public_values.to_vec(),
         packet,
         profile_id,
@@ -610,7 +627,7 @@ fn answer(request: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 /// `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by.
 pub fn onchain_proof(stored: &[u8], mode: AggregationMode, selector: [u8; 4]) -> Result<Vec<u8>> {
     if mode == AggregationMode::Shrink {
-        let proof: ShrinkProof = bincode::deserialize(stored)?;
+        let proof: ShrinkPacket = bincode::deserialize(stored)?;
         return Ok([&selector[..], &proof.packet].concat());
     }
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
@@ -628,7 +645,7 @@ mod tests {
     #[test]
     fn shrink_proof_goes_on_chain_behind_its_selector() -> Result<()> {
         let selector = [0xf7, 0xf1, 0xa7, 0x2c];
-        let stored = bincode::serialize(&ShrinkProof {
+        let stored = bincode::serialize(&ShrinkPacket {
             public_values: vec![1, 2],
             packet: vec![3, 4, 5],
             profile_id: [6; 32],
@@ -639,6 +656,16 @@ mod tests {
         // The stored form of another mode is not taken for a proof.
         assert!(onchain_proof(&stored, AggregationMode::Groth16, selector).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn mock_shrink_placeholder_takes_only_a_shrink_proof() {
+        let core = ZKMProofWithPublicValues {
+            proof: ZKMProof::Core(vec![]),
+            public_values: ZKMPublicValues::from(&[7, 8]),
+            zkm_version: String::new(),
+        };
+        assert!(ShrinkPacket::placeholder(core).is_err());
     }
 
     #[test]
