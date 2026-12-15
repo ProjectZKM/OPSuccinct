@@ -18,8 +18,8 @@ contract VerifyProofHarness is NativeTerminalVerifier {
     bytes32 public immutable wireHash;
     bytes32 public immutable digest;
 
-    constructor(address[] memory modules, bytes memory wire, bytes32 digest_)
-        NativeTerminalVerifier(modules, keccak256(abi.encode(uint256(1), modules[0].codehash)), 1, bytes32(0))
+    constructor(address[] memory modules, bytes32 programHash, bytes memory wire, bytes32 digest_)
+        NativeTerminalVerifier(modules, keccak256(abi.encode(uint256(1), modules[0].codehash)), 1, programHash)
     {
         wireHash = keccak256(wire);
         digest = digest_;
@@ -54,6 +54,7 @@ contract NativeVerifyProofTest {
     Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     bytes32 constant VKEY = keccak256("aggregation vkey");
+    bytes32 constant PROGRAM_HASH = keccak256("verification program");
     bytes constant WIRE = hex"a1b2c3";
     bytes constant PUBLIC_VALUES = hex"00112233";
 
@@ -63,7 +64,7 @@ contract NativeVerifyProofTest {
     function setUp() public {
         address[] memory modules = new address[](1);
         modules[0] = address(new Kernel());
-        verifier = new VerifyProofHarness(modules, WIRE, sha256(PUBLIC_VALUES));
+        verifier = new VerifyProofHarness(modules, PROGRAM_HASH, WIRE, sha256(PUBLIC_VALUES));
         selector = bytes4(verifier.VERIFIER_HASH());
     }
 
@@ -72,8 +73,12 @@ contract NativeVerifyProofTest {
     }
 
     function testSelectorAndKey() public view {
-        require(verifier.VERIFIER_HASH() == keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), "hash");
-        require(selector == 0xf7f1a72c, "selector");
+        require(
+            verifier.VERIFIER_HASH()
+                == keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), PROGRAM_HASH, VKEY)),
+            "hash"
+        );
+        require(selector != bytes4(0), "zero selector");
         require(verifier.programVKey() == VKEY, "key");
     }
 
@@ -108,6 +113,27 @@ contract NativeVerifyProofTest {
         verifier.verifyProof(VKEY, PUBLIC_VALUES, proof(hex"a1b2c4"));
         vm.expectRevert(abi.encodeWithSelector(NativeTerminalVerifier.InvalidProof.selector));
         verifier.verifyProof(VKEY, hex"00112234", proof(WIRE));
+    }
+
+    function testAnotherBuildHasAnotherSelector() public {
+        address[] memory modules = new address[](1);
+        modules[0] = address(new Kernel());
+        VerifyProofHarness other =
+            new VerifyProofHarness(modules, keccak256("another program"), WIRE, sha256(PUBLIC_VALUES));
+        require(other.VERIFIER_HASH() != verifier.VERIFIER_HASH(), "same hash");
+        // Both stand behind one gateway, each taking the proofs of its own selector.
+        ZKMVerifierGateway gateway = new ZKMVerifierGateway(address(this));
+        gateway.addRoute(address(verifier));
+        gateway.addRoute(address(other));
+        gateway.verifyProof(VKEY, PUBLIC_VALUES, proof(WIRE));
+        gateway.verifyProof(VKEY, PUBLIC_VALUES, abi.encodePacked(bytes4(other.VERIFIER_HASH()), WIRE));
+        // A proof sent to the other's selector is the other's to refuse.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                NativeTerminalVerifier.WrongVerifierSelector.selector, selector, bytes4(other.VERIFIER_HASH())
+            )
+        );
+        other.verifyProof(VKEY, PUBLIC_VALUES, proof(WIRE));
     }
 
     function testRoutesThroughGateway() public {

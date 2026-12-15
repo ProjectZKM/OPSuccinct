@@ -75,7 +75,8 @@ between holds the packet: every call that forwards a 247 KB proof pays about
 
 | `verifyProof` | Behaviour |
 | --- | --- |
-| `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH() = keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1")`), then the shrink wire packet |
+| `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH()`), then the shrink wire packet |
+| `VERIFIER_HASH()` | `keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), verifierProgramHash, programVKey))`: it commits to the verification program, which holds the shrink key, the recursion root and the application key |
 | Output digest | `sha256(publicValues)`, unmasked |
 | `programVKey` | Must equal `programVKey()`, the key of the program the verifier was built for (Ziren `vk.bytes32()`, which the exporter writes to `machine.json`); the kernels pin the application key and recursion root |
 | Failure | Reverts (`WrongVerifierSelector`, `WrongProgramVKey`, `InvalidProof`, or the error of the failed check) |
@@ -89,8 +90,10 @@ of public values) on a local Osaka node with the transaction cap:
 | `verifyProof` | 247,940 B | 15,324,521 | about 15,446,500 |
 | `verifyProof` through a `ZKMVerifierGateway` | 247,940 B | 15,494,537 | about 15,800,200 |
 
-A gateway holds one route per selector, and the selector is the same for every
-build, so one gateway routes to one shrink verifier.
+A gateway holds one route per selector and never replaces one. Verifiers of two
+programs, or two builds for one program, have two selectors, so they stand
+behind one gateway side by side, and a verifier is replaced by freezing its
+route and adding the next.
 Groth16 and PLONK proofs use the
 released Ziren v2.1.0 verifiers in zkm-contracts; this repository no longer
 carries its own Groth16 verifier.

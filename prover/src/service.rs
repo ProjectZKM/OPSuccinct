@@ -14,8 +14,8 @@ use crate::{
     blobs::Beacon,
     config::Config,
     contracts::{
-        IDevelopmentProofFixtures, IL1Settlement, Programs, ProofConfig, StateAnchor,
-        check_proof_config, check_submission, settlement_claim,
+        IDevelopmentProofFixtures, IL1Settlement, IShrinkVerifier, Programs, ProofConfig,
+        StateAnchor, check_proof_config, check_submission, settlement_claim,
     },
     db::{Batch, Commitments, Db, Request, RequestMode, RequestStatus, RequestType},
     inputs::{
@@ -23,7 +23,7 @@ use crate::{
     },
     l1::{Indexer, published},
     metis_rpc::{MetisRpc, ReplayConfig},
-    proving::{Backend, Elfs, Prover, Sub, onchain_proof},
+    proving::{AggregationMode, Backend, Elfs, Prover, Sub, onchain_proof},
 };
 use alloy::{
     network::EthereumWallet,
@@ -668,6 +668,37 @@ impl Service {
     }
 
     /// Submit the finished aggregation that starts at the Accepted cursor.
+    /// The selector a shrink proof is sent behind: the first four bytes of
+    /// `VERIFIER_HASH()` of the shrink verifier, which is built for the
+    /// aggregation program. Read when a proof is sent, since the verifier
+    /// can be deployed after the first proof is made. Unused in other modes.
+    async fn shrink_selector(&self) -> Result<[u8; 4]> {
+        let ctx = &self.ctx;
+        if ctx.config.aggregation_mode != AggregationMode::Shrink {
+            return Ok([0; 4]);
+        }
+        let address = ctx.config.shrink_verifier.unwrap_or(ctx.verifier);
+        let verifier = IShrinkVerifier::new(address, &ctx.l1);
+        let hint =
+            "no shrink verifier answers there: set SHRINK_VERIFIER when rangeVerifier is a gateway";
+        let key = verifier
+            .programVKey()
+            .call()
+            .await
+            .with_context(|| format!("programVKey() of {address}: {hint}"))?;
+        ensure!(
+            key == ctx.commitments.aggregation_vkey,
+            "the shrink verifier {address} is built for the program {key}, not for the aggregation program {}",
+            ctx.commitments.aggregation_vkey
+        );
+        let hash = verifier
+            .VERIFIER_HASH()
+            .call()
+            .await
+            .with_context(|| format!("VERIFIER_HASH() of {address}: {hint}"))?;
+        Ok(hash[..4].try_into().expect("four bytes"))
+    }
+
     async fn relay(&mut self, anchor: &StateAnchor) -> Result<()> {
         let ctx = self.ctx.clone();
         // A settlement already sent is waited for, not sent a second time.
@@ -757,7 +788,8 @@ impl Service {
                     .proof
                     .as_deref()
                     .context("aggregation without proof")?;
-                match onchain_proof(stored, ctx.config.aggregation_mode) {
+                let selector = self.shrink_selector().await?;
+                match onchain_proof(stored, ctx.config.aggregation_mode, selector) {
                     Ok(proof) => Bytes::from(proof),
                     // Proved before a restart in another mode: this verifier
                     // route cannot take it. Without the request the Batches

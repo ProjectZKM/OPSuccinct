@@ -11,7 +11,7 @@
 //!
 //! A shrink proof is made in two steps: the backend makes a compressed proof of
 //! the aggregation, and this process shrinks it on its CPUs ([`shrink`]).
-use alloy_primitives::{B256, keccak256};
+use alloy_primitives::B256;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -350,14 +350,6 @@ pub struct ShrinkProof {
     pub profile_id: [u8; 32],
 }
 
-/// The selector the shrink verifier expects before the packet, and
-/// `ZKMVerifierGateway` routes by.
-pub fn shrink_selector() -> [u8; 4] {
-    keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1")[..4]
-        .try_into()
-        .expect("four bytes")
-}
-
 /// Shrink a compressed proof of the program of `vk` and encode it for the
 /// Solidity verifier.
 ///
@@ -577,11 +569,13 @@ fn answer(request: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The proof bytes `acceptRange` passes to its verifier.
-pub fn onchain_proof(stored: &[u8], mode: AggregationMode) -> Result<Vec<u8>> {
+/// The proof bytes `acceptRange` passes to its verifier. A shrink proof goes
+/// behind `selector`, the first four bytes of its verifier's
+/// `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by.
+pub fn onchain_proof(stored: &[u8], mode: AggregationMode, selector: [u8; 4]) -> Result<Vec<u8>> {
     if mode == AggregationMode::Shrink {
         let proof: ShrinkProof = bincode::deserialize(stored)?;
-        return Ok([&shrink_selector()[..], &proof.packet].concat());
+        return Ok([&selector[..], &proof.packet].concat());
     }
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
     match (&proof.proof, mode) {
@@ -597,19 +591,17 @@ mod tests {
 
     #[test]
     fn shrink_proof_goes_on_chain_behind_its_selector() -> Result<()> {
-        // First four bytes of keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"),
-        // `VERIFIER_HASH()` of the shrink verifier.
-        assert_eq!(shrink_selector(), [0xf7, 0xf1, 0xa7, 0x2c]);
+        let selector = [0xf7, 0xf1, 0xa7, 0x2c];
         let stored = bincode::serialize(&ShrinkProof {
             public_values: vec![1, 2],
             packet: vec![3, 4, 5],
             profile_id: [6; 32],
         })?;
-        let sent = onchain_proof(&stored, AggregationMode::Shrink)?;
-        assert_eq!(sent[..4], shrink_selector());
+        let sent = onchain_proof(&stored, AggregationMode::Shrink, selector)?;
+        assert_eq!(sent[..4], selector);
         assert_eq!(sent[4..], [3, 4, 5]);
         // The stored form of another mode is not taken for a proof.
-        assert!(onchain_proof(&stored, AggregationMode::Groth16).is_err());
+        assert!(onchain_proof(&stored, AggregationMode::Groth16, selector).is_err());
         Ok(())
     }
 

@@ -91,6 +91,13 @@ sol! {
         function historyProfile() external view returns (bytes32);
     }
 
+    /// The entry of a Solidity shrink verifier.
+    #[sol(rpc)]
+    interface IShrinkVerifier {
+        function VERIFIER_HASH() external view returns (bytes32);
+        function programVKey() external view returns (bytes32);
+    }
+
     /// Metis `contracts/dev/l1/DevelopmentProofFixtures.sol`: as a Ziren
     /// verifier it accepts exactly the `(values, proof)` pairs its deployer
     /// pinned, whatever the program key. Used in mock mode.

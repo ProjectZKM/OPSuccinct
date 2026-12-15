@@ -16,6 +16,13 @@ abstract contract NativeTerminalVerifier {
     address public immutable kernelTable;
     uint256 public immutable kernelCount;
     bytes32 public immutable verifierProgramHash;
+    /// `IZKMVerifierWithHash`: its first four bytes are the route selector of
+    /// a `ZKMVerifierGateway` and the prefix of `proofBytes`. It commits to
+    /// the verification program, which holds the shrink key, the recursion
+    /// root and the application key, and to the application key as
+    /// `verifyProof` names it: verifiers of two programs, or two builds of
+    /// one, have two hashes and can stand behind one gateway.
+    bytes32 public immutable VERIFIER_HASH;
     error InvalidKernel(uint256 index);
     error InvalidRegisterUpdate(uint256 offset);
     error InvalidPacket();
@@ -44,6 +51,9 @@ abstract contract NativeTerminalVerifier {
         kernelTable=address(new NativeKernelTable(runtime));
         kernelCount=modules.length;
         verifierProgramHash = sourceProgramHash;
+        VERIFIER_HASH = keccak256(
+            abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), sourceProgramHash, _programVKey())
+        );
     }
 
     function kernels(uint256 index) external view returns(address module) {
@@ -69,12 +79,6 @@ abstract contract NativeTerminalVerifier {
         return "compact-shrink-keccak256-v1";
     }
 
-    /// `IZKMVerifierWithHash`: its first four bytes are the route selector
-    /// of a `ZKMVerifierGateway` and the prefix of `proofBytes`.
-    function VERIFIER_HASH() public pure returns (bytes32) {
-        return keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1");
-    }
-
     /// `IZKMVerifier`: `proofBytes` is the selector followed by the wire
     /// packet, and the output digest is `sha256(publicValues)` (Ziren
     /// `PublicValues::hash`). The program is pinned by the kernels, so
@@ -88,7 +92,7 @@ abstract contract NativeTerminalVerifier {
     {
         if (proofBytes.length < 4) revert InvalidProof();
         bytes4 received = bytes4(proofBytes[:4]);
-        bytes4 expected = bytes4(VERIFIER_HASH());
+        bytes4 expected = bytes4(VERIFIER_HASH);
         if (received != expected) revert WrongVerifierSelector(received, expected);
         if (programVKey_ != _programVKey()) revert WrongProgramVKey(programVKey_, _programVKey());
         if (!verify(proofBytes[4:], sha256(publicValues))) revert InvalidProof();

@@ -230,6 +230,7 @@ Settings are environment variables, read from `.env` too, or flags
 | `SPOOL_DIR` | none | Required with `spool` |
 | `NETWORK_PROOF_TIMEOUT_SECS` | no limit | Give up on one proof and ask again; every backend but `mock` |
 | `SHRINK_EXPORT_DIR` | none | Shrink mode: where to leave every shrink proof for the verifier build |
+| `SHRINK_VERIFIER` | `rangeVerifier` | Shrink mode: the shrink verifier, when `rangeVerifier` is a gateway |
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
 | `MAX_SETTLEMENT_BATCHES` | 16 | Most Batches per settlement |
@@ -319,7 +320,11 @@ Groth16 or PLONK:
 3. It encodes the proof as a raw packet of its wire profile, with derived
    sumchecks, and stores it.
 4. `acceptRange` gets the four selector bytes of the shrink verifier
-   (`0xf7f1a72c`) followed by the packet.
+   followed by the packet. The selector is the start of the verifier's
+   `VERIFIER_HASH()`, which differs with the program and the build, so the
+   service reads it from the verifier when it sends: from `rangeVerifier`,
+   or from `SHRINK_VERIFIER` when `rangeVerifier` is a gateway. It also
+   requires the verifier's `programVKey()` to be the aggregation key.
 
 The settlement's `rangeVerifier` must reach a shrink verifier built
 for the aggregation program: directly, or through a `ZKMVerifierGateway`
@@ -335,9 +340,9 @@ cargo run --release -p ziren-shrink-export --features machine --example export_f
 
 Then build and deploy as from step 3 of
 [the reproduction](development.md#3-build-the-verifier). Until the
-verifier is deployed and routed, `acceptRange` would revert and the service
-does not send it; the proof stays stored and the service tries again on every
-pass of its loop.
+verifier is deployed and reached, the service finds no verifier to read the
+selector from, or `acceptRange` would revert, and it sends nothing; the proof
+stays stored and the service tries again on every pass of its loop.
 
 - The shrink runs where the service runs, whatever the backend. One
   aggregation proof took 455 s on 48 CPU threads, and the packet is
