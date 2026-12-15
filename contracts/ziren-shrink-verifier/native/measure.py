@@ -207,6 +207,8 @@ def main():
     root=receipt['contractAddress'];root_deploy_gas=int(receipt['gasUsed'],16)
     assert len(bytes.fromhex(rpc('eth_getCode',[root,'latest'])[2:]))==len(runtime),'entry runtime size differs from pinned artifact'
     assert call(root,kh(b'verifierProgramHash()')[:4])==bytes.fromhex(manifest['source_program_hash'][2:])
+    program_vkey=json.loads((a.fixtures/'compiled/program.json').read_text())['metadata']['program_vkey']
+    assert call(root,kh(b'programVKey()')[:4])==bytes.fromhex(program_vkey[2:]),'entry answers for another program key'
     table_runtime_bytes=None
     if 'approved_whir_runtime_hash' in manifest:
         count=call(root,kh(b'kernelCount()')[:4])

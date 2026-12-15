@@ -350,7 +350,7 @@ pub struct ShrinkProof {
     pub profile_id: [u8; 32],
 }
 
-/// The selector `ZirenShrinkZKMVerifier` expects before the packet, and
+/// The selector the shrink verifier expects before the packet, and
 /// `ZKMVerifierGateway` routes by.
 pub fn shrink_selector() -> [u8; 4] {
     keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1")[..4]
@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn shrink_proof_goes_on_chain_behind_its_selector() -> Result<()> {
         // First four bytes of keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"),
-        // `VERIFIER_HASH()` of `ZirenShrinkZKMVerifier`.
+        // `VERIFIER_HASH()` of the shrink verifier.
         assert_eq!(shrink_selector(), [0xf7, 0xf1, 0xa7, 0x2c]);
         let stored = bincode::serialize(&ShrinkProof {
             public_values: vec![1, 2],

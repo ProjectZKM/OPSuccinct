@@ -97,6 +97,14 @@ def register_result_runs(registers, count):
     return runs
 
 
+def program_vkey(c):
+    """The application key the entry answers `verifyProof` for, as a literal."""
+    key=c.meta.get('program_vkey')
+    assert key is not None,'machine.json has no program_vkey: export the fixture again'
+    assert len(key)==66 and key.startswith('0x') and int(key,16)!=0,'program_vkey is not a nonzero bytes32'
+    return key
+
+
 def dense_driver_source(layouts, registers):
     """Emit an exact-length decoder whose destinations are approved code."""
     from Crypto.Hash import keccak
@@ -111,7 +119,7 @@ def dense_driver_source(layouts, registers):
             if iszero(eq(returned,{288+32*len(writes)})) {{ invalidFrame(i) }}
             {copies}
         }}''')
-    return f'''function verify(bytes calldata wire, bytes32 outputDigest) external view override returns (bool) {{
+    return f'''function verify(bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {{
         bytes memory context = _initialize(wire, outputDigest);
         bytes memory addresses = new bytes(20*kernelCount);
         address table = kernelTable;
@@ -265,6 +273,7 @@ import {{HashDictionaryWire as Dictionary}} from "./HashDictionaryWire.sol";
 /// Generated from the authenticated symbolic KVE2 profile. No proof values.
 contract CompiledTerminalVerifier is NativeTerminalVerifier {{
  constructor(address[] memory modules) NativeTerminalVerifier(modules,hex"{hashes}",0x{c.program_hash.hex()}) {{}}
+ function _programVKey() internal pure override returns(bytes32){{return {program_vkey(c)};}}
  function _prefixLength() internal pure override returns(uint256){{return {c.prefix};}}
  function _initialize(bytes calldata wire,bytes32 outputDigest) internal pure override returns(bytes memory context){{
    if(wire.length<38 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={profile}) revert InvalidPacket();
@@ -424,6 +433,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
    tail=CompiledWhirVerifier(whir);
    {closing_init}
  }}
+ function _programVKey() internal pure override returns(bytes32){{return {program_vkey(c)};}}
  function _prefixLength() internal pure override returns(uint256){{return {c.prefix};}}
  function _maxReturnLength() internal pure override returns(uint256){{return {288+(32 if dense_driver else 64)*max_writes};}}
  {dense_driver}

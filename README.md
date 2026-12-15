@@ -7,7 +7,7 @@ Cargo dependency; OPSuccinct supplies the exporter, on-chain verifier and bridge
 | Read | Purpose |
 | --- | --- |
 | [Settlement proof](docs/settlement.md) | How Metis settles on L1 as implemented: publication, `acceptRange` and its public values, the four programs, the verifier and measured costs |
-| [Solidity verifier](contracts/ziren-shrink-verifier/) | Shrink proof verification, encoding, deployment and its `IZKMVerifier` adapter |
+| [Solidity verifier](contracts/ziren-shrink-verifier/) | Shrink proof verification, encoding, deployment and its `IZKMVerifier` entry |
 | [Metis DA guest](docs/guest/da.md) | Ziren guest proving a Batch's blobs are the ones its versioned hashes commit to (KZG) and decode to its Manifest's records |
 | [Metis signature guest](docs/guest/signature.md) | Ziren guest proving that every signature obligation of a Batch's heights is met: the winning Bid, the block and the key-reveal proofs of possession |
 | [Metis range guest](docs/guest/range.md) | Ziren guest replaying consecutive heights of one Batch with the Metis STF, from Genesis or an accepted parent |
@@ -25,8 +25,8 @@ Metis `L1Settlement` calls an `IZKMVerifier` of [zkm-contracts](https://github.c
 which Metis takes as its own dependency: `verifyProof(aggregationVkey, publicValues, proof)`
 on the verifier address it was deployed with, normally a `ZKMVerifierGateway` that
 routes Groth16 and PLONK proofs to the released Ziren v2.1.0 verifiers.
-The submodule `contracts/lib/zkm-contracts` here serves only `ZirenShrinkZKMVerifier`,
-the adapter that lets the gateway route shrink proofs to the Solidity backend.
+The submodule `contracts/lib/zkm-contracts` here serves only the tests of the
+Solidity backend, which route a shrink proof through that gateway.
 Clone with `--recurse-submodules`, or run `git submodule update --init --recursive`.
 Settlement itself (DA publication, history checkpoints, the proof's public values
 and program keys, the Accepted cursor) is Metis `L1Settlement`; that the

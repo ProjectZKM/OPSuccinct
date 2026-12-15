@@ -110,7 +110,7 @@ if manifest.get('closing_module_runtime_hash'):
     # context instead. _finish sets the context length to the fixed packet size before
     # use, and the harness sets the same length before returning.
     generated=(a.build/'src'/'CompiledTerminalVerifier.sol').read_text()
-    verify_signature='function verify(bytes calldata wire, bytes32 outputDigest) external view override returns (bool) {'
+    verify_signature='function verify(bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {'
     finish_call='return _finish(context);'
     assert generated.count(verify_signature)==1 and generated.count(finish_call)==1, 'generated verify() layout changed'
     verify_start=generated.index(verify_signature)

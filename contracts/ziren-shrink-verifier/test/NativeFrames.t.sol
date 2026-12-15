@@ -31,6 +31,7 @@ contract FrameHarness is NativeTerminalVerifier {
     constructor(address[] memory modules) NativeTerminalVerifier(
         modules,keccak256(abi.encode(uint256(1),modules[0].codehash)),1,bytes32(0)
     ) {}
+    function _programVKey() internal pure override returns(bytes32){return keccak256("frame harness");}
     function _prefixLength() internal pure override returns(uint256){return 384;}
     function _maxReturnLength() internal pure override returns(uint256){return 352;}
     function _initialize(bytes calldata wire,bytes32 output) internal pure override returns(bytes memory context){

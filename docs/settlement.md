@@ -174,9 +174,9 @@ All openings of a Batch are checked with one batched pairing check. Per-blob pre
 | Terminal | Verifier | Trusted setup |
 | --- | --- | --- |
 | Groth16, PLONK | The released Ziren v2.1.0 verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
-| Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), behind the `ZirenShrinkZKMVerifier` adapter | None |
+| Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), whose entry answers `verifyProof` itself | None |
 
-The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of `ZirenShrinkZKMVerifier` followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
+The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of the shrink verifier followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
 
 ### Verification cost
 
@@ -191,7 +191,7 @@ Settlements on a local devnet (2026-12-11), with Batches of one or two heights a
 
 The gas is that of the whole transaction. Each further Batch adds 32 bytes of calldata and one storage read; the proof does not grow. A devnet that runs Gloas is past Osaka on its execution chain, and its gas is not Osaka's: a Groth16 settlement that took 1,288,193 gas on such a devnet took 507,750 on an Osaka node ([measurement](e2e.md#gas-under-osaka)).
 
-The compact shrink verifier used **15,817,400 gas** for a small test program, including the 3,433,032 calldata gas of its 219 KB packet, on a local Osaka node enforcing the 16,777,216-gas transaction cap. That is the verifier called directly. A settlement reaches it through `L1Settlement`, a gateway and the adapter, and there a settlement proof did not fit: its `acceptRange` used 17,061,441 gas, above the cap, and is 247,396 bytes, more than a node's transaction pool takes ([measurement](e2e.md#the-shrink-mode-of-the-service)). [Its README](../contracts/ziren-shrink-verifier/README.md) breaks the figure down.
+The compact shrink verifier used **15,817,400 gas** for a small test program, including the 3,433,032 calldata gas of its 219 KB packet, on a local Osaka node enforcing the 16,777,216-gas transaction cap. That is the verifier called directly. When a settlement reached it through `L1Settlement`, a gateway and a separate adapter contract, a settlement proof did not fit: its `acceptRange` used 17,061,441 gas, above the cap, and is 247,396 bytes, more than a node's transaction pool takes ([measurement](e2e.md#the-shrink-mode-of-the-service)). The verifier answers `verifyProof` itself since, which takes the adapter's call away; a settlement through it has not been measured. [Its README](../contracts/ziren-shrink-verifier/README.md) breaks the figure down.
 
 Not measured: publication (`publishDA`) at representative Batch sizes, proving time and cost of full Batches, and a settlement on a network with an Outbox.
 

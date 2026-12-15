@@ -62,23 +62,36 @@ Deployment of all modules is 148,333,183 gas. Accepting mode 4 adds 706,073 of
 it (a 20,373-byte WHIR tail instead of 17,364) and 2,113 gas to the
 verification of a raw packet.
 
-The measurements above call the terminal's `verify` directly. On chain, Metis
-settlement (`L1Settlement.acceptRange`) reaches it through `ZKMVerifierGateway` and
-`ZirenShrinkZKMVerifier` (`src/`). The adapter implements `IZKMVerifierWithHash` from
-[zkm-contracts](https://github.com/ProjectZKM/zkm-contracts) so that
-`ZKMVerifierGateway` can route shrink proofs next to the released Groth16 and
-PLONK verifiers. The adapter adds a selector check, a program-key check and the
-`sha256(publicValues)` digest; it is not included in the figures above.
+The measurements above call the entry's `verify(bytes wire, bytes32 outputDigest)`.
+Metis settlement (`L1Settlement.acceptRange`) calls `verifyProof` of the
+verifier it was deployed with, and the same entry answers it: it implements
+`IZKMVerifierWithHash` of
+[zkm-contracts](https://github.com/ProjectZKM/zkm-contracts)
+([`NativeTerminalVerifier.sol`](src/NativeTerminalVerifier.sol)). So the
+settlement can hold the entry as its verifier, or a `ZKMVerifierGateway` that
+routes to it next to the released Groth16 and PLONK verifiers. No contract in
+between holds the packet: every call that forwards a 247 KB proof pays about
+170,000 gas to copy it.
 
-| Adapter | Behaviour |
+| `verifyProof` | Behaviour |
 | --- | --- |
 | `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH() = keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1")`), then the shrink wire packet |
-| Output digest | `sha256(publicValues)`, unmasked, passed to the terminal |
-| `programVKey` | Must equal the key the adapter was deployed for; the terminal itself pins the application key and recursion root |
-| Failure | Reverts (`WrongVerifierSelector`, `WrongProgramVKey`, `InvalidProof`) |
+| Output digest | `sha256(publicValues)`, unmasked |
+| `programVKey` | Must equal `programVKey()`, the key of the program the verifier was built for (Ziren `vk.bytes32()`, which the exporter writes to `machine.json`); the kernels pin the application key and recursion root |
+| Failure | Reverts (`WrongVerifierSelector`, `WrongProgramVKey`, `InvalidProof`, or the error of the failed check) |
 
-The gateway holds one route per selector, so a new shrink profile or application
-key needs a new selector constant and adapter. Groth16 and PLONK proofs use the
+With the aggregation proof of a settlement (246,750-byte raw packet, 992 bytes
+of public values) on a local Osaka node with the transaction cap:
+
+| Call | Calldata | Gas used | Smallest gas limit that succeeds |
+| --- | --- | --- | --- |
+| `verify` | 246,852 B | 15,311,997 | |
+| `verifyProof` | 247,940 B | 15,324,521 | about 15,446,500 |
+| `verifyProof` through a `ZKMVerifierGateway` | 247,940 B | 15,494,537 | about 15,800,200 |
+
+A gateway holds one route per selector, and the selector is the same for every
+build, so one gateway routes to one shrink verifier.
+Groth16 and PLONK proofs use the
 released Ziren v2.1.0 verifiers in zkm-contracts; this repository no longer
 carries its own Groth16 verifier.
 

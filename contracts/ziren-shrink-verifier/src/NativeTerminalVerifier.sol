@@ -19,6 +19,9 @@ abstract contract NativeTerminalVerifier {
     error InvalidKernel(uint256 index);
     error InvalidRegisterUpdate(uint256 offset);
     error InvalidPacket();
+    error WrongVerifierSelector(bytes4 received, bytes4 expected);
+    error WrongProgramVKey(bytes32 received, bytes32 expected);
+    error InvalidProof();
 
     constructor(address[] memory modules, bytes32 approvedCommitment, uint256 expectedCount, bytes32 sourceProgramHash) {
         require(modules.length != 0 && modules.length == expectedCount && modules.length <= 1228, "kernel count");
@@ -54,7 +57,44 @@ abstract contract NativeTerminalVerifier {
     function _maxReturnLength() internal pure virtual returns (uint256);
     function _finish(bytes memory context) internal view virtual returns (bool);
 
-    function verify(bytes calldata wire, bytes32 outputDigest) external view virtual returns (bool) {
+    /// The key of the one program this verifier was built for, as
+    /// `IZKMVerifier.verifyProof` names it (Ziren `vk.bytes32()`).
+    function _programVKey() internal pure virtual returns (bytes32);
+
+    function programVKey() external pure returns (bytes32) {
+        return _programVKey();
+    }
+
+    function VERSION() external pure returns (string memory) {
+        return "compact-shrink-keccak256-v1";
+    }
+
+    /// `IZKMVerifierWithHash`: its first four bytes are the route selector
+    /// of a `ZKMVerifierGateway` and the prefix of `proofBytes`.
+    function VERIFIER_HASH() public pure returns (bytes32) {
+        return keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1");
+    }
+
+    /// `IZKMVerifier`: `proofBytes` is the selector followed by the wire
+    /// packet, and the output digest is `sha256(publicValues)` (Ziren
+    /// `PublicValues::hash`). The program is pinned by the kernels, so
+    /// `programVKey_` must be the key this verifier was built for: a caller
+    /// configured for another program is refused, not checked against the
+    /// pinned one. The packet is read where the caller put it: no call
+    /// copies it on the way.
+    function verifyProof(bytes32 programVKey_, bytes calldata publicValues, bytes calldata proofBytes)
+        external
+        view
+    {
+        if (proofBytes.length < 4) revert InvalidProof();
+        bytes4 received = bytes4(proofBytes[:4]);
+        bytes4 expected = bytes4(VERIFIER_HASH());
+        if (received != expected) revert WrongVerifierSelector(received, expected);
+        if (programVKey_ != _programVKey()) revert WrongProgramVKey(programVKey_, _programVKey());
+        if (!verify(proofBytes[4:], sha256(publicValues))) revert InvalidProof();
+    }
+
+    function verify(bytes calldata wire, bytes32 outputDigest) public view virtual returns (bool) {
         bytes memory context = _initialize(wire, outputDigest);
         uint256 registers = _prefixLength() - 320;
         bytes memory updates = new bytes(_maxReturnLength());

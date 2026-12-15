@@ -318,10 +318,10 @@ Groth16 or PLONK:
    `CompactShrink<Keccak256Suite>` proof and verifies that natively.
 3. It encodes the proof as a raw packet of its wire profile, with derived
    sumchecks, and stores it.
-4. `acceptRange` gets the four selector bytes of `ZirenShrinkZKMVerifier`
+4. `acceptRange` gets the four selector bytes of the shrink verifier
    (`0xf7f1a72c`) followed by the packet.
 
-The settlement's `rangeVerifier` must reach a `ZirenShrinkZKMVerifier` built
+The settlement's `rangeVerifier` must reach a shrink verifier built
 for the aggregation program: directly, or through a `ZKMVerifierGateway`
 holding its route. The verifier pins the aggregation key and the proof's
 shape, so it is built from one shrink proof of that program. With

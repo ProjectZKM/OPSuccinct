@@ -317,3 +317,8 @@ Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so
 the proof, the route and the claim are right. Under the cap it reverts with
 `InvalidRange`: `L1Settlement` catches whatever the verifier's call fails
 with, running out of gas included, and reverts with that error.
+
+In this run the verifier stood behind a separate adapter contract. Its entry
+answers `verifyProof` itself since, which takes one of the three calls away
+([measured alone](../contracts/ziren-shrink-verifier/README.md)); the
+settlement has not been run again.
