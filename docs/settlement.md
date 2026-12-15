@@ -176,7 +176,7 @@ All openings of a Batch are checked with one batched pairing check. Per-blob pre
 | Groth16, PLONK | The released Ziren v2.1.0 verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
 | Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), whose entry answers `verifyProof` itself | None |
 
-The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it shrinks a compressed aggregation proof and submits the selector of the shrink verifier followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
+The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it submits the selector of the shrink verifier followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
 
 ### Verification cost
 

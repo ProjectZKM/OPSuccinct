@@ -13,7 +13,7 @@
 //! SDK's shrink mode, so the shrink runs where the proof is made: on the GPU
 //! server of a cuda backend or of a cuda spool prover. A proving network makes
 //! a compressed proof of the aggregation, which this process shrinks on its
-//! CPUs. [`shrink`] takes either.
+//! CPUs. [`shrink_packet`] takes either.
 use alloy_primitives::B256;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -133,7 +133,7 @@ pub struct Prover {
     pub timeout: Option<Duration>,
     /// Spool directory of [`Backend::Spool`].
     pub spool: Option<Spool>,
-    /// Where every shrink proof is left for the verifier build ([`shrink`]).
+    /// Where every shrink proof is left for the verifier build ([`shrink_packet`]).
     pub shrink_export: Option<PathBuf>,
     pub da: Program,
     pub signature: Program,
@@ -325,7 +325,7 @@ impl Prover {
         cycles: Option<u64>,
         start: Instant,
     ) -> Result<Proved> {
-        let proof = shrink(
+        let proof = shrink_packet(
             &self.client,
             &self.aggregation.vk,
             aggregation,
@@ -373,7 +373,7 @@ pub struct ShrinkProof {
 /// there as `shrink.bin`, `application_vk.bin` and `public_values.bin`, the
 /// input from which `export_fixture replay` writes what the verifier is built
 /// from.
-pub fn shrink(
+pub fn shrink_packet(
     client: &ProverClient,
     vk: &ZKMVerifyingKey,
     proof: ZKMProofWithPublicValues,
