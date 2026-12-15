@@ -36,3 +36,7 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 [patch."https://github.com/metisl2/metis"]
 metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
 metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+
+# LOCAL ONLY: the same Ziren branch as the root workspace patch.
+[patch."https://github.com/ProjectZKM/Ziren.git"]
+zkm-zkvm = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }

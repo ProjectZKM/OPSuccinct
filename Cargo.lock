@@ -9056,7 +9056,7 @@ dependencies = [
 [[package]]
 name = "zkm-build"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -9067,7 +9067,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-executor"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9106,7 +9106,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-jit"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "dynasmrt",
  "serde",
@@ -9116,7 +9116,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-machine"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -9166,7 +9166,7 @@ dependencies = [
 [[package]]
 name = "zkm-cuda"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "bincode",
  "ctrlc",
@@ -9184,7 +9184,7 @@ dependencies = [
 [[package]]
 name = "zkm-curves"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "cfg-if",
  "curve25519-dalek",
@@ -9208,7 +9208,7 @@ dependencies = [
 [[package]]
 name = "zkm-derive"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9230,7 +9230,7 @@ dependencies = [
 [[package]]
 name = "zkm-pcs"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "arrayref",
  "bincode",
@@ -9272,7 +9272,7 @@ dependencies = [
 [[package]]
 name = "zkm-poly"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "itertools 0.13.0",
  "p3-field",
@@ -9301,7 +9301,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "bincode",
  "blake3",
@@ -9321,7 +9321,7 @@ dependencies = [
 [[package]]
 name = "zkm-prover"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9360,7 +9360,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-circuit"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "hashbrown 0.14.5",
  "itertools 0.13.0",
@@ -9390,7 +9390,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-compiler"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "backtrace",
  "itertools 0.13.0",
@@ -9411,7 +9411,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-core"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "backtrace",
  "bincode",
@@ -9450,7 +9450,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-derive"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -9459,7 +9459,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-gnark-ffi"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9483,7 +9483,7 @@ dependencies = [
 [[package]]
 name = "zkm-sdk"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=7d69506d931dd64bfa534d32cc3346c7c39ec21d#7d69506d931dd64bfa534d32cc3346c7c39ec21d"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
 dependencies = [
  "anyhow",
  "async-trait",

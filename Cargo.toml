@@ -35,3 +35,13 @@ p3-uni-stark = { git = "https://github.com/ProjectZKM/Plonky3" }
 metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
 metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
 metis-execution-stf = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+
+# The compact shrink on the GPU and the SDK shrink mode are not on Ziren `main` yet.
+[patch."https://github.com/ProjectZKM/Ziren.git"]
+zkm-pcs = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-prover = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-core-machine = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-core-executor = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-recursion-core = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-primitives = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-sdk = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }

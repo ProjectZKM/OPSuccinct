@@ -265,11 +265,12 @@ FLEET_TOKEN_FILE=/path/to/token  # user token, sent with every request
 
 `NETWORK_PROOF_TIMEOUT_SECS` (unset: no limit) gives up on one proof, which
 is then asked for again. It applies to the network, cpu, cuda and spool
-backends, and does not bound the shrink the service runs itself.
+backends, and does not bound the shrink of a compressed aggregation proof.
 
 - The network makes compressed and Groth16 proofs, so the service refuses
   to start with `AGGREGATION_PROOF_MODE=plonk`. With `shrink` it asks the
-  network for a compressed aggregation proof and shrinks it itself.
+  network for a compressed aggregation proof and shrinks it itself, on its
+  CPUs.
 - For an `https://` endpoint the SDK also reads `CA_CERT_PATH` (a private CA)
   and `DOMAIN_NAME` (server name, if not the endpoint's host). It reads
   `ZKM_PROOF_POLL_INTERVAL` (milliseconds), `SHARD_SIZE` and `MAX_PROVER_NUM`
@@ -319,8 +320,10 @@ Groth16 or PLONK:
 
 1. The backend makes a compressed proof of the aggregation (a spooled
    request of kind `compressed`).
-2. The service shrinks it in its own process, on its CPUs, to a
-   `CompactShrink<Keccak256Suite>` proof and verifies that natively.
+2. It is shrunk to a `CompactShrink<Keccak256Suite>` proof: with
+   `PROVER_BACKEND=cuda` on the GPU server, with every other backend in the
+   service's own process, on its CPUs. The two make the same proof. The
+   service verifies it natively.
 3. It encodes the proof as a raw packet of its wire profile, with derived
    sumchecks, and stores it.
 4. `acceptRange` gets the four selector bytes of the shrink verifier
@@ -348,9 +351,11 @@ verifier is deployed and reached, the service finds no verifier to read the
 selector from, or `acceptRange` would revert, and it sends nothing; the proof
 stays stored and the service tries again on every pass of its loop.
 
-- The shrink runs where the service runs, whatever the backend. One
+- Off the cuda backend the shrink runs where the service runs. One
   aggregation proof took 455 s on 48 CPU threads, and the packet is
-  246,750 bytes ([run](e2e.md#the-shrink-mode-of-the-service)).
+  246,750 bytes ([run](e2e.md#the-shrink-mode-of-the-service)). The cuda
+  backend needs a GPU server with the device compact shrink; an older
+  server proves it on its own CPUs.
 - The native check uses the proof's own shrink key, so it checks the proof
   and not the key. The approved key is the one the deployed verifier pins.
 - The mock backend has no shrink proof: the service refuses to start with

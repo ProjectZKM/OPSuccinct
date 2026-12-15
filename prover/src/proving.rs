@@ -10,7 +10,8 @@
 //! aggregation proof is Groth16 there, or a compressed proof this process shrinks.
 //!
 //! A shrink proof is made in two steps: the backend makes a compressed proof of
-//! the aggregation, and this process shrinks it on its CPUs ([`shrink`]).
+//! the aggregation, and [`shrink`] shrinks it: the cuda backend on its GPU
+//! server, every other backend in this process, on its CPUs.
 use alloy_primitives::B256;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -23,8 +24,8 @@ use ziren_shrink_export::wire::{Mode, Profile};
 use zkm_pcs::{ZKMProverOpts, shrink::ShrinkVerifierData};
 use zkm_prover::{CompactShrink, Keccak256Suite};
 use zkm_sdk::{
-    HashableKey, NetworkProver, ProverClient, ZKMProof, ZKMProofWithPublicValues, ZKMProvingKey,
-    ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
+    HashableKey, NetworkProver, ProverClient, ShrinkSuite, ZKMProof, ZKMProofWithPublicValues,
+    ZKMProvingKey, ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -82,8 +83,8 @@ pub enum AggregationMode {
     Groth16,
     Plonk,
     /// A compact shrink proof with Keccak-256 commitments, for the Solidity
-    /// shrink verifier. The backend makes a compressed proof; this process
-    /// shrinks it.
+    /// shrink verifier. The backend makes a compressed proof, which the cuda
+    /// backend shrinks on its GPU server and this process shrinks otherwise.
     Shrink,
 }
 
@@ -353,6 +354,10 @@ pub struct ShrinkProof {
 /// Shrink a compressed proof of the program of `vk` and encode it for the
 /// Solidity verifier.
 ///
+/// The proof is made where `client` proves a shrink: the cuda backend asks
+/// its GPU server, every other backend proves in this process. The two make
+/// the same proof.
+///
 /// The shrink proof is verified here against its own key, which checks the
 /// proof and not the key: only the verifier on chain holds the approved one.
 ///
@@ -371,10 +376,15 @@ pub fn shrink(
         anyhow::bail!("the proof to shrink is not compressed");
     };
     let public_values: ZKMPublicValues = compressed.public_values;
-    let prover = client.prover.zkm_prover();
-    let proof = prover
-        .shrink_with::<Shrink>(*reduced, ZKMProverOpts::default())
+    let proof = client
+        .prover
+        .shrink_compressed(*reduced, ShrinkSuite::Keccak256, ZKMProverOpts::default())
         .map_err(|e| anyhow::anyhow!("shrink: {e}"))?;
+    let zkm_sdk::ShrinkProof::Keccak256(proof) = proof else {
+        anyhow::bail!("the shrink proof is not under Keccak-256");
+    };
+    let proof = *proof;
+    let prover = client.prover.zkm_prover();
     let trusted = ShrinkVerifierData::from_trusted_key(proof.vk.clone());
     prover
         .verify_shrink_with::<Shrink>(&proof, vk, &trusted, &public_values)
