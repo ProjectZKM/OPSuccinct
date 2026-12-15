@@ -12,7 +12,7 @@ more than once, only the latest run is recorded.
 [A full Batch](#a-full-batch) is of an earlier devnet of the same day,
 [Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
-2026-12-14.
+2026-12-15.
 
 ## Result
 
@@ -38,7 +38,7 @@ Settlements B and C start their range proofs from the accepted height
 
 That is the claim of the settlement then, which named the Batches by one
 commitment. The claim now lists the Batch IDs, so the calldata grows by 32
-bytes a Batch: the run of 2026-12-14 has that claim.
+bytes a Batch: the run of 2026-12-15 has that claim.
 
 The gas is that of the devnet's fork, which is past Osaka; see
 [Gas under Osaka](#gas-under-osaka).
@@ -275,20 +275,26 @@ commits.
 
 ## The shrink mode of the service
 
-A run of 2026-12-14 proved one Batch (heights 1..=2) on a devnet with the
+A run of 2026-12-15 proved one Batch (heights 1..=2) on a devnet with the
 service in `AGGREGATION_PROOF_MODE=shrink` and simulated its settlement;
 the transaction was not sent. It ran geth as the L1, the Ziren revision
 `7d69506d`, the GPU server of the same revision for the compressed proofs,
 and the shrink on 48 CPU threads of the service's host. The verifier was
-built from the proof the service exported (`SHRINK_EXPORT_DIR`) and put
-behind a `ZKMVerifierGateway`.
+built from the proof the service exported (`SHRINK_EXPORT_DIR`), and its
+entry was the settlement's `rangeVerifier`, with no gateway between them.
+The service read the selector from the entry's `VERIFIER_HASH()`.
 
 | Proof | Kind | Time |
 | --- | --- | --- |
-| DA | compressed | 26 s |
-| Signature | compressed | 8 s |
-| Range, 1..=2 | compressed | 12 s |
-| Aggregation | compressed, then shrunk | 461 s, 455 s of them the shrink |
+| DA | compressed | 22 s |
+| Signature | compressed | 6 s |
+| Range, 1..=2 | compressed | 11 s on the GPU |
+| Aggregation | compressed, then shrunk | 382 s, 374 s of them the shrink |
+
+The range proof's request waited 55 minutes in the spool directory before
+the proving host saw it. The two hosts share the directory over NFS, and the
+proving host kept answering that the request's `ready` file was absent until
+the directory was listed there. Both sides list the directory since.
 
 The packet is 246,750 bytes (22,606 field elements and 4,884 hashes), raw
 with derived sumchecks. The verifier's 37 kernel contracts took 928,007,368
@@ -298,7 +304,7 @@ earlier ones.
 | Call | Calldata | Gas used | Smallest gas limit that succeeds |
 | --- | --- | --- | --- |
 | `verify` on the verifier alone | 246,852 B | 15,813,528 | about 15,813,900 |
-| `acceptRange` through the gateway | 247,396 B | 17,061,441 | about 17,268,700 |
+| `acceptRange` | 247,396 B | 16,735,362 | about 16,938,200 |
 
 The gas used is from `eth_simulateV1`; the smallest limit is searched with
 `eth_call`.
@@ -306,19 +312,18 @@ The gas used is from `eth_simulateV1`; the smallest limit is searched with
 **The settlement was not sent.** Two limits stand in the way:
 
 - geth's transaction pool takes at most 131,072 bytes a transaction and
-  refuses this one before it runs.
-- `acceptRange` uses 284,225 gas more than the 16,777,216 cap, and the
-  smallest gas limit it succeeds with is 491,500 above the cap. The
-  settlement, the gateway and the adapter add 1,247,913 gas to the
-  verifier's own. The limit has to exceed the gas used because every call
-  on the way to the verifier keeps a 64th of the gas back.
+  refuses this one (247,507 bytes signed) before it runs.
+- `acceptRange` uses 41,854 gas less than the 16,777,216 cap, but the
+  smallest gas limit it succeeds with is 160,954 above the cap. The
+  settlement and the entry's `verifyProof` add 921,834 gas to the
+  verification itself. The limit has to exceed the gas used because every
+  call on the way to the verification keeps a 64th of the gas back.
 
 Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so
-the proof, the route and the claim are right. Under the cap it reverts with
+the proof, the selector and the claim are right. Under the cap it reverts with
 `InvalidRange`: `L1Settlement` catches whatever the verifier's call fails
 with, running out of gas included, and reverts with that error.
 
-In this run the verifier stood behind a separate adapter contract. Its entry
-answers `verifyProof` itself since, which takes one of the three calls away
-([measured alone](../contracts/ziren-shrink-verifier/README.md)); the
-settlement has not been run again.
+These are the gas figures of the devnet's fork, which is past Osaka. On a
+local Osaka node the same verifier's `verify` uses 15,311,997 gas, about
+500,000 less; `acceptRange` was not run there.
