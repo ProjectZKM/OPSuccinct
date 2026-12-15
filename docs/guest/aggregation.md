@@ -202,7 +202,9 @@ In the Ziren executor, without recursive verification:
 | 16 x 11 | 192 | 35.9M |
 
 16 is the prover's default for the most Batches per settlement
-(`MAX_SETTLEMENT_BATCHES`); the contract sets no cap.
+(`MAX_SETTLEMENT_BATCHES`); the contract accepts at most 64
+(`MAX_SETTLED_BATCHES`) over at most 1,024 consensus heights
+(`MAX_SETTLED_HEIGHTS`).
 
 Each sub-proof costs about 0.18M cycles (10 x 4 split):
 

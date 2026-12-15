@@ -32,8 +32,8 @@ sol! {
     /// `SettlementRange.sol`: what a prover claims in `acceptRange`, the
     /// settlement public values `L1Settlement` cannot derive from its own
     /// state. The contract fills in its network, instance, address and
-    /// profile, its current anchor as the parent, and the values of the
-    /// named proof configuration. It folds `batches`, the IDs of the settled
+    /// profile, its current anchor as the parent, and the values of its
+    /// proof configuration. It folds `batches`, the IDs of the settled
     /// Batches in height order, into the commitment the proof carries.
     #[derive(Debug, PartialEq, Eq)]
     struct SettlementClaim {
@@ -44,9 +44,9 @@ sol! {
     }
 
     /// `SettlementRange.sol`: the programs and the rollup configuration of
-    /// a range proof. `L1Settlement` keeps them under names its upgrade path
-    /// approves (`proofConfigs`); `acceptRange` names the one the proof was
-    /// made under.
+    /// a range proof. `L1Settlement` keeps one (`proofConfig`), which its
+    /// upgrade path replaces at once (`setProofConfig`) or withdraws
+    /// (`withdrawProofConfig`).
     #[derive(Debug, PartialEq, Eq)]
     struct ProofConfig {
         bytes32 aggregationVkey;
@@ -70,16 +70,16 @@ sol! {
         function rangeVerifier() external view returns (address);
         function publishedBitmap(bytes32 batchID) external view returns (uint256);
         function PUBLISHED_BITMAP_SLOT() external view returns (uint256);
-        function proofPublicValues(bytes32 configName, SettlementClaim calldata claim) external view returns (bytes memory);
-        function proofConfigs(bytes32 configName) external view returns (ProofConfig memory);
-        function proofConfigRetiresAt(bytes32 configName) external view returns (uint64);
-        function currentProofConfig() external view returns (bytes32);
-        function previousProofConfig() external view returns (bytes32);
-        function approveProofConfig(bytes32 configName, ProofConfig calldata config, uint64 previousRetiresAt) external;
+        function MAX_SETTLED_BATCHES() external view returns (uint256);
+        function MAX_SETTLED_HEIGHTS() external view returns (uint64);
+        function proofPublicValues(SettlementClaim calldata claim) external view returns (bytes memory);
+        function proofConfig() external view returns (ProofConfig memory);
+        function setProofConfig(ProofConfig calldata config) external;
+        function withdrawProofConfig() external;
         function outboxDomain() external view returns (bytes32);
         function successorOutboxDomain() external view returns (bytes32);
         function outboxActivationE() external view returns (uint64);
-        function acceptRange(bytes32 configName, SettlementClaim calldata claim, bytes calldata proof) external;
+        function acceptRange(SettlementClaim calldata claim, bytes calldata proof) external;
     }
 
     #[sol(rpc)]
@@ -188,26 +188,23 @@ impl From<&ProofConfig> for Programs {
     }
 }
 
-/// Startup check: the settlement accepts proofs under the configuration
-/// named `name` (`stored`, what `proofConfigs(name)` returned), and, with
-/// `exact`, that configuration holds exactly the service's programs (`own`)
-/// and rollup configuration. A proof made under anything else would be
-/// rejected by `acceptRange`, so the service does not start.
+/// Startup check: the settlement has a proof configuration (`stored`, what
+/// `proofConfig()` returned), and, with `exact`, it holds exactly the
+/// service's programs (`own`) and rollup configuration. A proof made under
+/// anything else would be rejected by `acceptRange`, so the service does not
+/// start.
 ///
-/// `proofConfigs` returns zero values for a name that was never approved and
-/// for one that has retired. Mock mode makes no proof and its development
-/// verifier accepts pinned pairs whatever the configuration holds, so there
-/// only the name must be accepted (`exact` false).
-pub fn check_proof_config(
-    own: &Programs,
-    stored: &ProofConfig,
-    name: B256,
-    exact: bool,
-) -> Result<()> {
+/// The settlement keeps one configuration and replaces it at once, so the
+/// proofs of replaced programs are of no use: the service of the new programs
+/// makes its own. `proofConfig` returns zero values while the configuration
+/// is withdrawn. Mock mode makes no proof and its development verifier
+/// accepts pinned pairs whatever the configuration holds, so there a
+/// configuration must only be set (`exact` false).
+pub fn check_proof_config(own: &Programs, stored: &ProofConfig, exact: bool) -> Result<()> {
     let stored = Programs::from(stored);
     ensure!(
         stored.aggregation_vkey != B256::ZERO,
-        "the settlement accepts no proof configuration named {name}: it was never approved, or has retired"
+        "the settlement has no proof configuration: it was withdrawn"
     );
     if !exact {
         return Ok(());
@@ -235,12 +232,12 @@ pub fn check_proof_config(
 
 /// Pre-submission check. `guest` are the bytes the aggregation proof commits
 /// (`abi.encode` of its thirteen fields) and `values` what
-/// `L1Settlement.proofPublicValues(configName, claim)` returned for the claim
+/// `L1Settlement.proofPublicValues(claim)` returned for the claim
 /// built from them: the bytes the settlement will verify the proof over.
 ///
 /// A real proof verifies only over the bytes it commits, so the two must be
 /// equal: the settlement's network, instance, address, profile and current
-/// anchor as the parent, the claim, and the named configuration's rollup
+/// anchor as the parent, the claim, and the proof configuration's rollup
 /// config hash and three program key commitments. Otherwise `acceptRange`
 /// would revert.
 ///
@@ -405,8 +402,7 @@ pub(crate) mod tests {
             rollupConfigHash: own.rollup_config_hash,
         };
         assert_eq!(Programs::from(&stored), own);
-        let name = B256::repeat_byte(8);
-        check_proof_config(&own, &stored, name, true).unwrap();
+        check_proof_config(&own, &stored, true).unwrap();
 
         let other = B256::repeat_byte(9);
         type Change = fn(&mut ProofConfig, B256);
@@ -423,15 +419,13 @@ pub(crate) mod tests {
         for (change, start) in cases {
             let mut c = stored.clone();
             change(&mut c, other);
-            let error = check_proof_config(&own, &c, name, true)
-                .unwrap_err()
-                .to_string();
+            let error = check_proof_config(&own, &c, true).unwrap_err().to_string();
             assert!(error.starts_with(start), "{error}");
             // Mock mode proves nothing under the configuration.
-            check_proof_config(&own, &c, name, false).unwrap();
+            check_proof_config(&own, &c, false).unwrap();
         }
 
-        // A name that was never approved, or has retired, reads as zeros.
+        // A withdrawn configuration reads as zeros.
         let unset = ProofConfig {
             aggregationVkey: B256::ZERO,
             rangeVkeyCommitment: B256::ZERO,
@@ -440,10 +434,10 @@ pub(crate) mod tests {
             rollupConfigHash: B256::ZERO,
         };
         for exact in [true, false] {
-            let error = check_proof_config(&own, &unset, name, exact)
+            let error = check_proof_config(&own, &unset, exact)
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("accepts no proof configuration"), "{error}");
+            assert!(error.contains("has no proof configuration"), "{error}");
         }
     }
 
@@ -521,11 +515,11 @@ pub(crate) mod tests {
             abi,
             acceptRangeCall,
             proofPublicValuesCall,
-            proofConfigsCall,
-            proofConfigRetiresAtCall,
-            currentProofConfigCall,
-            previousProofConfigCall,
-            approveProofConfigCall,
+            proofConfigCall,
+            setProofConfigCall,
+            withdrawProofConfigCall,
+            MAX_SETTLED_BATCHESCall,
+            MAX_SETTLED_HEIGHTSCall,
             currentAnchorCall,
             publishedBitmapCall,
             PUBLISHED_BITMAP_SLOTCall,

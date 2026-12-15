@@ -4,7 +4,8 @@
 //! 1. Index new L1 events (Batches, publications, checkpoints).
 //! 2. Read the Accepted cursor; cancel requests it has settled.
 //! 3. Plan the frontier: contiguous registered Batches from the cursor whose
-//!    blob positions are all published, at most the settlement cap.
+//!    blob positions are all published, within the settlement's limits on
+//!    the Batches and consensus heights of one settlement.
 //! 4. Ask for a DA proof and a signature proof per frontier Batch, and range
 //!    proofs over its heights.
 //! 5. When enough leading Batches are proven, ask for an aggregation proof.
@@ -69,6 +70,12 @@ struct Shared {
     /// Metis's development fixtures.
     verifier: Address,
     commitments: Commitments,
+    /// Most Batches of one settlement: `MAX_SETTLEMENT_BATCHES`, which is at
+    /// most the settlement's `MAX_SETTLED_BATCHES`.
+    max_batches: usize,
+    /// `L1Settlement.MAX_SETTLED_HEIGHTS()`: most consensus heights one
+    /// settlement advances.
+    max_heights: u64,
 }
 
 pub struct Service {
@@ -109,23 +116,20 @@ impl From<&Commitments> for Programs {
     }
 }
 
-/// The proof configuration the settlement accepts under `name`, zero values
-/// if none, and the L1 timestamp from which it stops accepting it, zero for
-/// no retirement time.
-pub async fn proof_config(
-    l1: &DynProvider,
-    settlement: Address,
-    name: B256,
-) -> Result<(ProofConfig, u64)> {
-    let contract = IL1Settlement::new(settlement, l1);
-    let read = async {
-        anyhow::Ok((
-            contract.proofConfigs(name).call().await?,
-            contract.proofConfigRetiresAt(name).call().await?,
-        ))
-    };
-    read.await
-        .with_context(|| format!("reading proof configuration {name} of settlement {settlement}"))
+/// The settlement's proof configuration, zero values while it is withdrawn.
+pub async fn proof_config(l1: &DynProvider, settlement: Address) -> Result<ProofConfig> {
+    IL1Settlement::new(settlement, l1)
+        .proofConfig()
+        .call()
+        .await
+        .with_context(|| format!("reading the proof configuration of settlement {settlement}"))
+}
+
+/// Whether a settlement from the anchor at consensus height `anchor` to a
+/// Batch ending at `end` advances at most `max` heights, as `acceptRange`
+/// requires.
+pub fn within_heights(anchor: u64, end: u64, max: u64) -> bool {
+    end.saturating_sub(anchor) <= max
 }
 
 impl Service {
@@ -168,10 +172,20 @@ impl Service {
                 successor: (activation != 0).then_some((activation, successor)),
             }),
         };
+        // What `acceptRange` accepts in one settlement. A claim of more is
+        // rejected, so the frontier is planned within both.
+        let settled_batches = contract.MAX_SETTLED_BATCHES().call().await?;
+        let max_heights = contract.MAX_SETTLED_HEIGHTS().call().await?;
         ensure!(
             config.max_settlement_batches >= 1,
             "MAX_SETTLEMENT_BATCHES must be at least 1"
         );
+        ensure!(
+            alloy_primitives::U256::from(config.max_settlement_batches) <= settled_batches,
+            "MAX_SETTLEMENT_BATCHES {} is more than the settlement accepts in one settlement ({settled_batches})",
+            config.max_settlement_batches
+        );
+        let max_batches = config.max_settlement_batches;
 
         let rpc = MetisRpc::new(&config.metis_rpc);
         let replay_config = rpc.replay_config().await?;
@@ -209,30 +223,22 @@ impl Service {
             aggregation_vkey = %commitments.aggregation_vkey,
             rollup_config_hash = %commitments.rollup_config_hash,
             range_verifier = %verifier,
-            proof_config = %config.proof_config_name,
+            max_batches,
+            max_heights,
             "programs set up"
         );
-        // L1Settlement verifies a proof of the named configuration's
-        // aggregation key over that configuration's rollup config hash and
-        // three child key commitments, so a proof under any other would be
-        // rejected. Mock mode makes no proof: its settlement's verifier is the
-        // development fixtures contract, which accepts pinned pairs whatever
-        // the configuration holds, as long as the name is accepted.
-        let (stored, retires_at) =
-            proof_config(&l1, config.settlement_address, config.proof_config_name).await?;
+        // L1Settlement verifies a proof of its configuration's aggregation
+        // key over that configuration's rollup config hash and three child
+        // key commitments, so a proof under any other would be rejected. Mock
+        // mode makes no proof: its settlement's verifier is the development
+        // fixtures contract, which accepts pinned pairs whatever the
+        // configuration holds, as long as one is set.
+        let stored = proof_config(&l1, config.settlement_address).await?;
         check_proof_config(
             &(&commitments).into(),
             &stored,
-            config.proof_config_name,
             config.backend != Backend::Mock,
         )?;
-        if retires_at != 0 {
-            warn!(
-                proof_config = %config.proof_config_name,
-                retires_at,
-                "the proof configuration is being replaced: the settlement rejects proofs under it from this L1 timestamp"
-            );
-        }
 
         let db = Db::connect(&config.database_url, chain_id, config.settlement_address).await?;
         db.lock().await?;
@@ -284,6 +290,8 @@ impl Service {
                 registry,
                 verifier,
                 commitments,
+                max_batches,
+                max_heights,
                 config,
                 db,
                 rpc,
@@ -340,7 +348,13 @@ impl Service {
 
     /// Contiguous registered Batches from the Accepted cursor whose blob
     /// positions are all published: `publishedBitmap[batchID]` is
-    /// `(1 << blobs) - 1` in the L1 block scanned up to.
+    /// `(1 << blobs) - 1` in the L1 block scanned up to. The settlement does
+    /// not check this itself, only that a Batch is registered: the proof
+    /// does, so a Batch enters the frontier only once it holds.
+    ///
+    /// At most `max_batches` Batches that together advance at most
+    /// `max_heights` consensus heights from the anchor, the limits of one
+    /// `acceptRange`.
     ///
     /// Several Batches can be registered at one height on one parent. One
     /// that was refused `MAX_ATTEMPTS` times because of what it published
@@ -351,7 +365,7 @@ impl Service {
         let mut out = Vec::new();
         let mut start = anchor.consensusHeight + 1;
         let mut parent = anchor.consensusBlockID;
-        while out.len() < self.ctx.config.max_settlement_batches {
+        while out.len() < self.ctx.max_batches {
             let mut next = None;
             for b in self.ctx.db.batches_at(start, parent).await? {
                 let id = B256::from_slice(&b.batch_id);
@@ -372,6 +386,22 @@ impl Service {
                 }
             }
             let Some(b) = next else { break };
+            if !within_heights(
+                anchor.consensusHeight,
+                b.end_height as u64,
+                self.ctx.max_heights,
+            ) {
+                if out.is_empty() {
+                    warn!(
+                        batch = %B256::from_slice(&b.batch_id),
+                        start,
+                        end = b.end_height,
+                        max_heights = self.ctx.max_heights,
+                        "the next Batch alone advances more heights than one settlement may; it cannot be settled"
+                    );
+                }
+                break;
+            }
             start = b.end_height as u64 + 1;
             parent = B256::from_slice(&b.last_block_id);
             out.push(b);
@@ -752,11 +782,10 @@ impl Service {
         }
 
         // The bytes the settlement will verify the proof over: its own
-        // identity and current anchor, the claim and the named configuration's
+        // identity and current anchor, the claim and its proof configuration's
         // values.
-        let name = ctx.config.proof_config_name;
         let values = IL1Settlement::new(ctx.settlement_address, &ctx.l1)
-            .proofPublicValues(name, claim.clone())
+            .proofPublicValues(claim.clone())
             .call()
             .await?;
         let proof = match &self.pinner {
@@ -812,7 +841,7 @@ impl Service {
             }
         };
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
-        let call = contract.acceptRange(name, claim, proof);
+        let call = contract.acceptRange(claim, proof);
         call.call().await.context("acceptRange would revert")?;
         let pending = call.send().await.context("send acceptRange")?;
         self.sent = Some((request.id, *pending.tx_hash(), Instant::now()));
@@ -1256,6 +1285,17 @@ async fn aggregation_stdin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settlement_advances_at_most_the_settled_heights() {
+        // From the anchor at 100, 1,024 heights end at 1,124.
+        assert!(within_heights(100, 101, 1024));
+        assert!(within_heights(100, 1124, 1024));
+        assert!(!within_heights(100, 1125, 1024));
+        // The first settlement, from the genesis anchor.
+        assert!(within_heights(0, 1024, 1024));
+        assert!(!within_heights(0, 1025, 1024));
+    }
 
     #[test]
     fn splits_a_batch_into_range_proofs() {

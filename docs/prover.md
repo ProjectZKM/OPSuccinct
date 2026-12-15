@@ -25,8 +25,8 @@ in-memory state.
 ## What it needs from Metis
 
 - **The settlement.** `L1Settlement` with
-  `acceptRange(bytes32 configName, SettlementClaim, bytes)` and named proof
-  configurations (`proofConfigs`). The claim is the IDs of the Batches in
+  `acceptRange(SettlementClaim, bytes)` and one proof configuration
+  (`proofConfig`). The claim is the IDs of the Batches in
   height order, the replay commitment, the history checkpoint and the post
   anchor. [Settlement proof](settlement.md#acceptance) describes what the
   contract checks and how it builds the 13 public values
@@ -64,7 +64,10 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    (`startHeight`, `parentBlockId`) whose blob positions are all published,
    that is whose `publishedBitmap` is `(1 << N) - 1` for the
    `N = ceil(encodedLength / 126976)` blobs of the Manifest, fewest blobs
-   first, at most `MAX_SETTLEMENT_BATCHES`.
+   first, at most `MAX_SETTLEMENT_BATCHES` and together at most the
+   settlement's `MAX_SETTLED_HEIGHTS` consensus heights from the cursor. The
+   settlement checks only that a Batch is registered; that every position is
+   published is checked here and by the proof.
 4. **Ask for proofs**: per frontier Batch one DA proof, one signature proof
    and range proofs of at most `RANGE_PROOF_HEIGHTS` heights over it.
 5. **Ask for an aggregation** once `MIN_SETTLEMENT_BATCHES` leading Batches
@@ -83,9 +86,9 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    signature verification, range replay, aggregation), so a bad Batch never
    reaches the prover.
 7. **Settle**: for the finished aggregation that starts at the cursor, the
-   service reads `proofPublicValues(configName, claim)` from the settlement
+   service reads `proofPublicValues(claim)` from the settlement
    and, with a real backend, requires them to be the bytes the proof
-   commits. Then `acceptRange(configName, claim, proof)` is simulated and
+   commits. Then `acceptRange(claim, proof)` is simulated and
    sent. In mock mode the configuration's four values are not compared, and
    the pair `(values, keccak256(values))` is first pinned on
    `DevelopmentProofFixtures`, which is the settlement's verifier there.
@@ -220,7 +223,6 @@ Settings are environment variables, read from `.env` too, or flags
 | `SETTLEMENT_ADDRESS` | required | `L1Settlement` (the proxy) |
 | `PROVER_PRIVATE_KEY` | required | Key of an authorized prover, the sender of `acceptRange` |
 | `PIN_PRIVATE_KEY` | none | Required with `mock`: the key that pins proofs on `DevelopmentProofFixtures` (its deployer) |
-| `PROOF_CONFIG_NAME` | `keccak256("metis_genesis_proof_config")` | The proof configuration to prove and settle under |
 | `L1_START_BLOCK` | 0 | First L1 block to scan: the settlement's deployment block |
 | `L1_BLOCK_TAG` | `safe` | Scan L1 up to `latest`, `safe` or `finalized` |
 | `PROVER_BACKEND` | `mock` | See above |
@@ -233,7 +235,7 @@ Settings are environment variables, read from `.env` too, or flags
 | `SHRINK_VERIFIER` | `rangeVerifier` | Shrink mode: the shrink verifier, when `rangeVerifier` is a gateway |
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
-| `MAX_SETTLEMENT_BATCHES` | 16 | Most Batches per settlement |
+| `MAX_SETTLEMENT_BATCHES` | 16 | Most Batches per settlement, at most the settlement's `MAX_SETTLED_BATCHES` |
 | `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
 | `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
 | `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
@@ -245,10 +247,12 @@ The four ELFs are read from `DA_ELF`, `SIGNATURE_ELF`, `RANGE_ELF` and
 `AGGREGATION_ELF` (default: where `guest/build.sh` leaves them), in every
 mode. The service sets them up for their keys and logs, as `programs set
 up`, the range, DA and signature key commitments, the aggregation key and
-the rollup config hash. It then reads the configuration named
-`PROOF_CONFIG_NAME` from the settlement (`proofConfigs`) and stops if the
-settlement accepts none under that name, or, with a real backend, if any of
-its five values differs: a proof under other programs would be rejected.
+the rollup config hash. It then reads the settlement's configuration
+(`proofConfig`) and stops if it is withdrawn, or, with a real backend, if any
+of its five values differs: a proof under other programs would be rejected.
+It also reads the limits of one settlement, `MAX_SETTLED_BATCHES` and
+`MAX_SETTLED_HEIGHTS`, and stops if `MAX_SETTLEMENT_BATCHES` is more than the
+first.
 Mock mode makes no proof and does not compare the values.
 
 The network backend needs:
@@ -361,29 +365,30 @@ measurements.
 
 ## Changing the proof configuration
 
-`L1Settlement` stores proof configurations by name; the service proves and
-settles under `PROOF_CONFIG_NAME` (default
-`keccak256("metis_genesis_proof_config")`, the one given at initialization).
-A rebuilt guest, a new Ziren version or a changed network configuration (Hub
-upgrade heights, Outbox schedule, L1 authority) gives other keys or another
-rollup config hash, and needs a new configuration:
+`L1Settlement` keeps one proof configuration and replaces it at once: there
+is no time in which the old and the new one are both accepted. A rebuilt
+guest, a new Ziren version or a changed network configuration (Hub upgrade
+heights, Outbox schedule, L1 authority) gives other keys or another rollup
+config hash, and needs the configuration replaced:
 
-1. Start the service with the new ELFs. It logs its five values as `programs
-   set up` and, with a real backend, stops if they differ from the named
-   configuration, or if the name is not accepted.
-2. The settlement's upgrade authority approves them under a new name
-   (`approveProofConfig`, through the proxy admin, with the implementation
-   the proxy already has) and gives the current configuration a retirement
-   time. The settlement Owner cannot change a configuration, and at most two
-   are accepted at a time. Neither the implementation nor the settlement
-   profile changes.
-3. Start the service with `PROOF_CONFIG_NAME` set to that name, then stop the
-   old one. Requests are keyed by the program keys and the rollup config
-   hash, so work done under the old ones is not reused; unsettled Batches
-   are proven again.
-4. From the retirement time on (`proofConfigRetiresAt`), proofs of the old
-   guests are rejected. Until then they still settle; a service started
-   under a configuration that has a retirement time logs it.
+1. Stop the service once its last settlement is mined. Proofs it has made
+   for Batches that are not settled are of no use after the next step.
+2. The settlement's upgrade authority sets the new configuration
+   (`setProofConfig`, through the proxy admin, with the implementation the
+   proxy already has). The settlement Owner cannot change it. Neither the
+   implementation nor the settlement profile changes. From this transaction
+   on, proofs of the old guests are rejected.
+3. Start the service with the new ELFs. It logs its five values as `programs
+   set up` and, with a real backend, stops if they differ from the
+   settlement's configuration. Requests are keyed by the program keys and
+   the rollup config hash, so work done under the old ones is not reused;
+   unsettled Batches are proven again.
+
+A service that is running when the configuration is replaced makes no
+settlement: its aggregation's public values no longer equal
+`proofPublicValues`, so the proof is not sent. For a faulty program the
+upgrade authority can withdraw the configuration (`withdrawProofConfig`);
+no range is accepted and no service starts until one is set.
 
 ## Database
 

@@ -40,7 +40,7 @@ sequenceDiagram
     P->>N: records, witnesses, parent openings (replay RPC)
     P->>P: per Batch: DA proof, signature proof, range proofs
     P->>P: one aggregation proof for the settlement
-    P->>S: acceptRange(configName, claim, proof)
+    P->>S: acceptRange(claim, proof)
     S->>V: verifyProof(aggregationVkey, publicValues, proof)
     Note over S: store the post anchor, emit RangeAccepted and BatchesAccepted
 ```
@@ -81,15 +81,15 @@ struct SettlementClaim {
     StateAnchor post;             // the state after the last height
 }
 
-function acceptRange(bytes32 configName, SettlementClaim calldata claim, bytes calldata proof) external;
+function acceptRange(SettlementClaim calldata claim, bytes calldata proof) external;
 ```
 
 `acceptRange` ([`L1Settlement.sol`](https://github.com/metisl2/metis/blob/main/contracts/contracts/l1/L1Settlement.sol)) is called by an authorized prover. It:
 
-1. Requires `claim.post` to follow its current anchor: the consensus height advances, the execution height does not go back nor advance more than the consensus height, an unchanged execution height keeps the execution state and the Outbox, and the Outbox is of the configured domain and loses nothing.
+1. Requires `claim.post` to follow its current anchor: the consensus height advances, by at most `MAX_SETTLED_HEIGHTS` (1,024), the execution height does not go back nor advance more than the consensus height, an unchanged execution height keeps the execution state and the Outbox, and the Outbox is of the configured domain and loses nothing.
 2. Requires `claim.historyCheckpointID` to be registered in `HistoryRegistry`.
-3. Requires the configuration named by `configName` to be accepted.
-4. Requires every listed BatchID to be registered (`publishedBitmap[id] != 0`).
+3. Requires its proof configuration to be set.
+4. Requires 1 to `MAX_SETTLED_BATCHES` (64) listed BatchIDs, each registered (`publishedBitmap[id] != 0`). That every position of a Batch is published is checked by the proof, not here.
 5. Folds the IDs into one commitment: the ID itself for one Batch, and for several `chainDigest(BATCHES_TAG, previous, next)` from left to right.
 6. Builds the public values from its own state and the claim ([below](#public-values)).
 7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier it was deployed with.
@@ -111,17 +111,17 @@ The proof commits the ABI encoding of 13 fields. The prover supplies four of the
 | `batch` | The fold of `claim.batches` |
 | `replay`, `historyCheckpointID`, `post` | The claim |
 | `parent` | The contract's current anchor |
-| `rollupConfigHash`, `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | The proof configuration named by `configName` |
+| `rollupConfigHash`, `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | The contract's proof configuration |
 
 A state anchor (`StateAnchor`), on this page just an anchor, is the consensus height, BlockID and state root, the execution height, block hash and state root, and the Outbox checkpoint at that height.
 
-### Proof configurations
+### Proof configuration
 
-A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores configurations by name.
+A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores one.
 
-- Only the contract's upgrade authority approves one (`approveProofConfig`, through the proxy admin), and gives the current one a retirement time.
-- At most two are accepted at a time.
-- A rebuilt program, a new Ziren version or a changed network configuration needs a new one. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
+- Only the contract's upgrade authority sets it (`setProofConfig`, through the proxy admin) or withdraws it (`withdrawProofConfig`).
+- A new one replaces it at once. There is no time in which two are accepted, so proofs made under the replaced one are rejected.
+- A rebuilt program, a new Ziren version or a changed network configuration needs it replaced. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
 
 The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values, in this order:
 
@@ -197,6 +197,6 @@ Not measured: publication (`publishDA`) at representative Batch sizes, proving t
 
 ## Settling several Batches
 
-Publication continues with every Batch; acceptance need not follow each one. One `acceptRange` settles any number of contiguous Batches, at the proving cost of all of them and the L1 cost of one verification. The service settles once `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs of the first were complete, and takes at most `MAX_SETTLEMENT_BATCHES`.
+Publication continues with every Batch; acceptance need not follow each one. One `acceptRange` settles up to 64 contiguous Batches over up to 1,024 consensus heights, at the proving cost of all of them and the L1 cost of one verification. The service settles once `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs of the first were complete, and takes at most `MAX_SETTLEMENT_BATCHES`.
 
 The contract sets no limit on the number of Batches. Two things bound it in practice: proving capacity, since every Batch needs its own DA, signature and range proofs, and the Metis node, which serves the Manifests of one settlement to its peers in a single reply of about 204 at most.

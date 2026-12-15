@@ -293,7 +293,6 @@ async fn settlement_on_anvil() {
         keccak256(b"settlement profile"),
     );
     let source_profile = keccak256(b"source profile");
-    let genesis_name = keccak256(b"metis_genesis_proof_config");
 
     // The development verifier: a Ziren verifier that accepts pinned pairs.
     let verifier = deploy(
@@ -363,23 +362,17 @@ async fn settlement_on_anvil() {
     let contract = IL1Settlement::new(settlement, &l1);
 
     // Startup: the settlement holds the configuration it was initialized
-    // with under the genesis name, which is the service's default.
+    // with, and the limits of one settlement.
     assert_eq!(contract.rangeVerifier().call().await.unwrap(), verifier);
     assert_eq!(contract.historyRegistry().call().await.unwrap(), registry);
     assert_eq!(
-        contract.currentProofConfig().call().await.unwrap(),
-        genesis_name
+        contract.MAX_SETTLED_BATCHES().call().await.unwrap(),
+        U256::from(64)
     );
-    assert_eq!(
-        contract.previousProofConfig().call().await.unwrap(),
-        B256::ZERO
-    );
-    let (stored, retires_at) = service::proof_config(&l1, settlement, genesis_name)
-        .await
-        .unwrap();
+    assert_eq!(contract.MAX_SETTLED_HEIGHTS().call().await.unwrap(), 1024);
+    let stored = service::proof_config(&l1, settlement).await.unwrap();
     assert_eq!(Programs::from(&stored), own);
-    assert_eq!(retires_at, 0);
-    check_proof_config(&own, &stored, genesis_name, true).unwrap();
+    check_proof_config(&own, &stored, true).unwrap();
     for other in [
         Programs {
             signature_vkey: B256::with_last_byte(12),
@@ -402,28 +395,13 @@ async fn settlement_on_anvil() {
             ..own
         },
     ] {
-        assert!(check_proof_config(&other, &stored, genesis_name, true).is_err());
+        assert!(check_proof_config(&other, &stored, true).is_err());
     }
-    // A name the settlement never approved reads as no configuration.
-    let unknown = keccak256(b"no such configuration");
-    let (none, _) = service::proof_config(&l1, settlement, unknown)
-        .await
-        .unwrap();
-    for exact in [true, false] {
-        let error = check_proof_config(&own, &none, unknown, exact)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("accepts no proof configuration"), "{error}");
-    }
-    // A contract that is no settlement has no configurations.
-    assert!(
-        service::proof_config(&l1, registry, genesis_name)
-            .await
-            .is_err()
-    );
+    // A contract that is no settlement has no configuration.
+    assert!(service::proof_config(&l1, registry).await.is_err());
 
     // Before a submission: the settlement builds the bytes it verifies the
-    // proof over from the claim, its own state and the named configuration.
+    // proof over from the claim, its own state and its proof configuration.
     // They are the guest's for a proof of this settlement, these programs
     // and the current anchor, and of no other.
     let anchor = contract.currentAnchor().call().await.unwrap();
@@ -457,7 +435,7 @@ async fn settlement_on_anvil() {
     };
     let claim = settlement_claim(&guest, ids.clone());
     let values = contract
-        .proofPublicValues(genesis_name, claim.clone())
+        .proofPublicValues(claim.clone())
         .call()
         .await
         .unwrap();
@@ -466,15 +444,11 @@ async fn settlement_on_anvil() {
     assert_eq!(values.to_vec(), committed);
     // The settlement folds the IDs in the order given, and takes no empty list.
     let reordered = settlement_claim(&guest, vec![ids[1], ids[0]]);
-    let other = contract
-        .proofPublicValues(genesis_name, reordered)
-        .call()
-        .await
-        .unwrap();
+    let other = contract.proofPublicValues(reordered).call().await.unwrap();
     assert!(check_submission(&committed, &other, true).is_err());
     assert!(
         contract
-            .proofPublicValues(genesis_name, settlement_claim(&guest, vec![]))
+            .proofPublicValues(settlement_claim(&guest, vec![]))
             .call()
             .await
             .is_err()
@@ -498,9 +472,26 @@ async fn settlement_on_anvil() {
         assert!(check_submission(&other, &values, true).is_err());
     }
 
-    // A second configuration, for programs of other keys. Only the proxy's
-    // admin may approve one, and it does so with the implementation the proxy
-    // already has: neither the implementation nor the profile changes.
+    // A claim of more Batches than one settlement may name has no values.
+    let too_many = (0..65u8).map(|i| keccak256([i])).collect::<Vec<_>>();
+    assert!(
+        contract
+            .proofPublicValues(settlement_claim(&guest, too_many[..64].to_vec()))
+            .call()
+            .await
+            .is_ok()
+    );
+    assert!(
+        contract
+            .proofPublicValues(settlement_claim(&guest, too_many))
+            .call()
+            .await
+            .is_err()
+    );
+
+    // The configuration replaced, for programs of other keys. Only the
+    // proxy's admin may set it, and it does so with the implementation the
+    // proxy already has: neither the implementation nor the profile changes.
     let next = Programs {
         aggregation_vkey: keccak256(b"next aggregation vkey"),
         range_vkey: B256::with_last_byte(19),
@@ -508,31 +499,21 @@ async fn settlement_on_anvil() {
         signature_vkey: B256::with_last_byte(21),
         rollup_config_hash: own.rollup_config_hash,
     };
-    let next_name = keccak256(b"next programs");
-    let now = l1
-        .get_block_by_number(BlockNumberOrTag::Latest)
-        .await
-        .unwrap()
-        .unwrap()
-        .header
-        .timestamp;
-    let overlap_ends = now + 3600;
-    let approve = |name: B256, programs: &Programs, previous_retires_at: u64| {
-        IL1Settlement::approveProofConfigCall {
-            configName: name,
+    let set = |programs: &Programs| {
+        IL1Settlement::setProofConfigCall {
             config: proof_config(programs),
-            previousRetiresAt: previous_retires_at,
         }
         .abi_encode()
     };
     // Not the upgrade authority: the owner's direct call reverts.
     assert!(
         contract
-            .approveProofConfig(next_name, proof_config(&next), overlap_ends)
+            .setProofConfig(proof_config(&next))
             .call()
             .await
             .is_err()
     );
+    assert!(contract.withdrawProofConfig().call().await.is_err());
     let through_admin = |call: Vec<u8>| {
         TransactionRequest::default().with_to(admin).with_input(
             upgradeAndCallCall {
@@ -543,51 +524,24 @@ async fn settlement_on_anvil() {
             .abi_encode(),
         )
     };
-    send(&l1, through_admin(approve(next_name, &next, overlap_ends))).await;
+    send(&l1, through_admin(set(&next))).await;
     assert_eq!(
         slot_address(&l1, settlement, IMPLEMENTATION_SLOT).await,
         implementation
     );
     assert_eq!(contract.settlementProfile().call().await.unwrap(), profile);
-    assert_eq!(
-        contract.currentProofConfig().call().await.unwrap(),
-        next_name
-    );
-    assert_eq!(
-        contract.previousProofConfig().call().await.unwrap(),
-        genesis_name
-    );
-    // A service of the new programs starts under the new name, and not
-    // under the old one.
-    let (stored, retires_at) = service::proof_config(&l1, settlement, next_name)
-        .await
-        .unwrap();
+    // There is no overlap: from that transaction on a service of the new
+    // programs starts, and one of the replaced programs does not. Its proofs
+    // are of no use.
+    let stored = service::proof_config(&l1, settlement).await.unwrap();
     assert_eq!(Programs::from(&stored), next);
-    assert_eq!(retires_at, 0);
-    check_proof_config(&next, &stored, next_name, true).unwrap();
-    assert!(check_proof_config(&own, &stored, next_name, true).is_err());
-    // Until the overlap ends, a service of the replaced programs keeps
-    // running under the genesis name.
-    let (stored, retires_at) = service::proof_config(&l1, settlement, genesis_name)
-        .await
-        .unwrap();
-    assert_eq!(retires_at, overlap_ends);
-    check_proof_config(&own, &stored, genesis_name, true).unwrap();
-    assert!(check_proof_config(&next, &stored, genesis_name, true).is_err());
-    assert_eq!(
-        contract
-            .proofPublicValues(genesis_name, claim.clone())
-            .call()
-            .await
-            .unwrap()
-            .to_vec(),
-        committed
-    );
-    // Under the new name the settlement verifies over the new programs'
-    // values: a proof of the old ones would be rejected. Mock mode pins what
-    // the settlement asks for.
+    check_proof_config(&next, &stored, true).unwrap();
+    assert!(check_proof_config(&own, &stored, true).is_err());
+    // The settlement verifies over the new programs' values: a proof of the
+    // old ones is rejected before it is sent. Mock mode pins what the
+    // settlement asks for.
     let values = contract
-        .proofPublicValues(next_name, claim.clone())
+        .proofPublicValues(claim.clone())
         .call()
         .await
         .unwrap();
@@ -604,23 +558,31 @@ async fn settlement_on_anvil() {
     });
     assert_eq!(values.to_vec(), next_guest);
 
-    // A third configuration that retires the second at once also ends the
-    // overlap of the first: at most two are accepted at a time.
-    let third_name = keccak256(b"third programs");
-    send(&l1, through_admin(approve(third_name, &own, 1))).await;
-    for retired in [genesis_name, next_name] {
-        let (stored, _) = service::proof_config(&l1, settlement, retired)
-            .await
-            .unwrap();
-        let error = check_proof_config(&own, &stored, retired, false)
+    // Withdrawn, the settlement has no configuration: no service starts, in
+    // mock mode either, and there are no values to prove over.
+    send(
+        &l1,
+        through_admin(IL1Settlement::withdrawProofConfigCall {}.abi_encode()),
+    )
+    .await;
+    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    for exact in [true, false] {
+        let error = check_proof_config(&next, &stored, exact)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("accepts no proof configuration"), "{error}");
+        assert!(error.contains("has no proof configuration"), "{error}");
     }
-    let (stored, _) = service::proof_config(&l1, settlement, third_name)
-        .await
-        .unwrap();
-    check_proof_config(&own, &stored, third_name, true).unwrap();
+    assert!(
+        contract
+            .proofPublicValues(claim.clone())
+            .call()
+            .await
+            .is_err()
+    );
+    // Set again, for the service's own programs.
+    send(&l1, through_admin(set(&own))).await;
+    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    check_proof_config(&own, &stored, true).unwrap();
 
     // Publications: a Batch of two blobs, published one blob at a time, the
     // second position first.
