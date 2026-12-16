@@ -259,7 +259,13 @@ async fn world(unsigned: &[u64]) -> World {
         execution_genesis: 0,
         outbox: None,
     };
-    let rollup = inputs::rollup_config(&config, &settlement).unwrap();
+    let rollup = inputs::rollup_config(
+        &config.manifest,
+        &config.authority,
+        settlement.execution_genesis,
+        settlement.outbox,
+    )
+    .unwrap();
     // The configuration built from the node's files is the archive's.
     assert_eq!(rollup.hash(), expected.hash());
     let head = inputs::genesis_head(&config).unwrap();

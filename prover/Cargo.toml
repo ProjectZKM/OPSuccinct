@@ -15,6 +15,10 @@ path = "bin/prover.rs"
 name = "spool-prove"
 path = "bin/spool_prove.rs"
 
+[[bin]]
+name = "proof-config"
+path = "bin/proof_config.rs"
+
 [dependencies]
 metis-da = { path = "../crates/da", features = ["prove"] }
 metis-range = { path = "../crates/range" }

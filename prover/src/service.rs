@@ -94,7 +94,7 @@ pub struct Service {
 }
 
 /// The keys and configuration hash requests are made under.
-fn commitments(prover: &Prover, rollup: &RollupConfig) -> Commitments {
+pub fn commitments(prover: &Prover, rollup: &RollupConfig) -> Commitments {
     Commitments {
         da_vkey: metis_aggregation::vkey_commitment(&prover.da.vkey_words()),
         signature_vkey: metis_aggregation::vkey_commitment(&prover.signature.vkey_words()),
@@ -189,7 +189,12 @@ impl Service {
 
         let rpc = MetisRpc::new(&config.metis_rpc);
         let replay_config = rpc.replay_config().await?;
-        let rollup = inputs::rollup_config(&replay_config, &settlement)?;
+        let rollup = inputs::rollup_config(
+            &replay_config.manifest,
+            &replay_config.authority,
+            settlement.execution_genesis,
+            settlement.outbox,
+        )?;
         ensure!(
             rollup.instance == settlement.network,
             "Metis node serves another network than the settlement"

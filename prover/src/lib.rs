@@ -8,6 +8,7 @@ pub mod history;
 pub mod inputs;
 pub mod l1;
 pub mod metis_rpc;
+pub mod proof_config;
 pub mod proving;
 pub mod publications;
 pub mod service;

@@ -390,13 +390,29 @@ need it replaced, each by its own call:
 The steps are the same for both:
 
 1. Stop the service once its last settlement is mined. Proofs it has made
-   for Batches that are not settled are of no use after the next step.
-2. The settlement's upgrade authority sets the new keys (`setProgramKeys`)
+   for Batches that are not settled are of no use after step 3.
+2. Print the five values of the new ELFs and the network's Genesis files,
+   with the rollup configuration field by field. It needs no database, L1
+   or Metis node:
+
+   ```sh
+   cargo run --release -p metis-prover --bin proof-config -- \
+     --network-dir <dir with manifest.json and authority.json> \
+     --execution-genesis <height> \
+     --outbox-domain <L1Settlement.outboxDomain> > proof-config.json
+   ```
+
+   A network with a successor Outbox domain also gives
+   `--successor-outbox-domain` and `--outbox-activation`; one without an
+   Outbox gives none of the three. Metis's `SetProofConfig` script takes
+   the output, checks it against the settlement and gives the call of the
+   next step.
+3. The settlement's upgrade authority sets the new keys (`setProgramKeys`)
    or the new configuration (`setProofConfig`), through the proxy admin,
    with the implementation the proxy already has. The settlement Owner
    cannot change it. Neither the implementation nor the settlement profile
    changes. From this transaction on, proofs of the old guests are rejected.
-3. Start the service with the new ELFs. It logs its five values as `programs
+4. Start the service with the new ELFs. It logs its five values as `programs
    set up` and, with a real backend, stops if they differ from the
    settlement's configuration. Requests are keyed by the program keys and
    the rollup config hash, so work done under the old ones is not reused;

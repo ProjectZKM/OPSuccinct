@@ -54,18 +54,25 @@ pub struct Settlement {
     pub outbox: Option<Schedule>,
 }
 
-/// The replay configuration of the network.
-pub fn rollup_config(config: &ReplayConfig, settlement: &Settlement) -> Result<RollupConfig> {
-    let manifest: serde_json::Value = serde_json::from_str(&config.manifest)?;
+/// The replay configuration of the network: of the text of its
+/// `manifest.json` and `authority.json`, the execution height of its Genesis
+/// and the Outbox schedule of its settlement.
+pub fn rollup_config(
+    manifest: &str,
+    authority: &str,
+    execution_genesis: u64,
+    outbox: Option<Schedule>,
+) -> Result<RollupConfig> {
+    let manifest: serde_json::Value = serde_json::from_str(manifest).context("manifest JSON")?;
     let hash = |key: &str| -> Result<B256> { Ok(serde_json::from_value(manifest[key].clone())?) };
     Ok(RollupConfig {
         instance: hash("Instance")?,
         chain_id: manifest["ChainID"].as_u64().context("ChainID")?,
         execution_profile: hash("ExecutionProfileID")?,
         upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
-        execution_genesis: settlement.execution_genesis,
-        outbox: settlement.outbox,
-        authority: serde_json::from_str(&config.authority).context("authority JSON")?,
+        execution_genesis,
+        outbox,
+        authority: serde_json::from_str(authority).context("authority JSON")?,
     })
 }
 
