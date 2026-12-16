@@ -13,6 +13,7 @@ Cargo dependency; OPSuccinct supplies the exporter, on-chain verifier and bridge
 | [Metis range guest](docs/guest/range.md) | Ziren guest replaying consecutive heights of one Batch with the Metis STF, from Genesis or an accepted parent |
 | [Metis aggregation guest](docs/guest/aggregation.md) | Ziren guest joining the DA, signature and range proofs of contiguous Batches into one settlement proof and authenticating the L1 history they used under a registered checkpoint |
 | [Metis prover service](docs/prover.md) | Indexes L1Settlement, proves Batches with the four guests and settles them with `acceptRange` (Postgres state machine) |
+| [Upgrades](docs/upgrade.md) | Moving a running settlement to new guests, a new Ziren version or a changed network configuration, and the scripts it uses |
 | [L1 anchor authentication](docs/l1-anchor.md) | How a settlement proof authenticates the L1 anchors of its replay without a light client: the registered checkpoint, the execution chain, and what changes from Gloas on |
 | [End-to-end runs](docs/e2e.md) | Settlements on a local L1 devnet with real proofs, and what they measured |
 | [Reproduction](docs/development.md) | Generate a Ziren proof, export, build and verify on a local EVM |

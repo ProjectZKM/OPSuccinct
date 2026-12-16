@@ -376,53 +376,19 @@ measurements.
 ## Changing the proof configuration
 
 `L1Settlement` keeps one proof configuration and replaces it at once: there
-is no time in which the old and the new one are both accepted. Two changes
-need it replaced, each by its own call:
+is no time in which the old and the new one are both accepted.
+[Upgrades](upgrade.md) describes when it has to be replaced and the steps.
+For the service it means:
 
-- A rebuilt guest or a new Ziren version gives other program keys and the
-  same rollup config hash. `setProgramKeys` takes the four keys and keeps
-  the hash, so a program upgrade cannot change the network configuration.
-- A changed network configuration (Hub upgrade heights, Outbox schedule, L1
-  authority) gives another rollup config hash. The program keys change with
-  it only if the guests are rebuilt for the change. `setProofConfig` takes
-  all five values and is the only call that changes the hash.
-
-The steps are the same for both:
-
-1. Stop the service once its last settlement is mined. Proofs it has made
-   for Batches that are not settled are of no use after step 3.
-2. Print the five values of the new ELFs and the network's Genesis files,
-   with the rollup configuration field by field. It needs no database, L1
-   or Metis node:
-
-   ```sh
-   cargo run --release -p metis-prover --bin proof-config -- \
-     --network-dir <dir with manifest.json and authority.json> \
-     --execution-genesis <height> \
-     --outbox-domain <L1Settlement.outboxDomain> > proof-config.json
-   ```
-
-   A network with a successor Outbox domain also gives
-   `--successor-outbox-domain` and `--outbox-activation`; one without an
-   Outbox gives none of the three. Metis's `SetProofConfig` script takes
-   the output, checks it against the settlement and gives the call of the
-   next step.
-3. The settlement's upgrade authority sets the new keys (`setProgramKeys`)
-   or the new configuration (`setProofConfig`), through the proxy admin,
-   with the implementation the proxy already has. The settlement Owner
-   cannot change it. Neither the implementation nor the settlement profile
-   changes. From this transaction on, proofs of the old guests are rejected.
-4. Start the service with the new ELFs. It logs its five values as `programs
-   set up` and, with a real backend, stops if they differ from the
-   settlement's configuration. Requests are keyed by the program keys and
-   the rollup config hash, so work done under the old ones is not reused;
-   unsettled Batches are proven again.
-
-A service that is running when the configuration is replaced makes no
-settlement: its aggregation's public values no longer equal
-`proofPublicValues`, so the proof is not sent. For a faulty program the
-upgrade authority can withdraw the configuration (`withdrawProofConfig`);
-no range is accepted and no service starts until one is set.
+- At start it logs its five values as `programs set up` and, with a real
+  backend, stops if they differ from the settlement's configuration.
+- Requests are keyed by the program keys and the rollup config hash, so work
+  done under the old ones is not reused; unsettled Batches are proven again.
+- A service that is running when the configuration is replaced makes no
+  settlement: its aggregation's public values no longer equal
+  `proofPublicValues`, so the proof is not sent.
+- While the configuration is withdrawn (`withdrawProofConfig`), no range is
+  accepted and no service starts.
 
 ## Database
 
