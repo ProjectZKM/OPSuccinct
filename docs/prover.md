@@ -383,9 +383,9 @@ need it replaced, each by its own call:
   same rollup config hash. `setProgramKeys` takes the four keys and keeps
   the hash, so a program upgrade cannot change the network configuration.
 - A changed network configuration (Hub upgrade heights, Outbox schedule, L1
-  authority) gives another rollup config hash, and with it another range
-  key. `setProofConfig` takes all five values and is the only call that
-  changes the hash.
+  authority) gives another rollup config hash. The program keys change with
+  it only if the guests are rebuilt for the change. `setProofConfig` takes
+  all five values and is the only call that changes the hash.
 
 The steps are the same for both:
 

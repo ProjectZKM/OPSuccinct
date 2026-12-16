@@ -445,7 +445,7 @@ mod tests {
             "commitments": hex("{}"),
         }))
         .unwrap();
-        // Exact text: the authority's hash is part of the rollup config hash.
+        // The text as the node gives it: `inputs::rollup_config` parses it.
         assert_eq!(config.authority, "{ \"genesis\": 1 }\n");
         assert_eq!(config.manifest, r#"{"Instance": "0x01"}"#);
         assert_eq!(

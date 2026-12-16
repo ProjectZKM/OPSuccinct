@@ -42,10 +42,6 @@ impl Archive {
             .with_context(|| format!("missing {name}"))
     }
 
-    fn text(&self, name: &str) -> Result<String> {
-        Ok(String::from_utf8(self.read(name)?.to_vec())?)
-    }
-
     fn json(&self, name: &str) -> Result<Value> {
         Ok(serde_json::from_slice(self.read(name)?)?)
     }
@@ -62,7 +58,7 @@ impl Archive {
             upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
             execution_genesis: 0,
             outbox: None,
-            authority: self.text("authority.json")?,
+            authority: serde_json::from_slice(self.read("authority.json")?)?,
         })
     }
 
@@ -72,7 +68,7 @@ impl Archive {
             Ok(serde_json::from_value::<B256>(c[key].clone())?.0)
         };
         let initial = metis_protocol::l1::external(
-            &self.json("authority.json")?,
+            &serde_json::from_slice(self.read("authority.json")?)?,
             &self.json("evidence.json")?,
         )?;
         Ok(Head {
@@ -101,7 +97,7 @@ impl Archive {
             self.genesis_head()?,
             serde_json::from_value(self.json("manifest.json")?)?,
             None,
-            self.json("authority.json")?,
+            serde_json::from_slice(self.read("authority.json")?)?,
             metis_protocol::l1::Finality::External,
             &self.json("evidence.json")?,
         )?;

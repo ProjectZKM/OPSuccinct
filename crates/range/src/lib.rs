@@ -57,7 +57,7 @@ use metis_aggregation::{
 use metis_execution_stf::replay::{GenesisIdentity, OutboxSchedule, ParentState, RangeReplay};
 use metis_protocol::{
     bridge::Checkpoint,
-    l1::{Anchor, Finality},
+    l1::{Anchor, Authority, BLOB_FORKS, BeaconPreset, Finality},
     normal::{Head, ReplayInputs},
     signature_batch::append_auth_height,
 };
@@ -72,9 +72,90 @@ pub mod archive;
 /// Domain tag of [`RollupConfig::hash`], as in `SettlementRange.sol`.
 pub const ROLLUP_CONFIG_TAG: &[u8] = b"METIS_ROLLUP_CONFIG_V1";
 
+/// Domain tag of [`authority_hash`], as in `SettlementRange.sol`.
+pub const L1_AUTHORITY_TAG: &[u8] = b"METIS_L1_AUTHORITY_V1";
+
+alloy_sol_types::sol! {
+    /// One fork of [`AuthorityWords`]: `L1BlobFork` of `SettlementRange.sol`.
+    struct BlobForkWords {
+        bool hasTime;
+        uint64 time;
+        bool hasSchedule;
+        uint64 max;
+        uint64 baseFeeUpdateFraction;
+    }
+
+    /// The words [`authority_hash`] hashes: the tag and `L1Authority` of
+    /// `SettlementRange.sol`.
+    struct AuthorityWords {
+        bytes32 tag;
+        uint8 preset;
+        uint64 chainId;
+        bytes32 executionGenesis;
+        uint64 genesisTime;
+        bytes32 genesisValidatorsRoot;
+        uint64 slotSeconds;
+        uint64 fuluEpoch;
+        uint64 gloasEpoch;
+        bytes32 checkpoint;
+        bytes4 forkVersion;
+        bool hasGloasVersion;
+        bytes4 gloasVersion;
+        bool hasOsaka;
+        uint64 osakaTime;
+        bool hasAmsterdam;
+        uint64 amsterdamTime;
+        BlobForkWords[7] blobForks;
+    }
+}
+
+const _: () = assert!(BLOB_FORKS == 7);
+
+/// The hash of an L1 authority, a word of [`RollupConfig::hash`]:
+/// `keccak256` over the ABI encoding of the tag and the fields the replay
+/// reads, 52 words, an absent value as a zero word. `l1AuthorityHash` of
+/// `SettlementRange.sol` computes the same.
+///
+/// It is of the parsed authority, so the fields of `authority.json` that the
+/// replay does not read, the order of its keys and its spacing do not change
+/// it.
+pub fn authority_hash(a: &Authority) -> B256 {
+    let gloas_version = a.light_client.gloas_version;
+    let words = AuthorityWords {
+        tag: keccak256(L1_AUTHORITY_TAG),
+        preset: match a.preset {
+            BeaconPreset::Mainnet => 0,
+            BeaconPreset::Minimal => 1,
+        },
+        chainId: a.chain.chain_id,
+        executionGenesis: a.genesis.0.into(),
+        genesisTime: a.beacon_genesis.genesis_time,
+        genesisValidatorsRoot: a.beacon_genesis.genesis_validators_root.0.into(),
+        slotSeconds: a.slot_seconds,
+        fuluEpoch: a.fulu_epoch,
+        gloasEpoch: a.gloas_epoch,
+        checkpoint: a.light_client.checkpoint.0.into(),
+        forkVersion: a.light_client.fork_version.0.into(),
+        hasGloasVersion: gloas_version.is_some(),
+        gloasVersion: gloas_version.map(|v| v.0).unwrap_or_default().into(),
+        hasOsaka: a.chain.osaka_time.is_some(),
+        osakaTime: a.chain.osaka_time.unwrap_or_default(),
+        hasAmsterdam: a.chain.amsterdam_time.is_some(),
+        amsterdamTime: a.chain.amsterdam_time.unwrap_or_default(),
+        blobForks: a.chain.blob_forks().map(|(time, schedule)| BlobForkWords {
+            hasTime: time.is_some(),
+            time: time.unwrap_or_default(),
+            hasSchedule: schedule.is_some(),
+            max: schedule.map_or(0, |s| s.max),
+            baseFeeUpdateFraction: schedule.map_or(0, |s| s.base_fee_update_fraction),
+        }),
+    };
+    keccak256(words.abi_encode())
+}
+
 /// The Metis network configuration a replay runs under: the Genesis manifest
 /// identity, the execution Genesis height, the Outbox domain schedule and the
-/// L1 light-client authority.
+/// L1 authority.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollupConfig {
     /// Metis network instance ID.
@@ -87,8 +168,8 @@ pub struct RollupConfig {
     pub execution_genesis: u64,
     /// Outbox domain schedule, if the network has an Outbox.
     pub outbox: Option<Schedule>,
-    /// Exact JSON text of the light-client authority.
-    pub authority: String,
+    /// The L1 authority, as parsed from `authority.json`.
+    pub authority: Authority,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +186,7 @@ impl RollupConfig {
     /// `keccak256(abi.encode(keccak256(ROLLUP_CONFIG_TAG), instance, chainId,
     /// executionProfile, upgrades[0], upgrades[1], executionGenesis,
     /// hasOutbox, outboxInitial, hasSuccessor, successorHeight,
-    /// successorDomain, keccak256(authority)))`, absent values zero.
+    /// successorDomain, authorityHash))`, absent values zero.
     ///
     /// | Word | Type | Value |
     /// | --- | --- | --- |
@@ -116,7 +197,7 @@ impl RollupConfig {
     /// | `executionGenesis` | uint64 | Execution height of Genesis |
     /// | `hasOutbox`, `outboxInitial` | bool, bytes32 | Whether there is an Outbox, and its initial domain (`L1Settlement.outboxDomain`) |
     /// | `hasSuccessor`, `successorHeight`, `successorDomain` | bool, uint64, bytes32 | The scheduled successor domain (`outboxActivationE`, `successorOutboxDomain`) |
-    /// | `keccak256(authority)` | bytes32 | Hash of the exact JSON text of the L1 light-client authority |
+    /// | `authorityHash` | bytes32 | [`authority_hash`] of the L1 authority |
     ///
     /// Thirteen words, 416 bytes. `rollupConfigHash` of `SettlementRange.sol`
     /// computes the same.
@@ -140,7 +221,7 @@ impl RollupConfig {
                 outbox.successor.is_some(),
                 activation,
                 successor,
-                keccak256(self.authority.as_bytes()),
+                authority_hash(&self.authority),
             )
                 .abi_encode_params(),
         )
@@ -319,21 +400,13 @@ pub fn fact(source: &Anchor) -> Vec<u8> {
 }
 
 /// First Gloas slot of the authority's L1, `u64::MAX` if Gloas is not
-/// scheduled (`gloasEpoch` of `u64::MAX`). Read as `metis_protocol::l1` reads
-/// the authority: the preset defaults to mainnet.
-pub fn gloas_slot(authority: &serde_json::Value) -> Result<u64> {
-    let slots_per_epoch = match authority.get("preset") {
-        None => 32,
-        Some(v) if v == "mainnet" => 32,
-        Some(v) if v == "minimal" => 8,
-        _ => anyhow::bail!("unsupported Beacon preset"),
+/// scheduled (`gloasEpoch` of `u64::MAX`).
+pub fn gloas_slot(authority: &Authority) -> u64 {
+    let slots_per_epoch = match authority.preset {
+        BeaconPreset::Mainnet => 32,
+        BeaconPreset::Minimal => 8,
     };
-    let epoch: u64 = authority["gloasEpoch"]
-        .as_str()
-        .context("Gloas epoch")?
-        .parse()
-        .context("Gloas epoch")?;
-    Ok(epoch.saturating_mul(slots_per_epoch))
+    authority.gloas_epoch.saturating_mul(slots_per_epoch)
 }
 
 /// The [`StateAnchor`] of a replayed head and its Outbox checkpoint.
@@ -375,9 +448,8 @@ pub struct RangeOutput {
 pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
     ensure!(!input.heights.is_empty(), "empty range");
     let config = &input.config;
-    let authority: serde_json::Value =
-        serde_json::from_str(&config.authority).context("authority JSON")?;
-    let gloas_slot = gloas_slot(&authority)?;
+    let authority = config.authority.clone();
+    let gloas_slot = gloas_slot(&authority);
     let identity = GenesisIdentity {
         instance: config.instance,
         chain_id: config.chain_id,
@@ -509,9 +581,79 @@ mod tests {
     use super::*;
     use alloy_primitives::b256;
 
+    const VECTOR_AUTHORITY: &str = r#"{
+        "preset": "minimal",
+        "chain": {
+            "chainId": 754157,
+            "cancunTime": 0,
+            "pragueTime": 0,
+            "osakaTime": 0,
+            "bpo1Time": 10,
+            "amsterdamTime": 1795874074,
+            "blobSchedule": {
+                "cancun": {"target": 3, "max": 6, "baseFeeUpdateFraction": 3338477},
+                "prague": {"target": 6, "max": 9, "baseFeeUpdateFraction": 5007716},
+                "bpo3": {"target": 9, "max": 12, "baseFeeUpdateFraction": 111}
+            }
+        },
+        "genesis": "0x5555555555555555555555555555555555555555555555555555555555555555",
+        "beaconGenesis": {"genesis_time": "1795873690", "genesis_validators_root": "0x6666666666666666666666666666666666666666666666666666666666666666"},
+        "slotSeconds": 3,
+        "fuluEpoch": "0",
+        "gloasEpoch": "16",
+        "lightClient": {"Checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777", "ForkVersion": "0x060b81ed", "GloasVersion": "0x070b81ed"}
+    }"#;
+
+    fn vector_authority() -> Authority {
+        serde_json::from_str(VECTOR_AUTHORITY).unwrap()
+    }
+
     /// The hashes are of `cast abi-encode` of the same words, computed
     /// independently of this crate, and are also pinned for metis
-    /// `rollupConfigHash` (`testRollupConfigHashVectors`).
+    /// `l1AuthorityHash` (`testL1AuthorityHashVectors`).
+    #[test]
+    fn authority_hash_vectors() {
+        let authority = vector_authority();
+        let full = b256!("31baebf44f9ccdf6bde16130758b18ca92fb0b8aa6a5be2547e37e37aa05ad86");
+        assert_eq!(authority_hash(&authority), full);
+
+        // The same authority written another way: other key order and
+        // spacing, mixed-case hex, and fields the replay does not read.
+        let rewritten: Authority = serde_json::from_str(
+            r#"{"lightClient":{"GloasVersion":"0x070B81ED","ForkVersion":"0x060b81ed","Checkpoint":"0x7777777777777777777777777777777777777777777777777777777777777777"},
+            "gloasEpoch":"16","fuluEpoch":"0","slotSeconds":3,"unread":{"a":[1]},
+            "beaconGenesis":{"genesis_fork_version":"0x000b81ed","genesis_validators_root":"0x6666666666666666666666666666666666666666666666666666666666666666","genesis_time":"1795873690"},
+            "genesis":"0x5555555555555555555555555555555555555555555555555555555555555555",
+            "chain":{"blobSchedule":{"bpo3":{"baseFeeUpdateFraction":111,"max":12},"bpo2":null,
+            "prague":{"max":9,"baseFeeUpdateFraction":5007716,"target":6},"cancun":{"max":6,"baseFeeUpdateFraction":3338477}},
+            "amsterdamTime":1795874074,"bpo1Time":10,"osakaTime":0,"pragueTime":0,"cancunTime":0,"londonBlock":0,
+            "chainId":754157},"preset":"minimal"}"#,
+        )
+        .unwrap();
+        assert_eq!(rewritten, authority);
+        assert_eq!(authority_hash(&rewritten), full);
+
+        // No Gloas: its version and the Amsterdam time are zero words.
+        let mut no_gloas = authority.clone();
+        no_gloas.gloas_epoch = u64::MAX;
+        no_gloas.light_client.gloas_version = None;
+        no_gloas.chain.amsterdam_time = None;
+        assert_eq!(
+            authority_hash(&no_gloas),
+            b256!("75bb297820f11ec6b974d8d6e1ba7ae0987b955450ca5946ac9676f1bbfb7436")
+        );
+
+        // A field the replay reads is bound, also in the last fork.
+        let mut other = authority.clone();
+        other.slot_seconds = 2;
+        assert_ne!(authority_hash(&other), full);
+        let mut other = authority.clone();
+        other.chain.bpo5_time = Some(0);
+        assert_ne!(authority_hash(&other), full);
+    }
+
+    /// As [`authority_hash_vectors`], pinned for metis `rollupConfigHash`
+    /// (`testRollupConfigHashVectors`).
     #[test]
     fn rollup_config_hash_vectors() {
         let config = RollupConfig {
@@ -524,11 +666,11 @@ mod tests {
                 initial: B256::repeat_byte(0x33),
                 successor: Some((20, B256::repeat_byte(0x44))),
             }),
-            authority: r#"{"genesis":"0x01"}"#.into(),
+            authority: vector_authority(),
         };
         assert_eq!(
             config.hash(),
-            b256!("1852e2bb220d243d2d3c025d55858ee3be8a46f975c5b90ea449cea938b1da4a")
+            b256!("f2607cd802b99cfe51f6a44954709f0ad32c48c9f141f70b2636692f12931f6c")
         );
 
         // No successor: its flag, height and domain are zero.
@@ -536,7 +678,7 @@ mod tests {
         no_successor.outbox.as_mut().unwrap().successor = None;
         assert_eq!(
             no_successor.hash(),
-            b256!("2762d2979590812f80d5d0cf8adfa1cb157a66293f187696d14b5cd8091ba74f")
+            b256!("49793b9bef05d8b6f0b69241ad361d29a7e1595918640159364a8cb40fd5d028")
         );
 
         // No Outbox and no Hub upgrade.
@@ -547,12 +689,12 @@ mod tests {
         };
         assert_eq!(
             bare.hash(),
-            b256!("180548cee4e198c406c88f725b201c0265d11082bd61d3d1390b74225f74f3c1")
+            b256!("399891dc9b38c016dc6f5341523fa8fd747456f460de75e70de48844af30eed3")
         );
 
-        // Every field is bound, the authority by its exact text.
+        // Every field is bound, the authority by its hash.
         let mut other = config.clone();
-        other.authority.push(' ');
+        other.authority.slot_seconds = 2;
         assert_ne!(other.hash(), config.hash());
         let mut other = config.clone();
         other.execution_genesis += 1;

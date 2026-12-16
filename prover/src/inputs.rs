@@ -65,7 +65,7 @@ pub fn rollup_config(config: &ReplayConfig, settlement: &Settlement) -> Result<R
         upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
         execution_genesis: settlement.execution_genesis,
         outbox: settlement.outbox,
-        authority: config.authority.clone(),
+        authority: serde_json::from_str(&config.authority).context("authority JSON")?,
     })
 }
 

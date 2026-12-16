@@ -134,9 +134,24 @@ The rollup configuration hash is `keccak256` over the ABI encoding of a domain t
 5. the execution height of Genesis;
 6. whether there is an Outbox, and its initial domain;
 7. whether a successor domain is scheduled, its activation height and the domain;
-8. the hash of the exact text of the L1 authority.
+8. the hash of the L1 authority.
 
 Absent values are zero. The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)).
+
+The hash of the L1 authority is `keccak256` over the ABI encoding of its own domain tag and the fields of `authority.json` that the replay reads, 52 words in this order:
+
+1. the Beacon preset (0 mainnet, 1 minimal);
+2. the execution chain ID;
+3. the hash of the execution Genesis block;
+4. the Beacon Genesis time and validators root;
+5. the seconds of a slot;
+6. the Fulu and Gloas activation epochs;
+7. the root of the light client's checkpoint header;
+8. the Fulu fork version, and whether there is a Gloas fork version and that version;
+9. whether Osaka has an activation time and that time, and the same for Amsterdam;
+10. for each of Cancun, Prague and BPO1 to BPO5: whether it has an activation time and that time, and whether it has a blob schedule and the schedule's maximum and base fee update fraction.
+
+The prover parses `authority.json` into these fields and the range program takes them as input, so it cannot read a field the hash does not cover. Other fields of the file, the order of its keys and its spacing do not change the hash.
 
 ## Programs
 

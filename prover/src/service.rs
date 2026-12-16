@@ -603,9 +603,7 @@ impl Service {
         // Nor older than the publication that set the last bit of a Batch's
         // bitmap: the proof reads the bitmaps in the state the checkpoint
         // proves. From Gloas on that is the block below the checkpoint's.
-        let authority =
-            serde_json::from_str(&self.ctx.rollup.authority).context("authority JSON")?;
-        let gloas = metis_range::gloas_slot(&authority)?;
+        let gloas = metis_range::gloas_slot(&self.ctx.rollup.authority);
         let mut completed = None;
         for (b, _) in group {
             let pubs = db.publications(B256::from_slice(&b.batch_id)).await?;
@@ -1242,14 +1240,13 @@ async fn aggregation_stdin(
         .checkpoint(ctx.registry, checkpoint)
         .await?
         .with_context(|| format!("checkpoint {checkpoint} is not indexed"))?;
-    let authority = serde_json::from_str(&ctx.rollup.authority).context("authority JSON")?;
     input.history = crate::history::witness(
         &ctx.l1,
         &ctx.beacon,
         ctx.registry,
         registered,
         &merged,
-        metis_range::gloas_slot(&authority)?,
+        metis_range::gloas_slot(&ctx.rollup.authority),
     )
     .await
     .context("history witness")?;
