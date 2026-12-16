@@ -3,9 +3,9 @@
 use alloy_primitives::{Address, B256, U256, address, b256, keccak256};
 use alloy_sol_types::SolValue;
 use metis_aggregation::{
-    AggregationInput, BATCHES_TAG, Fact, HistoryWitness, OutboxCheckpoint, REPLAYS_TAG,
-    RangePublicValues, SettlementPublicValues, SignatureJournal, StateAnchor, aggregate, auth_init,
-    authenticate_history, chain_digest, check_anchors,
+    AggregationInput, Fact, HistoryWitness, OutboxCheckpoint, REPLAYS_TAG, RangePublicValues,
+    SettlementPublicValues, SignatureJournal, StateAnchor, aggregate, auth_init,
+    authenticate_history, batch_commitment, chain_digest, check_anchors,
     history::checkpoint_id,
     history_facts_digest,
     publication::full_bitmap,
@@ -299,7 +299,7 @@ fn aggregates_two_batches() {
             instance: b1.instance,
             settlement: SETTLEMENT,
             profile: h("profile", 0),
-            batch: chain_digest(BATCHES_TAG, &[b1.batch, b2.batch]).unwrap(),
+            batch: batch_commitment(&[b1.batch, b2.batch]).unwrap(),
             replay: chain_digest(REPLAYS_TAG, &[b1.replay, b2.replay]).unwrap(),
             historyCheckpointID: id(&input.history),
             rollupConfigHash: h("rollup", 0),
@@ -313,7 +313,7 @@ fn aggregates_two_batches() {
 }
 
 #[test]
-fn one_batch_keeps_its_own_values() {
+fn one_batch_commits_as_a_list_of_one() {
     let mut s = scenario();
     s.das.truncate(1);
     s.signatures.truncate(1);
@@ -321,7 +321,13 @@ fn one_batch_keeps_its_own_values() {
     s.facts.truncate(2);
     let out = s.run().unwrap();
     let b1 = &s.das[0];
-    assert_eq!((out.batch, out.replay), (b1.batch, b1.replay));
+    // The replay commitment is the Batch's own; the Batch commitment is of a
+    // list of one, not the Batch's ID.
+    assert_eq!(
+        (out.batch, out.replay),
+        (batch_commitment(&[b1.batch]).unwrap(), b1.replay)
+    );
+    assert_ne!(out.batch, b1.batch);
     assert_eq!(out.post, anchor(19));
 }
 
@@ -1191,24 +1197,38 @@ fn settlement_public_values_abi() {
     );
 }
 
-/// Same vectors as metis `testChainDigestVector` and `chain_digest_matches_solidity`.
+/// Same vector as metis `testChainDigestVector` and `chain_digest_matches_solidity`.
 #[test]
 fn chain_digest_vectors() {
     let (a, b) = (keccak256(b"a"), keccak256(b"b"));
-    assert_eq!(chain_digest(BATCHES_TAG, &[]), None);
-    assert_eq!(chain_digest(BATCHES_TAG, &[a]), Some(a));
-    for (tag, expected) in [
-        (
-            BATCHES_TAG,
-            b256!("b3fcca22893900f3105818da6f3f3bd5d9870650ab79b6370735ea50116663d1"),
-        ),
-        (
-            REPLAYS_TAG,
-            b256!("56ffcc711787e70fa38f1f9209aeda3b140a085b24ffecfd7fc8e4ab1adabc41"),
-        ),
-    ] {
-        assert_eq!(chain_digest(tag, &[a, b]), Some(expected));
-    }
+    assert_eq!(chain_digest(REPLAYS_TAG, &[]), None);
+    assert_eq!(chain_digest(REPLAYS_TAG, &[a]), Some(a));
+    assert_eq!(
+        chain_digest(REPLAYS_TAG, &[a, b]),
+        Some(b256!(
+            "56ffcc711787e70fa38f1f9209aeda3b140a085b24ffecfd7fc8e4ab1adabc41"
+        ))
+    );
+}
+
+/// Same vectors as metis `testBatchCommitmentVector` and
+/// `batch_commitment_matches_solidity`.
+#[test]
+fn batch_commitment_vectors() {
+    let (a, b, c) = (keccak256(b"a"), keccak256(b"b"), keccak256(b"c"));
+    assert_eq!(batch_commitment(&[]), None);
+    let one = b256!("5469d76be6d9a0e13088bf492ce06ccb1e5a996df35b4309ceaee9e16f0f23a2");
+    let two = b256!("6cc7b7ece8b5d04cf287c35347a02dffb475abdcd1aea7e4a32ec2e38eef6dc8");
+    let three = b256!("4aac8551ee2bd83f6ca4265387cbfb3f604f15d817ecd26c62bb081492d08460");
+    assert_eq!(batch_commitment(&[a]), Some(one));
+    assert_eq!(batch_commitment(&[a, b]), Some(two));
+    assert_eq!(batch_commitment(&[a, b, c]), Some(three));
+    // The commitment to one Batch is not its ID, and no commitment stands
+    // in a list for the Batches it commits to.
+    assert_ne!(one, a);
+    assert_ne!(batch_commitment(&[two, c]), Some(three));
+    assert_ne!(batch_commitment(&[three]), Some(three));
+    assert_ne!(batch_commitment(&[b, a]), Some(two));
 }
 
 /// `replay_init` and `auth_init` are Metis's initial commitments: on the

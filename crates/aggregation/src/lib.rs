@@ -53,7 +53,7 @@
 //!
 //! The History Facts encoding and digest are defined here: only the range and
 //! aggregation programs read them.
-use alloy_primitives::{Address, B256, keccak256};
+use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::{SolValue, sol};
 use anyhow::{Result, anyhow, ensure};
 use metis_da::DaPublicValues;
@@ -241,15 +241,36 @@ pub struct AggregationInput {
     pub publications: PublicationWitness,
 }
 
-/// Fold tags of a settlement's `batch` and `replay` (metis `SettlementRange.sol`).
-pub const BATCHES_TAG: &[u8] = b"METIS_BATCHES_V1";
+/// Domain of a settlement's `batch` and fold tag of its `replay` (metis
+/// `SettlementRange.sol`).
+pub const BATCHES_TAG: &[u8] = b"METIS_BATCHES_V2";
 pub const REPLAYS_TAG: &[u8] = b"METIS_REPLAYS_V1";
 
 /// Domain of [`history_facts_digest`].
 pub const HISTORY_FACTS_TAG: &[u8] = b"METIS_HISTORY_FACTS_V1";
 
-/// Commitment to the ordered per-Batch values of one settlement, the
-/// `batch` and `replay` of its claim: the
+/// Commitment to the ordered BatchIDs of one settlement, the `batch` the
+/// proof commits: `keccak256(keccak256(BATCHES_TAG) ‖ n ‖ id_0 ‖ … ‖ id_{n-1})`,
+/// the number `n` as a 32-byte big-endian word. The number makes the
+/// encoding injective: two lists commit to the same value only if they are
+/// the same list, and the commitment to one Batch is not its ID. `None` for
+/// no Batches. Same as metis `batchCommitment` and
+/// `metis_da_blob::settlement::batch_commitment`.
+pub fn batch_commitment(ids: &[B256]) -> Option<B256> {
+    if ids.is_empty() {
+        return None;
+    }
+    let mut preimage = Vec::with_capacity((2 + ids.len()) * 32);
+    preimage.extend_from_slice(keccak256(BATCHES_TAG).as_slice());
+    preimage.extend_from_slice(&U256::from(ids.len()).to_be_bytes::<32>());
+    for id in ids {
+        preimage.extend_from_slice(id.as_slice());
+    }
+    Some(keccak256(preimage))
+}
+
+/// Commitment to the ordered replay commitments of one settlement, the
+/// `replay` of its claim: the
 /// first value itself, then `keccak256(abi.encode(keccak256(tag), previous, next))`.
 /// Same as metis `chainDigest` and `metis_da_blob::settlement::chain_digest`.
 pub fn chain_digest(tag: &[u8], values: &[B256]) -> Option<B256> {
@@ -576,16 +597,14 @@ fn run(
     check_anchors(parent, post)?;
 
     // 10. Output.
-    let fold = |tag, field: fn(&DaPublicValues) -> B256| {
-        chain_digest(tag, &das.iter().map(field).collect::<Vec<_>>()).expect("at least one Batch")
-    };
+    let values = |field: fn(&DaPublicValues) -> B256| das.iter().map(field).collect::<Vec<_>>();
     Ok(SettlementPublicValues {
         network,
         instance,
         settlement,
         profile,
-        batch: fold(BATCHES_TAG, |d| d.batch),
-        replay: fold(REPLAYS_TAG, |d| d.replay),
+        batch: batch_commitment(&values(|d| d.batch)).expect("at least one Batch"),
+        replay: chain_digest(REPLAYS_TAG, &values(|d| d.replay)).expect("at least one Batch"),
         historyCheckpointID: checkpoint,
         rollupConfigHash: rollup_config_hash,
         rangeVkeyCommitment: vkey_commitment(&input.range_vkey),

@@ -411,19 +411,15 @@ async fn settlement_on_anvil() {
     post.consensusHeight = 39;
     post.consensusBlockID = keccak256(b"block 39");
     post.executionHeight = 39;
-    // Two Batches: the guest commits the fold of their IDs, and the claim
-    // names them.
+    // Two Batches: the guest commits the commitment to their IDs, and the
+    // claim names them.
     let ids = vec![keccak256(b"first batch"), keccak256(b"second batch")];
     let guest = SettlementPublicValues {
         network,
         instance,
         profile,
         settlement,
-        batch: metis_da_blob::settlement::chain_digest(
-            metis_da_blob::settlement::BATCHES_TAG,
-            &ids,
-        )
-        .unwrap(),
+        batch: metis_aggregation::batch_commitment(&ids).unwrap(),
         replay: keccak256(b"replays"),
         rollupConfigHash: own.rollup_config_hash,
         rangeVkeyCommitment: own.range_vkey,

@@ -90,14 +90,14 @@ function acceptRange(SettlementClaim calldata claim, bytes calldata proof) exter
 2. Requires `claim.historyCheckpointID` to be registered in `HistoryRegistry`.
 3. Requires its proof configuration to be set.
 4. Requires 1 to `MAX_SETTLED_BATCHES` (64) listed BatchIDs, each registered (`publishedBitmap[id] != 0`). That every position of a Batch is published is checked by the proof, not here.
-5. Folds the IDs into one commitment: the ID itself for one Batch, and for several `chainDigest(BATCHES_TAG, previous, next)` from left to right.
+5. Commits to the IDs (`batchCommitment`): `keccak256(BATCHES_TAG ‖ n ‖ id_0 ‖ … ‖ id_{n-1})`, with the number `n` of the IDs as one word. For one Batch too: the commitment is not its ID.
 6. Builds the public values from its own state and the claim ([below](#public-values)).
 7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier it was deployed with.
 8. Stores `claim.post` as the accepted anchor and emits `RangeAccepted` and `BatchesAccepted(accepted, batches)`.
 
 Any of these that fails, a rejected proof included, reverts with `InvalidRange`.
 
-Step 4 is needed because the fold alone does not fix the list: `[a, b, c]`, `[H(a, b), c]` and `[H(H(a, b), c)]` give the same commitment. Only the list of registered IDs passes, so the list in `BatchesAccepted` is the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them.
+The commitment of step 5 fixes the list by itself: it binds the number of the IDs and each of them, so two lists have the same commitment only if they are the same list. The list in `BatchesAccepted` is therefore the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them. Step 4 keeps the list to IDs a node can resolve.
 
 That every listed Batch is published in full is not checked by the transaction. The aggregation program proves it, from `publishedBitmap` in the settlement's storage at the checkpoint's L1 block.
 
@@ -108,7 +108,7 @@ The proof commits the ABI encoding of 13 fields. The prover supplies four of the
 | Field | From |
 | --- | --- |
 | `network`, `instance`, `settlement`, `profile` | The contract: its network, settlement instance, address and settlement profile |
-| `batch` | The fold of `claim.batches` |
+| `batch` | The commitment to `claim.batches` |
 | `replay`, `historyCheckpointID`, `post` | The claim |
 | `parent` | The contract's current anchor |
 | `rollupConfigHash`, `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | The contract's proof configuration |

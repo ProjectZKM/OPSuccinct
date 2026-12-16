@@ -160,15 +160,16 @@ and post anchors. The signature proofs come from the
 | `network`, `instance` | Shared by the DA and range proofs |
 | `settlement` | Address whose storage publishes the Batches |
 | `profile` | Settlement profile, shared by the range proofs, which commit it as given; the contract supplies its own |
-| `batch`, `replay` | Fold over the Batches of their BatchIDs and replay commitments: `d_1 = x_1`, `d_j = keccak256(abi.encode(keccak256(tag), d_{j-1}, x_j))`; for one Batch, its own values |
+| `batch` | Commitment to the BatchIDs of the Batches: `keccak256(keccak256(tag) ‖ n ‖ id_1 ‖ … ‖ id_n)`, the number `n` as one word; for one Batch too, so it is not that Batch's ID |
+| `replay` | Fold over the Batches of their replay commitments: `d_1 = x_1`, `d_j = keccak256(abi.encode(keccak256(tag), d_{j-1}, x_j))`; for one Batch, its own value |
 | `historyCheckpointID` | ID of the checkpoint the facts were authenticated under |
 | `rollupConfigHash` | Shared by the range proofs |
 | `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | The three key digests, eight words big-endian, in this order |
 | `parent`, `post` | First range proof's parent, last one's post-state |
 
-The fold tags are `METIS_BATCHES_V1` and `METIS_REPLAYS_V1`. The contract
-folds `batch` from the claim's list of BatchIDs, takes `replay` from the
-claim and builds the same bytes.
+The tags are `METIS_BATCHES_V2` and `METIS_REPLAYS_V1`. The contract
+commits to the claim's list of BatchIDs in the same way for `batch`, takes
+`replay` from the claim and builds the same bytes.
 
 ## Build and run
 
