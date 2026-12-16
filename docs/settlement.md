@@ -119,9 +119,11 @@ A state anchor (`StateAnchor`), on this page just an anchor, is the consensus he
 
 A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores one.
 
-- Only the contract's upgrade authority sets it (`setProofConfig`, through the proxy admin) or withdraws it (`withdrawProofConfig`).
+- Only the contract's upgrade authority sets it, through the proxy admin, or withdraws it (`withdrawProofConfig`).
+- `setProgramKeys` sets the four program keys and keeps the rollup configuration hash. It is the call for a rebuilt program or a new Ziren version, and is rejected while the configuration is withdrawn.
+- `setProofConfig` sets all five values. It is the only call that changes the rollup configuration hash, for a changed network configuration, and the one that sets a configuration after a withdrawal.
 - A new one replaces it at once. There is no time in which two are accepted, so proofs made under the replaced one are rejected.
-- A rebuilt program, a new Ziren version or a changed network configuration needs it replaced. [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps.
+- [The prover service's page](prover.md#changing-the-proof-configuration) gives the steps of both.
 
 The rollup configuration hash is `keccak256` over the ABI encoding of a domain tag and 12 values, in this order:
 

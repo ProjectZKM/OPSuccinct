@@ -376,18 +376,26 @@ measurements.
 ## Changing the proof configuration
 
 `L1Settlement` keeps one proof configuration and replaces it at once: there
-is no time in which the old and the new one are both accepted. A rebuilt
-guest, a new Ziren version or a changed network configuration (Hub upgrade
-heights, Outbox schedule, L1 authority) gives other keys or another rollup
-config hash, and needs the configuration replaced:
+is no time in which the old and the new one are both accepted. Two changes
+need it replaced, each by its own call:
+
+- A rebuilt guest or a new Ziren version gives other program keys and the
+  same rollup config hash. `setProgramKeys` takes the four keys and keeps
+  the hash, so a program upgrade cannot change the network configuration.
+- A changed network configuration (Hub upgrade heights, Outbox schedule, L1
+  authority) gives another rollup config hash, and with it another range
+  key. `setProofConfig` takes all five values and is the only call that
+  changes the hash.
+
+The steps are the same for both:
 
 1. Stop the service once its last settlement is mined. Proofs it has made
    for Batches that are not settled are of no use after the next step.
-2. The settlement's upgrade authority sets the new configuration
-   (`setProofConfig`, through the proxy admin, with the implementation the
-   proxy already has). The settlement Owner cannot change it. Neither the
-   implementation nor the settlement profile changes. From this transaction
-   on, proofs of the old guests are rejected.
+2. The settlement's upgrade authority sets the new keys (`setProgramKeys`)
+   or the new configuration (`setProofConfig`), through the proxy admin,
+   with the implementation the proxy already has. The settlement Owner
+   cannot change it. Neither the implementation nor the settlement profile
+   changes. From this transaction on, proofs of the old guests are rejected.
 3. Start the service with the new ELFs. It logs its five values as `programs
    set up` and, with a real backend, stops if they differ from the
    settlement's configuration. Requests are keyed by the program keys and
