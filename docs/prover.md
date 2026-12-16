@@ -389,6 +389,10 @@ For the service it means:
   `proofPublicValues`, so the proof is not sent.
 - While the configuration is withdrawn (`withdrawProofConfig`), no range is
   accepted and no service starts.
+- The verifier is a value of the configuration too. The service does not
+  keep its address: it reads `rangeVerifier` when it sends a proof, so a
+  verifier replaced with the same program keys is followed without a
+  restart.
 
 ## Database
 

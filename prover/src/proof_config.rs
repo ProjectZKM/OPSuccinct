@@ -1,6 +1,6 @@
 //! The proof configuration as the document Metis's `SetProofConfig` script
-//! reads: the five values of a `ProofConfig`, and the rollup configuration
-//! the last of them is the hash of, field by field as `RollupConfig` and
+//! reads: the program keys and rollup configuration hash of a `ProofConfig`,
+//! which names no verifier, and the rollup configuration that hash is of, field by field as `RollupConfig` and
 //! `L1Authority` of `SettlementRange.sol`.
 //!
 //! Integers are decimal strings, since an epoch can be `u64::MAX`. An absent

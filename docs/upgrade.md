@@ -124,7 +124,7 @@ The settlement Owner cannot send it. The implementation and the settlement profi
 cast call "$SETTLEMENT" "proofConfig()((address,bytes32,bytes32,bytes32,bytes32,bytes32))" --rpc-url "$L1_RPC_URL"
 ```
 
-The five values are, in order, those of `proofConfig` in `proof-config.json`. Start the service with the new ELFs:
+The first value is the verifier: the one of `METIS_RANGE_VERIFIER`, or the one that was in place. The other five are, in order, those of `proofConfig` in `proof-config.json`. Start the service with the new ELFs:
 
 - It logs its five values as `programs set up`. With a real backend it stops if they differ from the settlement's.
 - Requests are keyed by the program keys and the rollup configuration hash, so nothing made under the old ones is reused. Unsettled Batches are proven again.
@@ -141,7 +141,7 @@ cast send "$ADMIN" "upgradeAndCall(address,address,bytes)" \
   --rpc-url "$L1_RPC_URL" --account <upgrade owner>
 ```
 
-To resume, run the procedure from step 2. The settlement holds no hash while withdrawn, so the script picks `setProofConfig`.
+To resume, run the procedure from step 2. The settlement holds no hash and no verifier while withdrawn, so the script picks `setProofConfig` and has no verifier to keep: give the verifier in `METIS_RANGE_VERIFIER`, also when it is the one that was in place before the withdrawal.
 
 ## What an upgrade does not do
 

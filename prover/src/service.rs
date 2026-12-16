@@ -66,9 +66,6 @@ struct Shared {
     l1: DynProvider,
     settlement_address: Address,
     registry: Address,
-    /// `L1Settlement.rangeVerifier()`: the Ziren verifier, or in mock mode
-    /// Metis's development fixtures.
-    verifier: Address,
     commitments: Commitments,
     /// Most Batches of one settlement: `MAX_SETTLEMENT_BATCHES`, which is at
     /// most the settlement's `MAX_SETTLED_BATCHES`.
@@ -114,6 +111,22 @@ impl From<&Commitments> for Programs {
             rollup_config_hash: c.rollup_config_hash,
         }
     }
+}
+
+/// The verifier `acceptRange` calls now: the Ziren verifier, or in mock mode
+/// Metis's development fixtures. It is a value of the proof configuration,
+/// which the upgrade path can replace under a running service, so it is read
+/// when it is used and not kept.
+async fn range_verifier(ctx: &Shared) -> Result<Address> {
+    let verifier = IL1Settlement::new(ctx.settlement_address, &ctx.l1)
+        .rangeVerifier()
+        .call()
+        .await?;
+    ensure!(
+        verifier != Address::ZERO,
+        "the settlement's proof configuration is withdrawn: it names no verifier"
+    );
+    Ok(verifier)
 }
 
 /// The settlement's proof configuration, zero values while it is withdrawn.
@@ -293,7 +306,6 @@ impl Service {
             ctx: Arc::new(Shared {
                 settlement_address: config.settlement_address,
                 registry,
-                verifier,
                 commitments,
                 max_batches,
                 max_heights,
@@ -710,7 +722,10 @@ impl Service {
         if ctx.config.aggregation_mode != AggregationMode::Shrink {
             return Ok([0; 4]);
         }
-        let address = ctx.config.shrink_verifier.unwrap_or(ctx.verifier);
+        let address = match ctx.config.shrink_verifier {
+            Some(address) => address,
+            None => range_verifier(ctx).await?,
+        };
         let verifier = IShrinkVerifier::new(address, &ctx.l1);
         let hint =
             "no shrink verifier answers there: set SHRINK_VERIFIER when rangeVerifier is a gateway";
@@ -797,7 +812,7 @@ impl Service {
             Some(pinner) => {
                 check_submission(committed, &values, false)?;
                 let proof = Bytes::from(keccak256(&values).to_vec());
-                let fixtures = IDevelopmentProofFixtures::new(ctx.verifier, pinner);
+                let fixtures = IDevelopmentProofFixtures::new(range_verifier(&ctx).await?, pinner);
                 if !fixtures
                     .verify(values.clone(), proof.clone())
                     .call()
