@@ -49,6 +49,7 @@ sol! {
 
     /// `ProofConfig` of `SettlementRange.sol`, as `initialize` takes it.
     struct GenesisProofConfig {
+        address verifier;
         bytes32 aggregationVkey;
         bytes32 rangeVkeyCommitment;
         bytes32 daVkeyCommitment;
@@ -86,8 +87,9 @@ async fn slot_address(l1: &DynProvider, contract: Address, slot: &str) -> Addres
     Address::from_word(B256::from(word))
 }
 
-fn proof_config(p: &Programs) -> ProofConfig {
+fn proof_config(p: &Programs, verifier: Address) -> ProofConfig {
     ProofConfig {
+        verifier,
         aggregationVkey: p.aggregation_vkey,
         rangeVkeyCommitment: p.range_vkey,
         daVkeyCommitment: p.da_vkey,
@@ -320,7 +322,7 @@ async fn settlement_on_anvil() {
         &l1,
         &out,
         "L1Settlement.sol/L1Settlement.json",
-        (registry, verifier, B256::ZERO, B256::ZERO, 0u64, B256::ZERO).abi_encode_params(),
+        (registry, B256::ZERO, B256::ZERO, 0u64, B256::ZERO).abi_encode_params(),
     )
     .await;
     let genesis = GenesisAnchor {
@@ -339,7 +341,10 @@ async fn settlement_on_anvil() {
             profile: source_profile,
         }],
         anchor: genesis.clone(),
+        // The verifier is part of the proof configuration, not of the
+        // implementation.
         genesisProofConfig: GenesisProofConfig {
+            verifier,
             aggregationVkey: own.aggregation_vkey,
             rangeVkeyCommitment: own.range_vkey,
             daVkeyCommitment: own.da_vkey,
@@ -497,14 +502,14 @@ async fn settlement_on_anvil() {
     };
     let set = |programs: &Programs| {
         IL1Settlement::setProofConfigCall {
-            config: proof_config(programs),
+            config: proof_config(programs, verifier),
         }
         .abi_encode()
     };
     // Not the upgrade authority: the owner's direct call reverts.
     assert!(
         contract
-            .setProofConfig(proof_config(&next))
+            .setProofConfig(proof_config(&next, verifier))
             .call()
             .await
             .is_err()

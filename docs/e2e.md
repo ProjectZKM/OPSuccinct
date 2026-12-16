@@ -14,6 +14,23 @@ more than once, only the latest run is recorded.
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
 2026-12-15.
 
+## The settlement since
+
+The settlement contract has changed since these runs. The record keeps what
+was run; where it names something below, read it as of that day:
+
+| In the record | Now |
+| --- | --- |
+| Named proof configurations, approved in turn, the previous one accepted in an overlap until it retires (`approveProofConfig`, `retireProofConfig`, `currentProofConfig`, `previousProofConfig`, `PROOF_CONFIG_NAME`) | One proof configuration without a name. `setProgramKeys` or `setProofConfig` replaces it at once and `withdrawProofConfig` clears it. There is no overlap: a proof under the replaced one is rejected |
+| `acceptRange(configName, claim, proof)` | `acceptRange(claim, proof)` |
+| A claim that names the Batches by one commitment | A claim that lists the Batch IDs, at most 64 over at most 1,024 heights. The contract commits to the list |
+| `rangeVerifier` as an immutable of the implementation, so the real verifier needed a new implementation (step 4) | The verifier is a value of the proof configuration. A new verifier is set with the program keys and the implementation stays |
+| A proof configuration of five values | Six: the verifier and those five |
+
+[Settlement](settlement.md#proof-configuration) and
+[Upgrades](upgrade.md) describe the contract as it is. None of the rows has
+been run end to end with real proofs yet; see [Not covered](#not-covered).
+
 ## Result
 
 Three settlements on one devnet, each through
@@ -135,6 +152,11 @@ the job ([Run](prover.md#run), `spool`).
    After it `rangeVerifier()` is the new verifier, `currentProofConfig()` is
    `name1`, `previousProofConfig()` is the genesis one, and
    `settlementProfile()` and `settlementInstance()` are unchanged.
+
+   Now the second and third of these are one call with the implementation
+   in place: `upgradeAndCall(proxy, implementation, setProgramKeys(verifier,
+   the four keys))`, which Metis's `SetProofConfig.s.sol` builds when
+   `METIS_RANGE_VERIFIER` names the verifier ([Upgrades](upgrade.md)).
 5. **Checkpoint.** Register a history checkpoint not older than the Batch's
    publications.
 6. **GPU job.** In the job's container, start `zkm-gpu-server`, wait for its
@@ -209,7 +231,9 @@ with that order.
   settlement's implementation address and code hash against its route file.
   After step 4 the file needs the new implementation, its code hash and the
   new verifier, or no further Batch can be prepared. Steps 8 and 10 change
-  none of them.
+  none of them. With the verifier in the proof configuration, setting the
+  real verifier no longer changes the implementation, so only the file's
+  verifier address is to be updated.
 - **A bucket made by hand.** Metis's archive fixture creates the DA archive
   bucket with `curl --aws-sigv4`. curl 7.81 does not send the
   `x-amz-content-sha256` header the archive server requires, so the fixture
@@ -252,6 +276,12 @@ By any run:
 - reth as the L1 execution node.
 - The proving network backend.
 - A Groth16 settlement with the claim that lists the Batch IDs.
+- The one proof configuration: a settlement after `setProgramKeys`, a
+  rejected proof under the replaced configuration, and `withdrawProofConfig`.
+  Metis's contract tests and this repository's `settlement_on_anvil` cover
+  them without real proofs.
+- A real verifier set through the proof configuration, with the
+  implementation in place.
 - A settlement in shrink mode sent as a transaction: see
   [The shrink mode of the service](#the-shrink-mode-of-the-service).
 

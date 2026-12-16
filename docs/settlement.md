@@ -92,7 +92,7 @@ function acceptRange(SettlementClaim calldata claim, bytes calldata proof) exter
 4. Requires 1 to `MAX_SETTLED_BATCHES` (64) listed BatchIDs, each registered (`publishedBitmap[id] != 0`). That every position of a Batch is published is checked by the proof, not here.
 5. Commits to the IDs (`batchCommitment`): `keccak256(BATCHES_TAG ‖ n ‖ id_0 ‖ … ‖ id_{n-1})`, with the number `n` of the IDs as one word. For one Batch too: the commitment is not its ID.
 6. Builds the public values from its own state and the claim ([below](#public-values)).
-7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier it was deployed with.
+7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier of its proof configuration.
 8. Stores `claim.post` as the accepted anchor and emits `RangeAccepted` and `BatchesAccepted(accepted, batches)`.
 
 Any of these that fails, a rejected proof included, reverts with `InvalidRange`.
@@ -117,11 +117,11 @@ A state anchor (`StateAnchor`), on this page just an anchor, is the consensus he
 
 ### Proof configuration
 
-A proof configuration is five values: the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores one.
+A proof configuration is six values: the verifier `acceptRange` calls, the key of the aggregation program, the key commitments of the range, DA and signature programs it verifies, and the rollup configuration hash. The contract stores one. The verifier is in it and not in the implementation, so a new verifier does not need a new implementation.
 
 - Only the contract's upgrade authority sets it, through the proxy admin, or withdraws it (`withdrawProofConfig`).
-- `setProgramKeys` sets the four program keys and keeps the rollup configuration hash. It is the call for a rebuilt program or a new Ziren version, and is rejected while the configuration is withdrawn.
-- `setProofConfig` sets all five values. It is the only call that changes the rollup configuration hash, for a changed network configuration, and the one that sets a configuration after a withdrawal.
+- `setProgramKeys` sets the verifier and the four program keys and keeps the rollup configuration hash. It is the call for a rebuilt program or a new Ziren version, and is rejected while the configuration is withdrawn.
+- `setProofConfig` sets all six values. It is the only call that changes the rollup configuration hash, for a changed network configuration, and the one that sets a configuration after a withdrawal.
 - A new one replaces it at once. There is no time in which two are accepted, so proofs made under the replaced one are rejected.
 - [Upgrades](upgrade.md) gives the steps of both.
 

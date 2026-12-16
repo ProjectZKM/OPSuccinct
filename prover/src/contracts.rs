@@ -43,12 +43,14 @@ sol! {
         StateAnchor post;
     }
 
-    /// `SettlementRange.sol`: the programs and the rollup configuration of
-    /// a range proof. `L1Settlement` keeps one (`proofConfig`), which its
-    /// upgrade path replaces at once (`setProofConfig`) or withdraws
-    /// (`withdrawProofConfig`).
+    /// `SettlementRange.sol`: the verifier, the programs and the rollup
+    /// configuration of a range proof. `L1Settlement` keeps one
+    /// (`proofConfig`), which its upgrade path replaces at once
+    /// (`setProgramKeys`, `setProofConfig`) or withdraws
+    /// (`withdrawProofConfig`). The verifier is `rangeVerifier()`.
     #[derive(Debug, PartialEq, Eq)]
     struct ProofConfig {
+        address verifier;
         bytes32 aggregationVkey;
         bytes32 rangeVkeyCommitment;
         bytes32 daVkeyCommitment;
@@ -75,6 +77,13 @@ sol! {
         function proofPublicValues(SettlementClaim calldata claim) external view returns (bytes memory);
         function proofConfig() external view returns (ProofConfig memory);
         function setProofConfig(ProofConfig calldata config) external;
+        function setProgramKeys(
+            address verifier,
+            bytes32 aggregationVkey,
+            bytes32 rangeVkeyCommitment,
+            bytes32 daVkeyCommitment,
+            bytes32 signatureVkeyCommitment
+        ) external;
         function withdrawProofConfig() external;
         function outboxDomain() external view returns (bytes32);
         function successorOutboxDomain() external view returns (bytes32);
@@ -395,6 +404,7 @@ pub(crate) mod tests {
             rollup_config_hash: B256::repeat_byte(5),
         };
         let stored = ProofConfig {
+            verifier: Address::repeat_byte(7),
             aggregationVkey: own.aggregation_vkey,
             rangeVkeyCommitment: own.range_vkey,
             daVkeyCommitment: own.da_vkey,
@@ -427,6 +437,7 @@ pub(crate) mod tests {
 
         // A withdrawn configuration reads as zeros.
         let unset = ProofConfig {
+            verifier: Address::ZERO,
             aggregationVkey: B256::ZERO,
             rangeVkeyCommitment: B256::ZERO,
             daVkeyCommitment: B256::ZERO,
@@ -517,6 +528,7 @@ pub(crate) mod tests {
             proofPublicValuesCall,
             proofConfigCall,
             setProofConfigCall,
+            setProgramKeysCall,
             withdrawProofConfigCall,
             MAX_SETTLED_BATCHESCall,
             MAX_SETTLED_HEIGHTSCall,

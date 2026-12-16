@@ -8,8 +8,8 @@ Status: the checks of `SetProofConfig.s.sol` and the output of `proof-config` ar
 
 | On L1 | Where | Changed by |
 | --- | --- | --- |
-| Proof configuration: the aggregation key, the key commitments of the range, DA and signature programs, and the rollup configuration hash | Storage of `L1Settlement` | `setProgramKeys`, `setProofConfig`, `withdrawProofConfig`, each only as the data of `upgradeAndCall` on the proxy admin |
-| The verifier `acceptRange` calls (`rangeVerifier`) | Immutable of the `L1Settlement` implementation | A new implementation. If it is a `ZKMVerifierGateway`, a new verifier is a new route of the gateway instead |
+| Proof configuration: the verifier `acceptRange` calls (`rangeVerifier`), the aggregation key, the key commitments of the range, DA and signature programs, and the rollup configuration hash | Storage of `L1Settlement` | `setProgramKeys`, `setProofConfig`, `withdrawProofConfig`, each only as the data of `upgradeAndCall` on the proxy admin |
+| The routes of the verifier, if it is a `ZKMVerifierGateway` | Storage of the gateway | `addRoute` and `freezeRoute`, by the gateway's owner |
 
 There is one proof configuration and it is replaced in one transaction. No time exists in which the old and the new one are both accepted, so proofs made under the old one are rejected from that transaction on ([Proof configuration](settlement.md#proof-configuration)).
 
@@ -18,12 +18,12 @@ There is one proof configuration and it is replaced in one transaction. No time 
 | Change | Program keys | Rollup configuration hash | Call |
 | --- | --- | --- | --- |
 | A guest is rebuilt: a fix, or a new revision of the Metis crates that leaves the configuration's encoding alone | Change | Same | `setProgramKeys` |
-| A new Ziren version | All four change | Same | `setProgramKeys`, and a verifier for that version |
+| A new Ziren version | All four change | Same | `setProgramKeys`, with the verifier of that version |
 | The network configuration changes and the guests can already replay it: a Hub upgrade height is scheduled, the Outbox successor is scheduled, the L1 authority gets a new fork time | Same | Changes | `setProofConfig` |
 | Both: a Hub upgrade that ships new execution code, or a change of how the configuration is hashed | Change | Changes | `setProofConfig` |
 | A faulty program has to stop settling | — | — | `withdrawProofConfig`, then `setProofConfig` to resume |
 
-You do not pick the call by hand: `SetProofConfig.s.sol` picks `setProgramKeys` when the settlement already holds the hash of the new configuration and `setProofConfig` otherwise. `setProgramKeys` does not take the hash, so a program upgrade cannot change the network configuration.
+You do not pick the call by hand: `SetProofConfig.s.sol` picks `setProgramKeys` when the settlement already holds the hash of the new configuration and `setProofConfig` otherwise. `setProgramKeys` does not take the hash, so a program upgrade cannot change the network configuration. It takes the verifier with the keys: the script passes the one in place unless `METIS_RANGE_VERIFIER` names another.
 
 The rollup configuration is an input of the range program, which commits its hash. Changing a value of it changes no program key; only a rebuilt guest does.
 
@@ -37,7 +37,7 @@ The rollup configuration is an input of the range program, which commits its has
 | Hash definition | Metis | `rollupConfigHash` and `l1AuthorityHash` of [`SettlementRange.sol`](https://github.com/metisl2/metis/blob/main/contracts/contracts/l1/SettlementRange.sol) | What the script hashes with. The range program computes the same ([`crates/range`](../crates/range/src/lib.rs)) |
 | Send the call | — | The upgrade owner's own wallet or governance | No script of either repository sends it |
 
-Not used by an upgrade: `tools/deployment/l1.mjs` and `contracts/script/DeployL1.s.sol` of Metis deploy a new settlement. Their `settlement.json` takes the Genesis proof configuration under `proofConfig`, with the same five keys as the `proofConfig` object that `proof-config` prints.
+Not used by an upgrade: `tools/deployment/l1.mjs` and `contracts/script/DeployL1.s.sol` of Metis deploy a new settlement. Their `settlement.json` takes the Genesis proof configuration under `proofConfig`, with the same five keys as the `proofConfig` object that `proof-config` prints; the verifier is its `rangeVerifier`.
 
 ## Procedure
 
@@ -73,7 +73,7 @@ cargo run -p metis-prover --bin proof-config -- \
 How the settlement reaches the new verifier depends on its `rangeVerifier`:
 
 - A `ZKMVerifierGateway`: the gateway's owner adds the verifier as a route (`addRoute`). The settlement does not change.
-- A verifier itself: it is an immutable of the implementation. Replacing it is an upgrade of the settlement contract, which also changes the settlement profile and needs a matching finality verifier. That is a Metis contract release ([L1 deployment](https://github.com/metisl2/metis/blob/main/docs/guides/l1-deployment.md)) and not covered here.
+- A verifier itself: it is a value of the proof configuration. Deploy the new verifier and give its address to the script of step 4 in `METIS_RANGE_VERIFIER`; the call then sets it together with the keys. The implementation and the settlement profile do not change. The script only requires the address to hold code, so review the verifier as you would an implementation.
 
 ### 4. Check the configuration against the settlement
 
@@ -84,6 +84,8 @@ cd contracts
 METIS_PROOF_CONFIG="$(cat proof-config.json)" METIS_SETTLEMENT="$SETTLEMENT" \
   forge script script/SetProofConfig.s.sol --rpc-url "$L1_RPC_URL"
 ```
+
+Add `METIS_RANGE_VERIFIER="$VERIFIER"` when step 3 deployed a verifier the settlement is to call directly. Without it the configuration keeps the verifier in place.
 
 The script stops with the name of the first check that fails:
 
@@ -106,7 +108,7 @@ Stop it once its last settlement is mined. Proofs it has made for Batches that a
 
 ### 6. Send the call
 
-If a verifier changed, add its route first, so that the first settlement under the new configuration finds it.
+If a verifier changed and the settlement calls a gateway, add its route first, so that the first settlement under the new configuration finds it.
 
 The upgrade owner sends the calldata of step 4 to the proxy admin, for example:
 
@@ -119,7 +121,7 @@ The settlement Owner cannot send it. The implementation and the settlement profi
 ### 7. Confirm and start the service
 
 ```sh
-cast call "$SETTLEMENT" "proofConfig()((bytes32,bytes32,bytes32,bytes32,bytes32))" --rpc-url "$L1_RPC_URL"
+cast call "$SETTLEMENT" "proofConfig()((address,bytes32,bytes32,bytes32,bytes32,bytes32))" --rpc-url "$L1_RPC_URL"
 ```
 
 The five values are, in order, those of `proofConfig` in `proof-config.json`. Start the service with the new ELFs:
