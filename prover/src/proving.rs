@@ -26,8 +26,8 @@ use ziren_shrink_export::wire::{Mode, Profile};
 use zkm_pcs::{ZKMProverOpts, shrink::ShrinkVerifierData};
 use zkm_prover::{CompactShrink, Keccak256Suite};
 use zkm_sdk::{
-    CompactShrinkSuite, HashableKey, NetworkProver, ProverClient, ZKMProof,
-    ZKMProofWithPublicValues, ZKMProvingKey, ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
+    HashableKey, NetworkProver, Prover as _, ProverClient, ZKMProof, ZKMProofWithPublicValues,
+    ZKMProvingKey, ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -306,7 +306,7 @@ impl Prover {
                 // is shrunk here.
                 let proof = match self.backend {
                     Backend::Network => prove.compressed().run()?,
-                    _ => prove.compact_shrink(CompactShrinkSuite::Keccak256).run()?,
+                    _ => prove.shrink_with::<Shrink>().run()?,
                 };
                 return self.finish_shrink(proof, cycles, start);
             }
@@ -365,7 +365,7 @@ impl ShrinkPacket {
     /// the Solidity verifier would reject it.
     fn placeholder(proof: ZKMProofWithPublicValues) -> Result<Self> {
         anyhow::ensure!(
-            matches!(proof.proof, ZKMProof::CompactShrink(_)),
+            matches!(proof.proof, ZKMProof::Shrink(_)),
             "the mock proof is not a shrink proof"
         );
         Ok(Self {
@@ -384,9 +384,9 @@ impl ShrinkPacket {
 /// process. Every way makes the same proof.
 ///
 /// The shrink proof is verified here against the compact shrink key this
-/// build of Ziren derives from setup, never its own: a proof made by another
-/// build is under another key, and is refused here and not on chain. The
-/// approved key is still the one the deployed verifier pins.
+/// build of Ziren pins, never its own: a proof made by another build is under
+/// another key, and is refused here and not on chain. The approved key is
+/// still the one the deployed verifier pins.
 ///
 /// With `export`, the proof, the program key and the public values are left
 /// there as `shrink.bin`, `application_vk.bin` and `public_values.bin`, the
@@ -401,26 +401,15 @@ pub fn shrink_packet(
     let start = Instant::now();
     let public_values: ZKMPublicValues = proof.public_values;
     let proof = match proof.proof {
-        ZKMProof::CompactShrink(proof) => proof,
+        ZKMProof::Shrink(proof) => proof.decode::<Shrink>()?,
         ZKMProof::Compressed(reduced) => client
-            .prover
-            .compact_shrink_compressed(
-                *reduced,
-                CompactShrinkSuite::Keccak256,
-                ZKMProverOpts::default(),
-            )
+            .shrink_with::<Shrink>(*reduced, ZKMProverOpts::default())
             .map_err(|e| anyhow::anyhow!("shrink: {e}"))?,
         _ => anyhow::bail!("the proof is neither a shrink proof nor a compressed one"),
     };
-    let zkm_sdk::CompactShrinkProof::Keccak256(proof) = proof else {
-        anyhow::bail!("the shrink proof is not under Keccak-256");
-    };
-    let proof = *proof;
     let prover = client.prover.zkm_prover();
-    let trusted = prover
-        .compact_shrink_vk::<Keccak256Suite>()
-        .map_err(|e| anyhow::anyhow!("the compact shrink key of this build: {e}"))?;
-    let trusted = ShrinkVerifierData::from_trusted_key(trusted.as_ref().clone());
+    let trusted = ShrinkVerifierData::<Keccak256Suite>::pinned()
+        .context("this build of Ziren pins no compact shrink key under Keccak-256")?;
     let key = zkm_pcs::shrink::shrink_key_digest(&proof.vk);
     anyhow::ensure!(
         key == *trusted.id(),
@@ -609,7 +598,7 @@ pub fn prove_spooled(client: &ProverClient, request: &Path, mock: bool) -> Resul
             ProofKind::Compressed => prove.compressed().run()?,
             ProofKind::Groth16 => prove.groth16().run()?,
             ProofKind::Plonk => prove.plonk().run()?,
-            ProofKind::Shrink => prove.compact_shrink(CompactShrinkSuite::Keccak256).run()?,
+            ProofKind::Shrink => prove.shrink_with::<Shrink>().run()?,
         };
         Ok(bincode::serialize(&proof)?)
     };
