@@ -12,9 +12,10 @@ trusted machine exporter and Python/Yul generator.
 | `parameters/` | WHIR model inputs; not runtime Ziren configuration |
 
 The complete generated entry exposes
-`verify(bytes proofPacket, bytes32 expectedOutputDigest)`. It checks the approved
-profile, canonical fields, application/output binding, AIR/GKR reductions and
-complete WHIR proof. The shrink AIR constrains only the Poseidon2 digest of its
+`verify(bytes32 programVKey, bytes proofPacket, bytes32 expectedOutputDigest)`.
+It checks the approved profile, canonical fields, application/output binding,
+AIR/GKR reductions and complete WHIR proof. The application is the caller's
+`programVKey`; the shrink key and the recursion root are compiled in. The shrink AIR constrains only the Poseidon2 digest of its
 public values, so the verifier recomputes the root digest (application key,
 committed-value digest, exit code and recursion root) that the compact shrink
 commits. `KeccakWireReader` only checks transport decoding; it is not
@@ -62,7 +63,7 @@ Deployment of all modules is 148,333,183 gas. Accepting mode 4 adds 706,073 of
 it (a 20,373-byte WHIR tail instead of 17,364) and 2,113 gas to the
 verification of a raw packet.
 
-The measurements above call the entry's `verify(bytes wire, bytes32 outputDigest)`.
+The measurements above call the entry's `verify`, which then took no program key.
 Metis settlement (`L1Settlement.acceptRange`) calls `verifyProof` of the
 verifier it was deployed with, and the same entry answers it: it implements
 `IZKMVerifierWithHash` of
@@ -76,9 +77,9 @@ between holds the packet: every call that forwards a 247 KB proof pays about
 | `verifyProof` | Behaviour |
 | --- | --- |
 | `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH()`), then the shrink wire packet |
-| `VERIFIER_HASH()` | `keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), verifierProgramHash, programVKey))`: it commits to the verification program, which holds the shrink key, the recursion root and the application key |
+| `VERIFIER_HASH()` | `keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V2"), verifierProgramHash))`: it commits to the verification program, which holds the shrink key and the recursion root, and to no application |
 | Output digest | `sha256(publicValues)`, unmasked |
-| `programVKey` | Must equal `programVKey()`, the key of the program the verifier was built for (Ziren `vk.bytes32()`, which the exporter writes to `machine.json`); the kernels pin the application key and recursion root |
+| `programVKey` | The key of the program the proof is of (Ziren `vk.bytes32()`): its eight field elements must be the application key among the proof's public values, which the kernels bind to the proof. A proof of another program reverts with `WrongProgramVKey` |
 | Failure | Reverts (`WrongVerifierSelector`, `WrongProgramVKey`, `InvalidProof`, or the error of the failed check) |
 
 With the aggregation proof of a settlement (246,750-byte raw packet, 992 bytes
@@ -90,10 +91,26 @@ of public values) on a local Osaka node with the transaction cap:
 | `verifyProof` | 247,940 B | 15,324,521 | about 15,446,500 |
 | `verifyProof` through a `ZKMVerifierGateway` | 247,940 B | 15,494,537 | about 15,800,200 |
 
-A gateway holds one route per selector and never replaces one. Verifiers of two
-programs, or two builds for one program, have two selectors, so they stand
+A verifier is built for a Ziren version and a hash, and serves every program
+of that version: the shrink key and the recursion root do not depend on the
+program, and the application key is an argument. A gateway holds one route per
+selector and never replaces one. Verifiers of two Ziren versions, or two builds
+for one version, have two selectors, so they stand
 behind one gateway side by side, and a verifier is replaced by freezing its
 route and adding the next.
+
+Measured on 2026-12-17 on a local Osaka node with the transaction cap, with one
+proof (246,750-byte raw packet) and a fresh build each way:
+
+| Build | `verify` transaction | Deployment, all modules |
+| --- | --- | --- |
+| Application key compiled in | 15,312,888 | 140,460,790 |
+| Application key as an argument | 15,307,849 | 139,688,874 |
+
+Two guests gave the same `machine.json` and `program.bin`. The entry built from
+the first guest's proof accepted the second guest's proof under the second key,
+and reverted with `WrongProgramVKey` for either proof under the other key.
+
 Groth16 and PLONK proofs use the
 released Ziren v2.1.0 verifiers in zkm-contracts; this repository no longer
 carries its own Groth16 verifier.

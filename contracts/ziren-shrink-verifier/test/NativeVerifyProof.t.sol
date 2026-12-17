@@ -12,8 +12,9 @@ contract Kernel {
     fallback() external {}
 }
 
-/// The entry with `verify` replaced: it accepts exactly one (wire, digest)
-/// pair, as a built verifier accepts exactly the proofs of its pinned program.
+/// The entry with `verify` replaced: it accepts exactly one (key, wire,
+/// digest) triple, as a built verifier accepts a proof for the program and
+/// the public values it proves.
 contract VerifyProofHarness is NativeTerminalVerifier {
     bytes32 public immutable wireHash;
     bytes32 public immutable digest;
@@ -25,9 +26,7 @@ contract VerifyProofHarness is NativeTerminalVerifier {
         digest = digest_;
     }
 
-    function _programVKey() internal pure override returns (bytes32) {
-        return keccak256("aggregation vkey");
-    }
+    function _bindProgram(bytes memory, bytes32) internal pure override {}
 
     function _prefixLength() internal pure override returns (uint256) {
         return 384;
@@ -45,8 +44,13 @@ contract VerifyProofHarness is NativeTerminalVerifier {
         return false;
     }
 
-    function verify(bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {
-        return keccak256(wire) == wireHash && outputDigest == digest;
+    function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest)
+        public
+        view
+        override
+        returns (bool)
+    {
+        return programVKey == keccak256("aggregation vkey") && keccak256(wire) == wireHash && outputDigest == digest;
     }
 }
 
@@ -72,14 +76,14 @@ contract NativeVerifyProofTest {
         return abi.encodePacked(selector, wire);
     }
 
-    function testSelectorAndKey() public view {
+    /// The hash names the verification program and no application.
+    function testSelector() public view {
         require(
             verifier.VERIFIER_HASH()
-                == keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V1"), PROGRAM_HASH, VKEY)),
+                == keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V2"), PROGRAM_HASH)),
             "hash"
         );
         require(selector != bytes4(0), "zero selector");
-        require(verifier.programVKey() == VKEY, "key");
     }
 
     function testAcceptsValidProof() public view {
@@ -103,9 +107,10 @@ contract NativeVerifyProofTest {
     }
 
     function testRejectsOtherProgram() public {
-        bytes32 other = keccak256("range vkey");
-        vm.expectRevert(abi.encodeWithSelector(NativeTerminalVerifier.WrongProgramVKey.selector, other, VKEY));
-        verifier.verifyProof(other, PUBLIC_VALUES, proof(WIRE));
+        // The key reaches `verify`, which a built entry answers by reverting
+        // with `WrongProgramVKey` (`_bindProgram`) and this harness by false.
+        vm.expectRevert(abi.encodeWithSelector(NativeTerminalVerifier.InvalidProof.selector));
+        verifier.verifyProof(keccak256("range vkey"), PUBLIC_VALUES, proof(WIRE));
     }
 
     function testRejectsTamperedProofOrPublicValues() public {

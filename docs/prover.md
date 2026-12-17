@@ -332,15 +332,18 @@ Groth16 or PLONK:
    sumchecks, and stores it.
 4. `acceptRange` gets the four selector bytes of the shrink verifier
    followed by the packet. The selector is the start of the verifier's
-   `VERIFIER_HASH()`, which differs with the program and the build, so the
-   service reads it from the verifier when it sends: from `rangeVerifier`,
-   or from `SHRINK_VERIFIER` when `rangeVerifier` is a gateway. It also
-   requires the verifier's `programVKey()` to be the aggregation key.
+   `VERIFIER_HASH()`, which differs with the Ziren version and the build,
+   so the service reads it from the verifier when it sends: from
+   `rangeVerifier`, or from `SHRINK_VERIFIER` when `rangeVerifier` is a
+   gateway.
 
-The settlement's `rangeVerifier` must reach a shrink verifier built
-for the aggregation program: directly, or through a `ZKMVerifierGateway`
-holding its route. The verifier pins the aggregation key and the proof's
-shape, so it is built from one shrink proof of that program. With
+The settlement's `rangeVerifier` must reach a shrink verifier built for
+the service's Ziren version: directly, or through a `ZKMVerifierGateway`
+holding its route. The verifier pins the shrink key, the recursion root
+and the proof's shape, which are the same for every program of a Ziren
+version, and takes the program as `programVKey`: the settlement passes
+the aggregation key of its proof configuration. So it is built once per
+Ziren version, from one shrink proof of any program. With
 `SHRINK_EXPORT_DIR` set, the service leaves every shrink proof there as
 `shrink.bin`, `application_vk.bin` and `public_values.bin`:
 

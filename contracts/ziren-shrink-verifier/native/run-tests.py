@@ -98,7 +98,7 @@ if manifest.get('closing_module_runtime_hash'):
         try new CompiledTerminalVerifier(modules,address(tail),modules[0]) returns(CompiledTerminalVerifier){revert("wrong closing module accepted");}
         catch(bytes memory error){require(keccak256(error)==keccak256(abi.encodeWithSignature("Error(string)","closing code hash")),"wrong constructor failure");}
         ClosingContextHarness harness=new ClosingContextHarness(modules,address(tail),address(closing));
-        bytes memory context=harness.captureContext(packet,digest);
+        bytes memory context=harness.captureContext(programVKey,packet,digest);
         require(context.length==CONTEXT_BYTES,"closing context length");
         require(tail.verifyContext(context,address(closing)),"approved closing module rejected a valid context");
         (bool accepted,)=address(tail).staticcall(abi.encodeCall(tail.verifyContext,(context,modules[0])));
@@ -110,7 +110,7 @@ if manifest.get('closing_module_runtime_hash'):
     # context instead. _finish sets the context length to the fixed packet size before
     # use, and the harness sets the same length before returning.
     generated=(a.build/'src'/'CompiledTerminalVerifier.sol').read_text()
-    verify_signature='function verify(bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {'
+    verify_signature='function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {'
     finish_call='return _finish(context);'
     assert generated.count(verify_signature)==1 and generated.count(finish_call)==1, 'generated verify() layout changed'
     verify_start=generated.index(verify_signature)
@@ -119,7 +119,7 @@ if manifest.get('closing_module_runtime_hash'):
     closing_harness=f'''
 contract ClosingContextHarness is CompiledTerminalVerifier {{
     constructor(address[] memory modules,address whir,address closing) CompiledTerminalVerifier(modules,whir,closing) {{}}
-    function captureContext(bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{{verify_body}assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
+    function captureContext(bytes32 programVKey,bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{{verify_body}assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
     }}
 }}
 '''
@@ -215,7 +215,7 @@ if manifest.get('zero_run_fields'):
     function testZeroRunCompleteProofAndMalformedFrames() public {
         string memory build=vm.envString("NATIVE_BUILD");
         bytes memory packed=vm.readFileBinary(string.concat(build,"/zero-runs.bin"));
-        require(nativeVerifier.verify(packed,digest),"zero-run full proof");
+        require(nativeVerifier.verify(programVKey,packed,digest),"zero-run full proof");
         rejectNative(packed,bytes32(uint256(digest)^1));
         rejectNative(bytes.concat(packed,hex"00"),digest);
         bytes memory bad=bytes.concat(packed);assembly("memory-safe"){mstore(bad,sub(mload(bad),1))}rejectNative(bad,digest);
@@ -226,7 +226,7 @@ if manifest.get('zero_run_fields'):
         string memory build=vm.envString("NATIVE_BUILD");
         for(uint256 i;i<INVALID_COUNT;++i){
             bytes memory bad=vm.readFileBinary(string.concat(build,"/zero-run-invalid-",vm.toString(i),".bin"));
-            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(bad,digest)));
+            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(programVKey,bad,digest)));
             require(!ok && error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldBuffer()")),"zero-run canonicality was not checked before kernels");
         }
     }
@@ -268,7 +268,7 @@ if manifest.get('dfs_merkle'):
     function testDepthFirstCompleteProof() public {
         bytes memory dfs=vm.readFileBinary(string.concat(vm.envString("NATIVE_BUILD"),"/dfs.bin"));
         require(dfs.length<packet.length,"mode-4 packet is not shorter");
-        require(nativeVerifier.verify(dfs,digest),"mode-4 full proof");
+        require(nativeVerifier.verify(programVKey,dfs,digest),"mode-4 full proof");
         rejectNative(dfs,bytes32(uint256(digest)^1));
     }
     function testDepthFirstOrderAndSiblingMutationsRejected() public {
@@ -279,7 +279,7 @@ if manifest.get('dfs_merkle'):
         string memory build=vm.envString("NATIVE_BUILD");
         for(uint256 i;i<NONCANONICAL_COUNT;++i){
             bytes memory bad=vm.readFileBinary(string.concat(build,"/dfs-noncanonical-",vm.toString(i),".bin"));
-            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(bad,digest)));
+            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(programVKey,bad,digest)));
             require(!ok && error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldBuffer()")),"mode-4 canonicality was not checked before kernels");
         }
     }

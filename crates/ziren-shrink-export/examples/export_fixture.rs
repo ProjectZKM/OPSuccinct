@@ -31,7 +31,9 @@ use zkm_pcs::{
     ZKMProverOpts,
 };
 use zkm_primitives::io::ZKMPublicValues;
-use zkm_prover::{components::DefaultProverComponents, CompressedSC, ZKMProver, ZKMVerifyingKey};
+use zkm_prover::{
+    components::DefaultProverComponents, CompressedSC, HashableKey, ZKMProver, ZKMVerifyingKey,
+};
 
 type Shrink = CompactShrink<Keccak256Suite>;
 
@@ -165,6 +167,9 @@ fn main() -> anyhow::Result<ExitCode> {
     let packet = profile.encode(&shrink.proof)?;
     let statement = serde_json::json!({
         "output_digest": format!("0x{}", hex::encode(public_values.hash())),
+        // The key a caller passes as `programVKey`. The machine description
+        // does not hold it: a verifier is built for no one program.
+        "program_vkey": vk.bytes32(),
         "profile_id": format!("0x{}", hex::encode(profile.id())),
         "field_count": profile.field_count,
         "hash_count": profile.digest_references,

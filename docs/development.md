@@ -125,7 +125,9 @@ machine::export(
 let profile = Profile::from_trusted_proof(&shrink.vk, &shrink.proof, Mode::Raw, derived)?;
 std::fs::write(work.join("raw.bin"), profile.encode(&shrink.proof)?)?;
 let statement = serde_json::json!({
-    "output_digest": format!("0x{}", hex::encode(public_values.hash()))
+    "output_digest": format!("0x{}", hex::encode(public_values.hash())),
+    // `programVKey` of a call: `zkm_prover::HashableKey::bytes32`.
+    "program_vkey": application_vk.bytes32(),
 });
 std::fs::write(work.join("statement.json"), serde_json::to_vec(&statement)?)?;
 ```

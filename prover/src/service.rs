@@ -744,9 +744,10 @@ impl Service {
     }
 
     /// The selector a shrink proof is sent behind: the first four bytes of
-    /// `VERIFIER_HASH()` of the shrink verifier, which is built for the
-    /// aggregation program. Read when a proof is sent, since the verifier
-    /// can be deployed after the first proof is made. None in other modes.
+    /// `VERIFIER_HASH()` of the shrink verifier, which is built for a Ziren
+    /// version: the settlement names the aggregation program in each call.
+    /// Read when a proof is sent, since the verifier can be deployed after
+    /// the first proof is made. None in other modes.
     async fn shrink_selector(&self) -> Result<Option<[u8; 4]>> {
         let ctx = &self.ctx;
         if ctx.config.aggregation_mode != AggregationMode::Shrink {
@@ -759,16 +760,6 @@ impl Service {
         let verifier = IShrinkVerifier::new(address, &ctx.l1);
         let hint =
             "no shrink verifier answers there: set SHRINK_VERIFIER when rangeVerifier is a gateway";
-        let key = verifier
-            .programVKey()
-            .call()
-            .await
-            .with_context(|| format!("programVKey() of {address}: {hint}"))?;
-        ensure!(
-            key == ctx.commitments.aggregation_vkey,
-            "the shrink verifier {address} is built for the program {key}, not for the aggregation program {}",
-            ctx.commitments.aggregation_vkey
-        );
         let hash = verifier
             .VERIFIER_HASH()
             .call()

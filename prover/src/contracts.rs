@@ -104,7 +104,6 @@ sol! {
     #[sol(rpc)]
     interface IShrinkVerifier {
         function VERIFIER_HASH() external view returns (bytes32);
-        function programVKey() external view returns (bytes32);
     }
 
     /// Metis `contracts/dev/l1/DevelopmentProofFixtures.sol`: as a Ziren

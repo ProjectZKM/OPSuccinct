@@ -97,12 +97,31 @@ def register_result_runs(registers, count):
     return runs
 
 
-def program_vkey(c):
-    """The application key the entry answers `verifyProof` for, as a literal."""
-    key=c.meta.get('program_vkey')
-    assert key is not None,'machine.json has no program_vkey: export the fixture again'
-    assert len(key)==66 and key.startswith('0x') and int(key,16)!=0,'program_vkey is not a nonzero bytes32'
-    return key
+def bind_program_source(c):
+    """`_bindProgram`: the application key of the call against the packet.
+
+    Ziren `vk.bytes32()` is the key's eight KoalaBear elements, 31 bits each,
+    most significant first. The proof's public values hold the same elements
+    in the fields `application_fields`, which the kernels bind to the proof's
+    committed digest. Packet fields are canonical, so a key with an element
+    past the modulus equals none of them.
+    """
+    fields=c.manifest.get('application_fields')
+    assert fields is not None,'program.json has no application_fields: compile the machine again'
+    assert len(fields)==8 and len(set(fields))==8 and all(0<=f<c.meta['field_count'] for f in fields)
+    checks='\n'.join(
+        f'     difference:=or(difference,xor(le32(mload(add(fields,{4*f}))),and(shr({31*(7-i)},programVKey),0x7fffffff)))'
+        for i,f in enumerate(fields))
+    return f''' function _bindProgram(bytes memory context,bytes32 programVKey) internal pure override {{
+   uint256 difference=uint256(programVKey)>>248;
+   assembly("memory-safe"){{
+     function le32(w)->v{{v:=or(or(byte(0,w),shl(8,byte(1,w))),or(shl(16,byte(2,w)),shl(24,byte(3,w))))}}
+     let fields:=add(context,{32+c.packet+38})
+{checks}
+   }}
+   if(difference!=0) revert WrongProgramVKey(programVKey);
+ }}
+'''
 
 
 def dense_driver_source(layouts, registers):
@@ -119,8 +138,9 @@ def dense_driver_source(layouts, registers):
             if iszero(eq(returned,{288+32*len(writes)})) {{ invalidFrame(i) }}
             {copies}
         }}''')
-    return f'''function verify(bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {{
+    return f'''function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {{
         bytes memory context = _initialize(wire, outputDigest);
+        _bindProgram(context, programVKey);
         bytes memory addresses = new bytes(20*kernelCount);
         address table = kernelTable;
         assembly("memory-safe") {{ extcodecopy(table,add(addresses,32),1,mload(addresses)) }}
@@ -273,7 +293,6 @@ import {{HashDictionaryWire as Dictionary}} from "./HashDictionaryWire.sol";
 /// Generated from the authenticated symbolic KVE2 profile. No proof values.
 contract CompiledTerminalVerifier is NativeTerminalVerifier {{
  constructor(address[] memory modules) NativeTerminalVerifier(modules,hex"{hashes}",0x{c.program_hash.hex()}) {{}}
- function _programVKey() internal pure override returns(bytes32){{return {program_vkey(c)};}}
  function _prefixLength() internal pure override returns(uint256){{return {c.prefix};}}
  function _initialize(bytes calldata wire,bytes32 outputDigest) internal pure override returns(bytes memory context){{
    if(wire.length<38 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={profile}) revert InvalidPacket();
@@ -292,7 +311,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
    }}
    {cache_call}
  }}
- function _word(bytes memory data,uint256 at) private pure returns(uint256 value){{
+{bind_program_source(c)} function _word(bytes memory data,uint256 at) private pure returns(uint256 value){{
    assembly("memory-safe"){{value:=mload(add(add(data,32),at))}}
  }}
  function _f(bytes memory packet,uint256 index) private pure returns(uint256 value){{
@@ -357,6 +376,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
         assert result_registers is not None and len(result_registers)==count, 'missing approved result layouts'
         dense_driver=dense_driver_source(result_registers,c.registers)
     commitment=keccak.new(digest_bits=256,data=count.to_bytes(32,'big')+bytes.fromhex(hashes)).hexdigest()
+    # `_initialize` and `_bindProgram`.
     init=generated[generated.index(' function _initialize('):generated.index(' function _word(')]
     helpers=generated[generated.index(' function _word('):generated.rfind('}')]
     helpers=helpers.replace('internal pure override returns(bool)','private pure returns(bool)')
@@ -433,7 +453,6 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
    tail=CompiledWhirVerifier(whir);
    {closing_init}
  }}
- function _programVKey() internal pure override returns(bytes32){{return {program_vkey(c)};}}
  function _prefixLength() internal pure override returns(uint256){{return {c.prefix};}}
  function _maxReturnLength() internal pure override returns(uint256){{return {288+(32 if dense_driver else 64)*max_writes};}}
  {dense_driver}

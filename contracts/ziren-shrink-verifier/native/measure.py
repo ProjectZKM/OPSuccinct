@@ -86,7 +86,10 @@ def main():
     old_program=(a.fixtures/'compiled/program.bin').read_bytes()
     assert manifest['source_program_hash']=='0x'+kh(old_program).hex()
     packet=(a.fixtures/'raw.bin').read_bytes()
-    output=bytes.fromhex(json.loads((a.fixtures/'compiled/statement.json').read_text())['output_digest'][2:])
+    statement=json.loads((a.fixtures/'compiled/statement.json').read_text())
+    output=bytes.fromhex(statement['output_digest'][2:])
+    assert 'program_vkey' in statement,'statement.json has no program_vkey: export the fixture again'
+    program_vkey=bytes.fromhex(statement['program_vkey'][2:]);assert len(program_vkey)==32
     deployed=[]
     deployments=a.deployments or a.build/'deployments.json'
     deployments.parent.mkdir(parents=True,exist_ok=True)
@@ -207,8 +210,6 @@ def main():
     root=receipt['contractAddress'];root_deploy_gas=int(receipt['gasUsed'],16)
     assert len(bytes.fromhex(rpc('eth_getCode',[root,'latest'])[2:]))==len(runtime),'entry runtime size differs from pinned artifact'
     assert call(root,kh(b'verifierProgramHash()')[:4])==bytes.fromhex(manifest['source_program_hash'][2:])
-    program_vkey=json.loads((a.fixtures/'compiled/program.json').read_text())['metadata']['program_vkey']
-    assert call(root,kh(b'programVKey()')[:4])==bytes.fromhex(program_vkey[2:]),'entry answers for another program key'
     table_runtime_bytes=None
     if 'approved_whir_runtime_hash' in manifest:
         count=call(root,kh(b'kernelCount()')[:4])
@@ -228,7 +229,7 @@ def main():
         module,approved,approved_compiler=dfs_transport.load(a.fixtures)
         submitted,_=dfs_transport.encode(module,approved,approved_compiler,packet,output)
     dynamic=word(len(submitted))+submitted+bytes((-len(submitted))%32)
-    calldata=kh(b'verify(bytes,bytes32)')[:4]+word(64)+output+dynamic
+    calldata=kh(b'verify(bytes32,bytes,bytes32)')[:4]+program_vkey+word(96)+output+dynamic
     receipt=send(calldata,root,verification_gas,require_success=False)
     if int(receipt['status'],16)!=1:
         failure={'scope':'complete proof verification attempt; failed receipt is not a successful gas benchmark',

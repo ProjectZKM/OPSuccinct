@@ -372,8 +372,12 @@ def poseidon(c,values,constants):
 
 def public_bindings(c,meta,pv):
     c.phase('public bindings');b=meta['public_binding']
-    for key,off in [('application','application_offset'),('recursion_root','root_offset')]:
-        for i,x in enumerate(b[key]):c.equal(pv[b[off]+i],x)
+    # The application key is not compiled in: it is `programVKey` of the call,
+    # which the entry compares with these packet fields (`_bindProgram`). So a
+    # build serves every program of its Ziren version.
+    application=[pv[b['application_offset']+i].i for i in range(8)]
+    assert all(x&0x40000000 for x in application)
+    for i,x in enumerate(b['recursion_root']):c.equal(pv[b['root_offset']+i],x)
     c.equal(pv[b['complete_offset']],1);c.equal(pv[b['execution_offset']],1);c.equal(pv[b['exit_offset']],0)
     for i in range(32):c.emit(17,pv[b['committed_offset']+i].i,i,count=0)
     # The shrink AIR constrains only the committed digest, so recomputing it is
@@ -385,6 +389,7 @@ def public_bindings(c,meta,pv):
     constants=''.join(int(x).to_bytes(4,'big').hex() for row in meta['poseidon_constants'][:28] for x in row)
     digest=c.emit(18,[x.i&0x0fffffff for x in inputs],constants,count=8)
     for i in range(8):c.equal(Ref(c,digest.i+i),pv[b['digest_offset']+i])
+    return [x&0x0fffffff for x in application]
 
 def height_bits(s,chip):
     # degree_bits asserts the opened degree bits equal these constants.
@@ -673,7 +678,7 @@ def main():
         raise ValueError('Solidity generator supports only the Keccak256 compact suite')
     ROWS=meta['log_row_count'];assert ROWS>=SKIP_BITS
     c=Compiler();proof=schema['proof'];s=proof['jagged_shard_proof'];bundle=schema['bundle'];pv=[c.field(x) for x in proof['public_values']]
-    public_bindings(c,meta,pv)
+    application_fields=public_bindings(c,meta,pv)
     degree_bits(c,meta,s)
     c.phase('transcript prologue');vk=meta['vk'];c.observe(c.constant_hash(vk['root']),12);c.observe(vk['pc_start'])
     c.observe(0)
@@ -692,7 +697,7 @@ def main():
             'rounds':[dict(fold=r['folding_factor'],rate=r['log_inv_rate'],queries=r['num_queries'],ood=r['ood_samples'],queryPow=r['queries_pow_bits'],foldPow=r['pow_bits']) for r in cfg['round_parameters']]}
     whir,references=whir_refs(c,bundle,point,roots,stripes,config)
     ops,registers,whir=allocate(c,whir,references)
-    manifest={'metadata':meta,'schema':schema,'original_registers':c.regs,'registers':registers,'ops':ops,'phases':c.phases,'stripes':stripes}
+    manifest={'metadata':meta,'schema':schema,'application_fields':application_fields,'original_registers':c.regs,'registers':registers,'ops':ops,'phases':c.phases,'stripes':stripes}
     (args.out/'program.json').write_text(json.dumps(manifest,separators=(',',':')))
     (args.out/'program.bin').write_bytes(binary_program(ops,registers,meta,whir))
     first_leaf=bundle['whir_proof']['whir_proof']['round_query_openings'][0]['leaves'][0]['values'][0][0]['f']
