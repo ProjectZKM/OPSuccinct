@@ -2014,8 +2014,9 @@ dependencies = [
 [[package]]
 name = "metis-da-blob"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
 dependencies = [
+ "alloy-eips",
  "alloy-primitives",
  "alloy-sol-types",
  "anyhow",
@@ -2031,13 +2032,12 @@ dependencies = [
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
  "alloy-primitives",
  "anyhow",
- "num-bigint 0.5.1",
 ]
 
 [[package]]
@@ -2053,20 +2053,21 @@ dependencies = [
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "hex",
  "serde",
- "sha2 0.11.3",
+ "tree_hash",
 ]
 
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#03b76c461a3b378e620b345501de863449f97c6f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
 dependencies = [
+ "alloy-consensus",
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
@@ -2078,7 +2079,6 @@ dependencies = [
  "metis-da-fees",
  "metis-native-state",
  "ml-dsa",
- "num-bigint 0.5.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3002,8 +3002,7 @@ dependencies = [
 [[package]]
 name = "sha2"
 version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+source = "git+https://github.com/ziren-patches/RustCrypto-hashes?branch=patch-sha2-0.11.3#2108d7f0db11dc35bb6db628b08f102905e2d0a5"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -3653,7 +3652,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3706,7 +3705,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
 dependencies = [
  "bincode",
  "blake3",
@@ -3726,7 +3725,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#021edb30e8b1fb10cb081e740354f2fc3e3f3f86"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3745,18 +3744,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "alloy-primitives"
-version = "1.4.1"
-source = "git+https://github.com/ziren-patches/core.git?branch=patch-alloy-primitives-1.4.1-ziren-v2.0.0#f9b391a20c4839658ca1a2e84f0db7c29fe002e5"
-
-[[patch.unused]]
-name = "substrate-bn"
-version = "0.6.0"
-source = "git+https://github.com/ziren-patches/bn?branch=patch-0.6.0-ziren-v2.0.0#afa995636d66db06ed9302f104f4659bd9d4831e"
-
-[[patch.unused]]
-name = "p256"
-version = "0.13.2"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2-ziren-v2.0.0#db4878ad39d9249673e9dd87d50432675c16ad6b"
