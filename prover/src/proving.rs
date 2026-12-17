@@ -26,8 +26,8 @@ use ziren_shrink_export::wire::{Mode, Profile};
 use zkm_pcs::{ZKMProverOpts, shrink::ShrinkVerifierData};
 use zkm_prover::{CompactShrink, Keccak256Suite};
 use zkm_sdk::{
-    HashableKey, NetworkProver, ProverClient, ShrinkSuite, ZKMProof, ZKMProofWithPublicValues,
-    ZKMProvingKey, ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
+    CompactShrinkSuite, HashableKey, NetworkProver, ProverClient, ZKMProof,
+    ZKMProofWithPublicValues, ZKMProvingKey, ZKMPublicValues, ZKMStdin, ZKMVerifyingKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -306,7 +306,7 @@ impl Prover {
                 // is shrunk here.
                 let proof = match self.backend {
                     Backend::Network => prove.compressed().run()?,
-                    _ => prove.shrink().run()?,
+                    _ => prove.compact_shrink(CompactShrinkSuite::Keccak256).run()?,
                 };
                 return self.finish_shrink(proof, cycles, start);
             }
@@ -365,7 +365,7 @@ impl ShrinkPacket {
     /// the Solidity verifier would reject it.
     fn placeholder(proof: ZKMProofWithPublicValues) -> Result<Self> {
         anyhow::ensure!(
-            matches!(proof.proof, ZKMProof::Shrink(_)),
+            matches!(proof.proof, ZKMProof::CompactShrink(_)),
             "the mock proof is not a shrink proof"
         );
         Ok(Self {
@@ -399,14 +399,18 @@ pub fn shrink_packet(
     let start = Instant::now();
     let public_values: ZKMPublicValues = proof.public_values;
     let proof = match proof.proof {
-        ZKMProof::Shrink(proof) => proof,
+        ZKMProof::CompactShrink(proof) => proof,
         ZKMProof::Compressed(reduced) => client
             .prover
-            .shrink_compressed(*reduced, ShrinkSuite::Keccak256, ZKMProverOpts::default())
+            .compact_shrink_compressed(
+                *reduced,
+                CompactShrinkSuite::Keccak256,
+                ZKMProverOpts::default(),
+            )
             .map_err(|e| anyhow::anyhow!("shrink: {e}"))?,
         _ => anyhow::bail!("the proof is neither a shrink proof nor a compressed one"),
     };
-    let zkm_sdk::ShrinkProof::Keccak256(proof) = proof else {
+    let zkm_sdk::CompactShrinkProof::Keccak256(proof) = proof else {
         anyhow::bail!("the shrink proof is not under Keccak-256");
     };
     let proof = *proof;
@@ -592,7 +596,7 @@ pub fn prove_spooled(client: &ProverClient, request: &Path, mock: bool) -> Resul
             ProofKind::Compressed => prove.compressed().run()?,
             ProofKind::Groth16 => prove.groth16().run()?,
             ProofKind::Plonk => prove.plonk().run()?,
-            ProofKind::Shrink => prove.shrink().run()?,
+            ProofKind::Shrink => prove.compact_shrink(CompactShrinkSuite::Keccak256).run()?,
         };
         Ok(bincode::serialize(&proof)?)
     };
