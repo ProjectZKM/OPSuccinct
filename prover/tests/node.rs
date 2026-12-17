@@ -39,7 +39,6 @@ fn quantity(v: u64) -> String {
 }
 
 fn source(s: &L1Source) -> Value {
-    let fee = |bytes: &[u8]| format!("{:#x}", alloy_primitives::U256::from_be_slice(bytes));
     json!({
         "anchorRoot": B256::ZERO,
         "finalized": s.finalized,
@@ -49,8 +48,8 @@ fn source(s: &L1Source) -> Value {
         "number": quantity(s.number),
         "state": s.state,
         "time": quantity(s.time),
-        "baseFee": fee(&s.base_fee),
-        "blobFee": fee(&s.blob_fee),
+        "baseFee": format!("{:#x}", s.base_fee),
+        "blobFee": format!("{:#x}", s.blob_fee),
         "input": "0x",
     })
 }

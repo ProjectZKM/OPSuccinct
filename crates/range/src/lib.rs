@@ -48,7 +48,7 @@
 //! `instance`, `profile` and `batch` are settlement context that the replay
 //! does not use. They are committed as given; aggregation checks `instance`
 //! and `batch` against the DA proof of the Batch and commits `profile`.
-use alloy_primitives::{B256, Bytes, keccak256};
+use alloy_primitives::{B256, Bytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, anyhow, ensure};
 use metis_aggregation::{
@@ -61,7 +61,6 @@ use metis_protocol::{
     normal::{Head, ReplayInputs},
     signature_batch::append_auth_height,
 };
-use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use ssz::Decode;
 use std::collections::BTreeSet;
@@ -85,8 +84,8 @@ alloy_sol_types::sol! {
         uint64 baseFeeUpdateFraction;
     }
 
-    /// The words [`authority_hash`] hashes: the tag and `L1Authority` of
-    /// `SettlementRange.sol`.
+    /// The words [`authority_hash`] hashes, as [`authority_words`] gives
+    /// them: the tag and `L1Authority` of `SettlementRange.sol`.
     struct AuthorityWords {
         bytes32 tag;
         uint8 preset;
@@ -120,8 +119,14 @@ const _: () = assert!(BLOB_FORKS == 7);
 /// replay does not read, the order of its keys and its spacing do not change
 /// it.
 pub fn authority_hash(a: &Authority) -> B256 {
+    keccak256(authority_words(a).abi_encode())
+}
+
+/// The words of `a` that [`authority_hash`] hashes. An absent value is zero
+/// with its flag false.
+pub fn authority_words(a: &Authority) -> AuthorityWords {
     let gloas_version = a.light_client.gloas_version;
-    let words = AuthorityWords {
+    AuthorityWords {
         tag: keccak256(L1_AUTHORITY_TAG),
         preset: match a.preset {
             BeaconPreset::Mainnet => 0,
@@ -149,8 +154,7 @@ pub fn authority_hash(a: &Authority) -> B256 {
             max: schedule.map_or(0, |s| s.max),
             baseFeeUpdateFraction: schedule.map_or(0, |s| s.base_fee_update_fraction),
         }),
-    };
-    keccak256(words.abi_encode())
+    }
 }
 
 /// The Metis network configuration a replay runs under: the Genesis manifest
@@ -276,8 +280,8 @@ pub struct L1Source {
     pub number: u64,
     pub state: B256,
     pub time: u64,
-    pub base_fee: Vec<u8>,
-    pub blob_fee: Vec<u8>,
+    pub base_fee: U256,
+    pub blob_fee: U256,
 }
 
 impl From<&Anchor> for L1Source {
@@ -290,8 +294,8 @@ impl From<&Anchor> for L1Source {
             number: a.number,
             state: a.state.into(),
             time: a.time,
-            base_fee: a.base_fee.to_bytes_be(),
-            blob_fee: a.blob_fee.to_bytes_be(),
+            base_fee: a.base_fee,
+            blob_fee: a.blob_fee,
         }
     }
 }
@@ -306,8 +310,8 @@ impl From<&L1Source> for Anchor {
             number: s.number,
             state: s.state.0,
             time: s.time,
-            base_fee: BigUint::from_bytes_be(&s.base_fee),
-            blob_fee: BigUint::from_bytes_be(&s.blob_fee),
+            base_fee: s.base_fee,
+            blob_fee: s.blob_fee,
         }
     }
 }

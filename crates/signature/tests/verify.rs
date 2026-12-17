@@ -1,10 +1,11 @@
 //! The signature program on Metis's signed histories
 //! `spec/testvectors/requests/TestMaximumRecoveryRecords.json.gz` (six
-//! heights with key reveals, whose journal is Metis's
-//! vector `spec/testvectors/da/signature-public-values.json`) and
-//! `TestInvalidKeyReveal.json.gz` (a height whose candidate has a key reveal
-//! with an invalid proof of possession), both of the Metis revision
-//! `Cargo.lock` pins.
+//! heights, whose journal is Metis's vector
+//! `spec/testvectors/da/signature-public-values.json`),
+//! `TestMaximumKeyRevealFeeWork.json.gz` (two heights, the second with
+//! sixteen key reveals) and `TestInvalidKeyReveal.json.gz` (a height whose
+//! candidate has a key reveal with an invalid proof of possession), all of
+//! the Metis revision `Cargo.lock` pins.
 use alloy_primitives::{B256, hex};
 use metis_protocol::{
     BlockIDDomain, Hash, HeaderRoot, derive_block_id,
@@ -32,17 +33,35 @@ fn bytes(v: &Value) -> Vec<u8> {
     hex::decode(v.as_str().unwrap()).unwrap()
 }
 
-/// The signed records of the six-height history.
-fn records() -> Vec<Vec<u8>> {
-    let history = gz(include_bytes!(
-        "../../da/tests/data/recovery-records.json.gz"
-    ));
-    history["Steps"]
+/// The signed records of a history.
+fn records_of(archive: &[u8]) -> Vec<Vec<u8>> {
+    gz(archive)["Steps"]
         .as_array()
         .unwrap()
         .iter()
         .map(|step| bytes(&step["Record"]))
         .collect()
+}
+
+/// The signed records of the six-height history.
+fn records() -> Vec<Vec<u8>> {
+    records_of(include_bytes!(
+        "../../da/tests/data/recovery-records.json.gz"
+    ))
+}
+
+/// The two heights of the history with key reveals, as a Batch of its own.
+fn key_reveal_input() -> SignatureInput {
+    let heights: Vec<HeightInput> = records_of(include_bytes!(
+        "../../da/tests/data/key-reveal-records.json.gz"
+    ))
+    .iter()
+    .map(|record| HeightInput::from_signed_record(record).unwrap())
+    .collect();
+    SignatureInput {
+        journal: journal_of(&heights).encode().to_vec(),
+        heights,
+    }
 }
 
 /// Metis's journal for those heights. Its signature profile is the vector's
@@ -110,8 +129,8 @@ fn journal_of(heights: &[HeightInput]) -> SignaturePublicValues {
 }
 
 /// The program proves Metis's journal for the six heights: every signature
-/// and key-reveal proof verifies, and the fold of the obligations is the
-/// vector's `authListCommitment`.
+/// verifies, and the fold of the obligations is the vector's
+/// `authListCommitment`.
 #[test]
 fn proves_metis_journal() {
     let input = input();
@@ -135,13 +154,19 @@ fn proves_metis_journal() {
     assert_eq!(&BLOCK_ID_DOMAIN[..14], b"METIS_BLOCK_ID");
 
     assert_eq!(verify(&input).unwrap().as_slice(), input.journal);
-    // Every height has the Bid's and the result's signature, and the history
-    // has heights with key reveals.
+    // Every height has the Bid's and the result's signature.
     assert!(input.heights.iter().all(|h| h.signatures.len() == 2));
-    assert!(input.heights.iter().any(|h| h.reveals.len() == 14));
     // The journal recomputed from the records is the vector's, under this
     // program's profile.
     assert_eq!(journal_of(&input.heights), expected);
+}
+
+/// Heights with key reveals: every key-reveal proof verifies too.
+#[test]
+fn proves_key_reveals() {
+    let input = key_reveal_input();
+    assert!(input.heights.iter().any(|h| h.reveals.len() == 16));
+    assert_eq!(verify(&input).unwrap().as_slice(), input.journal);
 }
 
 /// A sub-range is a Batch of its own, with its own initial commitment.
@@ -170,12 +195,6 @@ fn rejects_wrong_witnesses() {
         let error = format!("{:#}", verify(&input).expect_err(what));
         assert!(error.contains(why), "{what}: {error}");
     };
-    // A height with key reveals.
-    let revealing = base
-        .heights
-        .iter()
-        .position(|h| !h.reveals.is_empty())
-        .unwrap();
 
     // Signatures: each of them, at every height.
     for at in 0..base.heights.len() {
@@ -239,28 +258,46 @@ fn rejects_wrong_witnesses() {
         input.heights[0].bid_key.truncate(3)
     });
 
-    // Key reveals: every sidecar, in order.
-    rejects(
+    // Key reveals: every sidecar, in order, in the history that has them.
+    let reveals = key_reveal_input();
+    verify(&reveals).unwrap();
+    let revealing = reveals
+        .heights
+        .iter()
+        .position(|h| !h.reveals.is_empty())
+        .unwrap();
+    let silent = reveals
+        .heights
+        .iter()
+        .position(|h| h.reveals.is_empty())
+        .unwrap();
+    let rejects_reveals = |what: &str, why: &str, change: &dyn Fn(&mut SignatureInput)| {
+        let mut input = reveals.clone();
+        change(&mut input);
+        let error = format!("{:#}", verify(&input).expect_err(what));
+        assert!(error.contains(why), "{what}: {error}");
+    };
+    rejects_reveals(
         "a key-reveal sidecar left out",
         "incomplete key reveal witness",
         &|input| {
             input.heights[revealing].reveals.pop();
         },
     );
-    rejects(
+    rejects_reveals(
         "a sidecar for a height without reveals",
         "incomplete key reveal witness",
         &|input| {
             let extra = input.heights[revealing].reveals[0].clone();
-            input.heights[0].reveals.push(extra);
+            input.heights[silent].reveals.push(extra);
         },
     );
-    rejects(
+    rejects_reveals(
         "sidecars in another order",
         "key reveal preimage unavailable",
         &|input| input.heights[revealing].reveals.swap(0, 1),
     );
-    rejects(
+    rejects_reveals(
         "a sidecar with another proof",
         "key reveal preimage unavailable",
         &|input| {

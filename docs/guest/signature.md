@@ -79,6 +79,6 @@ runs Metis's six-height history under its journal with this program's
 signature profile; with a Metis history archive, the heights `first..=last`
 of its signed records as a Batch of their own.
 
-Native tests: `cargo test -p metis-signature`, on Metis's six-height history
-with key reveals, whose journal is Metis's vector, and
+Native tests: `cargo test -p metis-signature`, on Metis's six-height history,
+whose journal is Metis's vector, on two heights with sixteen key reveals, and
 on a height with an invalid key-reveal proof of possession.

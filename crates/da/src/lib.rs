@@ -25,8 +25,8 @@
 //!   `z` is derived from the blob itself, this binds the decoded blob to the
 //!   versioned hash;
 //! - the BatchStream is `LE32(length) ‖ segments ‖ public key dictionary`
-//!   with an exact segment length, and the Segments decode exactly (NONE or Zstd), within the Segment and Batch
-//!   size limits;
+//!   with an exact segment length, and the Segments decode exactly (NONE or
+//!   Zstd), within the Segment and Batch size limits;
 //! - the records are canonical SSZ `ReplayInputs` whose Open, Selection and
 //!   body are the ones their header commits to, at consecutive heights from
 //!   `startHeight` to `endHeight`, of the Manifest's network and of one
@@ -152,7 +152,7 @@ const DICTIONARY_COUNT_BYTES: usize = 4;
 /// Bytes of a dictionary entry before its key: `(algorithm u16, KeyID, length u32)`.
 const DICTIONARY_ENTRY_HEADER_BYTES: usize = 2 + 32 + 4;
 /// Segment raw byte limit (Metis `metis-da-blob`).
-const MAX_SEGMENT_BYTES: usize = 4 << 20;
+const MAX_SEGMENT_BYTES: usize = 16 << 20;
 /// Bytes of the Segment header `(codec u16, count u32, raw u64, encoded u64)`.
 const SEGMENT_HEADER_BYTES: usize = 22;
 
@@ -444,7 +444,7 @@ pub fn blob_hashes(kzg: &[u8]) -> Vec<u8> {
 /// candidate bytes.
 #[cfg(feature = "prove")]
 pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
-    use metis_protocol::normal::{Input, OriginalBytes, ReplayInputs};
+    use metis_protocol::normal::{CandidateBytes, Input, ReplayInputs, TransactionBytes};
     use ssz::{Decode, Encode};
 
     let mut manifest = <BatchManifest as SolType>::abi_decode(&input.manifest)
@@ -496,7 +496,7 @@ pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
                     for transaction in parsed.transactions.iter_mut() {
                         let mut random = transaction.to_vec();
                         fill(&mut random);
-                        *transaction = OriginalBytes::new(random)
+                        *transaction = TransactionBytes::new(random)
                             .map_err(|e| anyhow!("record transaction: {e:?}"))?;
                     }
                     candidate = parsed.as_ssz_bytes();
@@ -504,7 +504,7 @@ pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
                 _ => fill(&mut candidate),
             }
             record.original_input =
-                OriginalBytes::new(candidate).map_err(|e| anyhow!("record input: {e:?}"))?;
+                CandidateBytes::new(candidate).map_err(|e| anyhow!("record input: {e:?}"))?;
             bytes.copy_from_slice(&record.as_ssz_bytes());
             replay.push(bytes)?;
             at += 4 + len;

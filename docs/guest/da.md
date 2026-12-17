@@ -33,8 +33,8 @@ commits to.
   Since `z` depends on the whole blob, a proof for other data fails.
 - The BatchStream is `LE32(length) ‖ Segments ‖ public keys`, the length
   being that of the Segments. They each decode exactly (NONE or Zstd, no
-  compression dictionary, bounded window), within the 4 MiB Segment and
-  16 MiB Batch limits, with exact record counts.
+  compression dictionary, bounded window), within the 16 MiB limit of a
+  Segment and of a Batch, with exact record counts.
 - The public keys are `LE32(count)`, then per key
   `LE16(algorithm) ‖ KeyID ‖ LE32(length) ‖ key`, in strictly ascending
   KeyID order, with nothing after the last. Every key a NORMAL record's key

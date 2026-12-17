@@ -280,13 +280,23 @@ fn vector_records(manifest: &Manifest, v: &serde_json::Value) -> Vec<Vec<u8>> {
 }
 
 /// The signed records of Metis `spec/testvectors/requests/
-/// TestMaximumRecoveryRecords.json.gz`: six heights with key
-/// reveals, and per height the obligation roots Metis's Go node
-/// derived.
+/// TestMaximumRecoveryRecords.json.gz`: six heights, and per height the
+/// obligation roots Metis's Go node derived. No height has a key reveal.
 fn recovery_history() -> Vec<(ReplayRecord, Vec<[u8; 32]>)> {
+    history(include_bytes!("data/recovery-records.json.gz"))
+}
+
+/// The same of Metis `spec/testvectors/requests/
+/// TestMaximumKeyRevealFeeWork.json.gz`: two heights, the second with
+/// sixteen key reveals.
+fn key_reveal_history() -> Vec<(ReplayRecord, Vec<[u8; 32]>)> {
+    history(include_bytes!("data/key-reveal-records.json.gz"))
+}
+
+fn history(archive: &[u8]) -> Vec<(ReplayRecord, Vec<[u8; 32]>)> {
     use std::io::Read;
     let mut json = String::new();
-    flate2::read::GzDecoder::new(&include_bytes!("data/recovery-records.json.gz")[..])
+    flate2::read::GzDecoder::new(archive)
         .read_to_string(&mut json)
         .unwrap();
     let history: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -394,10 +404,11 @@ fn replay_equals_metis_accumulator() {
     ));
 }
 
-/// The same over six heights with key reveals, where
-/// the obligation fold takes several steps of two to sixteen roots. The fold
-/// is the `authListCommitment` of Metis's signature journal vector for these
-/// heights, and its steps are over the roots Metis's Go node derived.
+/// The same over six heights, where the obligation fold takes several steps.
+/// The fold is the `authListCommitment` of Metis's signature journal vector
+/// for these heights, and its steps are over the roots Metis's Go node
+/// derived. Then over the heights with key reveals, where a step is of
+/// eighteen roots.
 #[test]
 fn replay_chains_obligations_as_metis() {
     let history = recovery_history();
@@ -441,7 +452,36 @@ fn replay_chains_obligations_as_metis() {
         assert_eq!(ours.source_profile(), Some(source));
     }
     assert_eq!(auth.0, hash(values, "AuthListCommitment"));
-    assert!(history.iter().any(|(_, roots)| roots.len() > 3));
+
+    // The heights with key reveals, as a Batch of their own.
+    {
+        let revealing = key_reveal_history();
+        assert!(revealing.iter().any(|(_, roots)| roots.len() == 2 + 16));
+        let first = &revealing[0].0;
+        let (network, parent) = (
+            B256::from(first.open.instance),
+            B256::from(first.header.parent_id),
+        );
+        let (from, to) = (
+            first.header.height,
+            first.header.height + revealing.len() as u64 - 1,
+        );
+        let source = B256::from(first.open.protocol_profile);
+        let of_reveals = Manifest {
+            networkInstanceId: network,
+            startHeight: from,
+            endHeight: to,
+            parentBlockId: parent,
+            ..manifest.clone()
+        };
+        let mut auth = initial_auth_list_commitment(network, source, from, to, parent);
+        let mut replay = Replay::new(&of_reveals, domain).unwrap();
+        for (height, (record, roots)) in (from..).zip(&revealing) {
+            auth = append_auth_height(auth, height, roots).unwrap();
+            replay.push(&record.replay_inputs().as_ssz_bytes()).unwrap();
+            assert_eq!(replay.auth(), auth, "height {height}");
+        }
+    }
     let digest = ours.digest();
     // Not the Manifest's commitments yet.
     assert!(ours.finish().is_err());
@@ -496,27 +536,28 @@ fn replay_chains_obligations_as_metis() {
 #[test]
 fn canonical_check_equals_reencoding() {
     use metis_da::replay::is_canonical;
-    use metis_protocol::normal::OriginalBytes;
+    use metis_protocol::normal::CandidateBytes;
 
     let v: serde_json::Value = serde_json::from_str(include_str!("data/manifest.json")).unwrap();
     let manifest: Manifest = serde_json::from_value(v["Manifest"].clone()).unwrap();
     let vector = vector_records(&manifest, &v).remove(0);
     let record = || ReplayInputs::from_ssz_bytes(&vector).unwrap();
     let mut long = record();
-    long.original_input = OriginalBytes::new((0..5000).map(|i| (i * 7) as u8).collect()).unwrap();
+    long.original_input = CandidateBytes::new((0..5000).map(|i| (i * 7) as u8).collect()).unwrap();
     let mut empty = record();
-    empty.original_input = OriginalBytes::default();
-    // Heights of the recovery history, with key reveals. The largest
-    // candidates are cut short to
-    // keep the test fast; the encoding around them is the same.
+    empty.original_input = CandidateBytes::default();
+    // Heights of the recovery history and the heights with key reveals. The
+    // largest candidates are cut short to keep the test fast; the encoding
+    // around them is the same.
+    let revealing = key_reveal_history();
+    assert!(revealing.iter().any(|(_, roots)| roots.len() > 2));
     let history = recovery_history();
     let mut encodings = vec![vector.clone(), long.as_ssz_bytes(), empty.as_ssz_bytes()];
-    assert!(history.iter().any(|(_, roots)| roots.len() > 2));
-    for (signed, _) in &history[..4] {
+    for (signed, _) in history[..4].iter().chain(&revealing) {
         let mut inputs = signed.replay_inputs();
         if inputs.original_input.len() > 100_000 {
             inputs.original_input =
-                OriginalBytes::new(inputs.original_input[..3000].to_vec()).unwrap();
+                CandidateBytes::new(inputs.original_input[..3000].to_vec()).unwrap();
         }
         encodings.push(inputs.as_ssz_bytes());
     }

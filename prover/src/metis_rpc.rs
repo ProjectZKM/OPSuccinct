@@ -105,12 +105,6 @@ struct RawParent {
     origin_nodes: Vec<Bytes>,
 }
 
-/// `BigUint::to_bytes_be` form: minimal big-endian, `[0]` for zero.
-fn be_bytes(v: U256) -> Vec<u8> {
-    let bytes = v.to_be_bytes_trimmed_vec();
-    if bytes.is_empty() { vec![0] } else { bytes }
-}
-
 /// The four network files, as hex of their exact bytes.
 #[derive(Deserialize)]
 struct RawConfig {
@@ -142,8 +136,8 @@ impl TryFrom<RawInput> for ReplayInput {
                 number: p.number.to(),
                 state: p.state,
                 time: p.time.to(),
-                base_fee: be_bytes(p.base_fee),
-                blob_fee: be_bytes(p.blob_fee),
+                base_fee: p.base_fee,
+                blob_fee: p.blob_fee,
             },
             pending_history: raw.pending_history.map(|h| bare(h.get())).transpose()?,
         })
@@ -288,12 +282,6 @@ fn bare(history: &str) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fees_match_biguint_bytes() {
-        assert_eq!(be_bytes(U256::ZERO), vec![0]);
-        assert_eq!(be_bytes(U256::from(0x1234u64)), vec![0x12, 0x34]);
-    }
-
     /// The JSON of the node's `rpc.ReplayInput` (`rpc/replay.go`), every key
     /// of it, as go-ethereum's `hexutil` types and `protocol.Head` marshal.
     fn wire_input() -> Value {
@@ -356,8 +344,8 @@ mod tests {
         assert_eq!((p.slot, p.number, p.time), (5, 6, 7));
         assert_eq!(p.execution, B256::repeat_byte(7));
         assert_eq!(p.state, B256::repeat_byte(8));
-        assert_eq!(p.base_fee, vec![0x3b, 0x9a, 0xca, 0x00]);
-        assert_eq!(p.blob_fee, vec![0]);
+        assert_eq!(p.base_fee, U256::from(1_000_000_000u64));
+        assert_eq!(p.blob_fee, U256::ZERO);
         // A History is cut down to what the replay reads.
         let history: Value = serde_json::from_str(input.history.as_deref().unwrap()).unwrap();
         assert_eq!(
