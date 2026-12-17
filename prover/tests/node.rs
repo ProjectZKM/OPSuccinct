@@ -286,7 +286,7 @@ impl World {
         start: u64,
         end: u64,
     ) -> RangePublicValues {
-        let input = inputs::state_input(
+        let input = inputs::range_input(
             &self.rpc,
             &self.config,
             &self.rollup,
@@ -401,7 +401,7 @@ async fn ranges_of_a_later_batch() {
     assert_eq!(tail.authAfter, whole.authAfter);
 
     // Heights the settlement already holds are not proven again.
-    let error = inputs::state_input(
+    let error = inputs::range_input(
         &w.rpc,
         &w.config,
         &w.rollup,

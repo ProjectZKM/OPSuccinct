@@ -18,7 +18,7 @@ use crate::{
         IDevelopmentProofFixtures, IL1Settlement, IShrinkVerifier, Programs, ProofConfig,
         StateAnchor, check_proof_config, check_submission, settlement_claim,
     },
-    db::{Batch, Commitments, Db, Request, RequestMode, RequestStatus, RequestType},
+    db::{Batch, Commitments, Db, LockLost, Request, RequestMode, RequestStatus, RequestType},
     inputs::{
         self, BatchInfo, BatchProofs, ChildKeys, Proven, Settlement, SignedRecordUnavailable,
     },
@@ -41,12 +41,12 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-/// How long a sent `acceptRange` is waited for before it is sent again.
-const SENT_TIMEOUT: Duration = Duration::from_secs(600);
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use zkm_sdk::ZKMStdin;
+
+/// How long a sent `acceptRange` is waited for before it is sent again.
+const SENT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `METIS_BLOCK_ID`, right-padded: the BlockID domain Metis derives BlockIDs
 /// under (`genesis/profile.json` `BlockIDDomain`, `normal::Header::head`),
@@ -67,9 +67,6 @@ struct Shared {
     settlement_address: Address,
     registry: Address,
     commitments: Commitments,
-    /// Most Batches of one settlement: `MAX_SETTLEMENT_BATCHES`, which is at
-    /// most the settlement's `MAX_SETTLED_BATCHES`.
-    max_batches: usize,
     /// `L1Settlement.MAX_SETTLED_HEIGHTS()`: most consensus heights one
     /// settlement advances.
     max_heights: u64,
@@ -85,9 +82,33 @@ pub struct Service {
     tasks: HashMap<i64, JoinHandle<Result<()>>>,
     /// Failures of ended tasks the database has not taken yet.
     unrecorded: Vec<(i64, anyhow::Error)>,
-    /// The `acceptRange` sent and not yet seen mined: the request, the
-    /// transaction and when it was sent.
-    sent: Option<(i64, B256, Instant)>,
+    /// The address `acceptRange` is sent from.
+    sender_address: Address,
+    /// The `acceptRange` sent and not yet seen mined.
+    sent: Option<Sent>,
+    /// The Batch last reported as advancing more heights than one settlement
+    /// may, so that it is reported once and not in every loop.
+    oversized: Option<B256>,
+}
+
+/// An `acceptRange` sent and not yet seen mined.
+struct Sent {
+    /// The aggregation request it settles.
+    request: i64,
+    /// Its transactions: the first, and each that replaced it under the same
+    /// nonce. At most one of them is mined.
+    transactions: Vec<B256>,
+    nonce: u64,
+    max_fee: u128,
+    priority_fee: u128,
+    /// When the last of them was sent.
+    at: Instant,
+}
+
+/// The fee a transaction must offer to replace one that offered `fee`: an
+/// eighth more, above the tenth nodes ask for, and at least `estimate`.
+fn replacement_fee(fee: u128, estimate: u128) -> u128 {
+    (fee + fee / 8 + 1).max(estimate)
 }
 
 /// The keys and configuration hash requests are made under.
@@ -130,7 +151,7 @@ async fn range_verifier(ctx: &Shared) -> Result<Address> {
 }
 
 /// The settlement's proof configuration, zero values while it is withdrawn.
-pub async fn proof_config(l1: &DynProvider, settlement: Address) -> Result<ProofConfig> {
+pub async fn stored_proof_config(l1: &DynProvider, settlement: Address) -> Result<ProofConfig> {
     IL1Settlement::new(settlement, l1)
         .proofConfig()
         .call()
@@ -251,7 +272,7 @@ impl Service {
         // mode makes no proof: its settlement's verifier is the development
         // fixtures contract, which accepts pinned pairs whatever the
         // configuration holds, as long as one is set.
-        let stored = proof_config(&l1, config.settlement_address).await?;
+        let stored = stored_proof_config(&l1, config.settlement_address).await?;
         check_proof_config(
             &(&commitments).into(),
             &stored,
@@ -271,8 +292,10 @@ impl Service {
         let signer = |key: &str| -> Result<EthereumWallet> {
             Ok(EthereumWallet::from(key.parse::<PrivateKeySigner>()?))
         };
+        let sender_key: PrivateKeySigner = config.prover_private_key.parse()?;
+        let sender_address = sender_key.address();
         let sender = ProviderBuilder::new()
-            .wallet(signer(&config.prover_private_key)?)
+            .wallet(EthereumWallet::from(sender_key))
             .connect(&config.l1_rpc)
             .await?
             .erased();
@@ -307,7 +330,6 @@ impl Service {
                 settlement_address: config.settlement_address,
                 registry,
                 commitments,
-                max_batches,
                 max_heights,
                 config,
                 db,
@@ -325,13 +347,20 @@ impl Service {
             mode,
             tasks: HashMap::new(),
             unrecorded: Vec::new(),
+            sender_address,
             sent: None,
+            oversized: None,
         })
     }
 
+    /// Runs until another service takes the lock ([`LockLost`]). Any other
+    /// failure of an iteration is logged and the next one is tried.
     pub async fn run(&mut self) -> Result<()> {
         loop {
             if let Err(e) = self.iteration().await {
+                if e.is::<LockLost>() {
+                    return Err(e);
+                }
                 error!("loop iteration failed: {e:#}");
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -369,20 +398,20 @@ impl Service {
     /// not check this itself, only that a Batch is registered: the proof
     /// does, so a Batch enters the frontier only once it holds.
     ///
-    /// At most `max_batches` Batches that together advance at most
-    /// `max_heights` consensus heights from the anchor, the limits of one
-    /// `acceptRange`.
+    /// At most `MAX_SETTLEMENT_BATCHES` Batches that together advance at
+    /// most `max_heights` consensus heights from the anchor, the limits of
+    /// one `acceptRange`.
     ///
     /// Several Batches can be registered at one height on one parent. One
     /// that was refused `MAX_ATTEMPTS` times because of what it published
     /// ([`BatchRejected`]) is passed over for the next of them, so that
     /// another publication of the same heights can be settled. A failure of
     /// any other cause does not pass a Batch over.
-    async fn frontier(&self, anchor: &StateAnchor) -> Result<Vec<Batch>> {
+    async fn frontier(&mut self, anchor: &StateAnchor) -> Result<Vec<Batch>> {
         let mut out = Vec::new();
         let mut start = anchor.consensusHeight + 1;
         let mut parent = anchor.consensusBlockID;
-        while out.len() < self.ctx.max_batches {
+        while out.len() < self.ctx.config.max_settlement_batches {
             let mut next = None;
             for b in self.ctx.db.batches_at(start, parent).await? {
                 let id = B256::from_slice(&b.batch_id);
@@ -408,9 +437,11 @@ impl Service {
                 b.end_height as u64,
                 self.ctx.max_heights,
             ) {
-                if out.is_empty() {
+                let id = B256::from_slice(&b.batch_id);
+                if out.is_empty() && self.oversized != Some(id) {
+                    self.oversized = Some(id);
                     warn!(
-                        batch = %B256::from_slice(&b.batch_id),
+                        batch = %id,
                         start,
                         end = b.end_height,
                         max_heights = self.ctx.max_heights,
@@ -712,15 +743,14 @@ impl Service {
         Ok(())
     }
 
-    /// Submit the finished aggregation that starts at the Accepted cursor.
     /// The selector a shrink proof is sent behind: the first four bytes of
     /// `VERIFIER_HASH()` of the shrink verifier, which is built for the
     /// aggregation program. Read when a proof is sent, since the verifier
-    /// can be deployed after the first proof is made. Unused in other modes.
-    async fn shrink_selector(&self) -> Result<[u8; 4]> {
+    /// can be deployed after the first proof is made. None in other modes.
+    async fn shrink_selector(&self) -> Result<Option<[u8; 4]>> {
         let ctx = &self.ctx;
         if ctx.config.aggregation_mode != AggregationMode::Shrink {
-            return Ok([0; 4]);
+            return Ok(None);
         }
         let address = match ctx.config.shrink_verifier {
             Some(address) => address,
@@ -744,26 +774,28 @@ impl Service {
             .call()
             .await
             .with_context(|| format!("VERIFIER_HASH() of {address}: {hint}"))?;
-        Ok(hash[..4].try_into().expect("four bytes"))
+        Ok(Some(hash[..4].try_into().expect("four bytes")))
     }
 
+    /// Submit the finished aggregation that starts at the Accepted cursor.
     async fn relay(&mut self, anchor: &StateAnchor) -> Result<()> {
         let ctx = self.ctx.clone();
-        // A settlement already sent is waited for, not sent a second time.
-        if let Some((id, tx, at)) = self.sent {
-            match ctx.l1.get_transaction_receipt(tx).await? {
-                Some(receipt) => {
-                    self.sent = None;
-                    ensure!(receipt.status(), "acceptRange reverted: {tx}");
-                    ctx.db.relayed(id, tx).await?;
-                    info!(id, %tx, "settled");
-                    return Ok(());
-                }
-                None if at.elapsed() < SENT_TIMEOUT => return Ok(()),
-                None => {
-                    warn!(id, %tx, "acceptRange was not mined; sending again");
-                    self.sent = None;
-                }
+        // A settlement already sent is waited for here, one look per loop, so
+        // that the loop goes on and keeps the lock meanwhile.
+        if let Some(sent) = &self.sent {
+            for &tx in &sent.transactions {
+                let Some(receipt) = ctx.l1.get_transaction_receipt(tx).await? else {
+                    continue;
+                };
+                let id = sent.request;
+                self.sent = None;
+                ensure!(receipt.status(), "acceptRange reverted: {tx}");
+                ctx.db.relayed(id, tx).await?;
+                info!(id, %tx, "settled");
+                return Ok(());
+            }
+            if sent.at.elapsed() < SENT_TIMEOUT {
+                return Ok(());
             }
         }
         let start = anchor.consensusHeight + 1;
@@ -844,7 +876,7 @@ impl Service {
                     Err(e) => {
                         warn!(
                             id = request.id,
-                            "aggregation proof is not of the configured mode ({e:#}); cancelling"
+                            "aggregation proof cannot be sent in the configured mode ({e:#}); cancelling"
                         );
                         ctx.db
                             .transition(
@@ -861,21 +893,57 @@ impl Service {
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
         let call = contract.acceptRange(claim, proof);
         call.call().await.context("acceptRange would revert")?;
-        let pending = call.send().await.context("send acceptRange")?;
-        self.sent = Some((request.id, *pending.tx_hash(), Instant::now()));
-        let receipt = pending
-            .get_receipt()
+        // The nonce and fees are set here and kept: a transaction that is not
+        // mined in time is replaced under its own nonce, at higher fees, so
+        // that two settlements of one range are never both mined.
+        let estimate = self.sender.estimate_eip1559_fees().await?;
+        let (nonce, max_fee, priority_fee, mut transactions) = match self.sent.take() {
+            Some(sent) => {
+                warn!(
+                    id = sent.request,
+                    nonce = sent.nonce,
+                    "acceptRange was not mined; replacing it at higher fees"
+                );
+                (
+                    sent.nonce,
+                    replacement_fee(sent.max_fee, estimate.max_fee_per_gas),
+                    replacement_fee(sent.priority_fee, estimate.max_priority_fee_per_gas),
+                    sent.transactions,
+                )
+            }
+            None => (
+                self.sender
+                    .get_transaction_count(self.sender_address)
+                    .pending()
+                    .await?,
+                estimate.max_fee_per_gas,
+                estimate.max_priority_fee_per_gas,
+                Vec::new(),
+            ),
+        };
+        let sent = call
+            .nonce(nonce)
+            .max_fee_per_gas(max_fee)
+            .max_priority_fee_per_gas(priority_fee)
+            .send()
             .await
-            .context("receipt of acceptRange")?;
-        self.sent = None;
-        ensure!(
-            receipt.status(),
-            "acceptRange reverted: {}",
-            receipt.transaction_hash
-        );
-        ctx.db.relayed(request.id, receipt.transaction_hash).await?;
-        info!(id = request.id, tx = %receipt.transaction_hash, start, end = request.end_height, "settled");
-        Ok(())
+            .context("send acceptRange");
+        // A replacement that was refused leaves the earlier ones waited for.
+        if let Ok(pending) = &sent {
+            info!(id = request.id, tx = %pending.tx_hash(), nonce, start, end = request.end_height, "acceptRange sent");
+            transactions.push(*pending.tx_hash());
+        }
+        if !transactions.is_empty() {
+            self.sent = Some(Sent {
+                request: request.id,
+                transactions,
+                nonce,
+                max_fee,
+                priority_fee,
+                at: Instant::now(),
+            });
+        }
+        sent.map(|_| ())
     }
 }
 
@@ -998,9 +1066,7 @@ impl std::error::Error for CheckFailed {}
 /// stays rejected and an input its guest refuses stays refused: those
 /// failures count, and the request stops being asked after `MAX_ATTEMPTS`.
 fn retried_uncounted(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<SignedRecordUnavailable>().is_none()
-        && !e.is::<BatchRejected>()
-        && !e.is::<CheckFailed>()
+    !e.is::<SignedRecordUnavailable>() && !e.is::<BatchRejected>() && !e.is::<CheckFailed>()
 }
 
 /// Build the input of `request`, prove it and store the result.
@@ -1021,7 +1087,7 @@ async fn input(ctx: &Shared, request: &Request) -> Result<Input> {
         RequestType::Da => (da_stdin(ctx, request).await?, None, vec![]),
         RequestType::Signature => (signature_stdin(ctx, request).await?, None, vec![]),
         RequestType::Range => {
-            let (stdin, facts) = state_stdin(ctx, request).await?;
+            let (stdin, facts) = range_stdin(ctx, request).await?;
             (stdin, Some(facts), vec![])
         }
         RequestType::Aggregation => {
@@ -1129,7 +1195,7 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     Ok(stdin)
 }
 
-async fn state_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde_json::Value)> {
+async fn range_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde_json::Value)> {
     let id = request.batch_ids()[0];
     let b = ctx.db.batch(id).await?;
     let anchor = IL1Settlement::new(ctx.settlement_address, &ctx.l1)
@@ -1142,7 +1208,7 @@ async fn state_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde
         end: b.end_height as u64,
         parent_block_id: B256::from_slice(&b.parent_block_id),
     };
-    let input = inputs::state_input(
+    let input = inputs::range_input(
         &ctx.rpc,
         &ctx.replay_config,
         &ctx.rollup,

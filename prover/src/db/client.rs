@@ -30,6 +30,19 @@ const AGGREGATION: i16 = RequestType::Aggregation as i16;
 /// A chain lock older than this is taken over: its holder stopped refreshing it.
 const LOCK_TIMEOUT_SECS: i64 = 120;
 
+/// Another service took the lock of this settlement contract. The two would
+/// ask for the same proofs and send the same settlements, so this one stops.
+#[derive(Debug)]
+pub struct LockLost;
+
+impl std::fmt::Display for LockLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another prover took the lock for this settlement contract")
+    }
+}
+
+impl std::error::Error for LockLost {}
+
 impl Db {
     pub async fn connect(url: &str, chain_id: u64, settlement: Address) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
@@ -69,8 +82,9 @@ impl Db {
         Ok(())
     }
 
-    /// Keep the lock. Fails when it is no longer this service's: it went
-    /// unrefreshed for the timeout and another service took it.
+    /// Keep the lock. Fails with [`LockLost`] when it is no longer this
+    /// service's: it went unrefreshed for the timeout and another service
+    /// took it.
     pub async fn refresh_lock(&self) -> Result<()> {
         let kept = sqlx::query(
             "UPDATE chain_locks SET locked_at = now()
@@ -82,10 +96,9 @@ impl Db {
         .execute(&self.pool)
         .await?
         .rows_affected();
-        ensure!(
-            kept == 1,
-            "another prover took the lock for this settlement contract"
-        );
+        if kept != 1 {
+            return Err(LockLost.into());
+        }
         Ok(())
     }
 

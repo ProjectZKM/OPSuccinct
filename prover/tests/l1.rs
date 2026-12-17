@@ -375,7 +375,7 @@ async fn settlement_on_anvil() {
         U256::from(64)
     );
     assert_eq!(contract.MAX_SETTLED_HEIGHTS().call().await.unwrap(), 1024);
-    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
     assert_eq!(Programs::from(&stored), own);
     check_proof_config(&own, &stored, true).unwrap();
     for other in [
@@ -403,7 +403,7 @@ async fn settlement_on_anvil() {
         assert!(check_proof_config(&other, &stored, true).is_err());
     }
     // A contract that is no settlement has no configuration.
-    assert!(service::proof_config(&l1, registry).await.is_err());
+    assert!(service::stored_proof_config(&l1, registry).await.is_err());
 
     // Before a submission: the settlement builds the bytes it verifies the
     // proof over from the claim, its own state and its proof configuration.
@@ -534,7 +534,7 @@ async fn settlement_on_anvil() {
     // There is no overlap: from that transaction on a service of the new
     // programs starts, and one of the replaced programs does not. Its proofs
     // are of no use.
-    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
     assert_eq!(Programs::from(&stored), next);
     check_proof_config(&next, &stored, true).unwrap();
     assert!(check_proof_config(&own, &stored, true).is_err());
@@ -566,7 +566,7 @@ async fn settlement_on_anvil() {
         through_admin(IL1Settlement::withdrawProofConfigCall {}.abi_encode()),
     )
     .await;
-    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
     for exact in [true, false] {
         let error = check_proof_config(&next, &stored, exact)
             .unwrap_err()
@@ -582,7 +582,7 @@ async fn settlement_on_anvil() {
     );
     // Set again, for the service's own programs.
     send(&l1, through_admin(set(&own))).await;
-    let stored = service::proof_config(&l1, settlement).await.unwrap();
+    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
     check_proof_config(&own, &stored, true).unwrap();
 
     // Publications: a Batch of two blobs, published one blob at a time, the

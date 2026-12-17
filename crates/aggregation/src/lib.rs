@@ -270,8 +270,8 @@ pub fn batch_commitment(ids: &[B256]) -> Option<B256> {
 }
 
 /// Commitment to the ordered replay commitments of one settlement, the
-/// `replay` of its claim: the
-/// first value itself, then `keccak256(abi.encode(keccak256(tag), previous, next))`.
+/// `replay` of its claim: the first value itself, then
+/// `keccak256(abi.encode(keccak256(tag), previous, next))`.
 /// Same as metis `chainDigest` and `metis_da_blob::settlement::chain_digest`.
 pub fn chain_digest(tag: &[u8], values: &[B256]) -> Option<B256> {
     let (first, rest) = values.split_first()?;

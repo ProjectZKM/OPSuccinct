@@ -93,8 +93,10 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    the pair `(values, keccak256(values))` is first pinned on
    `DevelopmentProofFixtures`, which is the settlement's verifier there.
    A sent `acceptRange` whose receipt has not come is waited for over the
-   next passes, for 10 minutes, before it is sent again. An aggregation that
-   does not start at the cursor is cancelled.
+   next passes, for 10 minutes. Then it is replaced: sent again under the
+   same nonce, at fees an eighth higher or the current estimate if that is
+   more, so that at most one of them is mined. An aggregation that does not
+   start at the cursor is cancelled.
 
 ### Failures
 

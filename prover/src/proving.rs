@@ -491,6 +491,8 @@ const READY: &str = "ready";
 const PROOF: &str = "proof.bin";
 const ERROR: &str = "error.txt";
 
+const SPOOL_POLL: Duration = Duration::from_secs(2);
+
 /// Whether `request` holds a file called `name`, by listing the directory.
 /// The asker and the prover may be two hosts over NFS, where a client that
 /// looked a name up before the file existed can keep answering "absent" for
@@ -502,7 +504,6 @@ fn holds(request: &Path, name: &str) -> bool {
         .map(|entries| entries.flatten().any(|e| e.file_name() == name))
         .unwrap_or(false)
 }
-const SPOOL_POLL: Duration = Duration::from_secs(2);
 
 impl Spool {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -624,9 +625,15 @@ fn answer(request: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 
 /// The proof bytes `acceptRange` passes to its verifier. A shrink proof goes
 /// behind `selector`, the first four bytes of its verifier's
-/// `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by.
-pub fn onchain_proof(stored: &[u8], mode: AggregationMode, selector: [u8; 4]) -> Result<Vec<u8>> {
+/// `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by; the other
+/// modes take none.
+pub fn onchain_proof(
+    stored: &[u8],
+    mode: AggregationMode,
+    selector: Option<[u8; 4]>,
+) -> Result<Vec<u8>> {
     if mode == AggregationMode::Shrink {
+        let selector = selector.context("a shrink proof needs its verifier's selector")?;
         let proof: ShrinkPacket = bincode::deserialize(stored)?;
         return Ok([&selector[..], &proof.packet].concat());
     }
@@ -650,11 +657,12 @@ mod tests {
             packet: vec![3, 4, 5],
             profile_id: [6; 32],
         })?;
-        let sent = onchain_proof(&stored, AggregationMode::Shrink, selector)?;
+        let sent = onchain_proof(&stored, AggregationMode::Shrink, Some(selector))?;
+        assert!(onchain_proof(&stored, AggregationMode::Shrink, None).is_err());
         assert_eq!(sent[..4], selector);
         assert_eq!(sent[4..], [3, 4, 5]);
         // The stored form of another mode is not taken for a proof.
-        assert!(onchain_proof(&stored, AggregationMode::Groth16, selector).is_err());
+        assert!(onchain_proof(&stored, AggregationMode::Groth16, None).is_err());
         Ok(())
     }
 

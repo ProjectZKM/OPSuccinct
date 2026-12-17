@@ -9,7 +9,10 @@ use alloy_primitives::B256;
 use alloy_rlp::Header;
 use anyhow::{Context, Result};
 use metis_execution_stf::replay::RangeReplay;
-use metis_protocol::normal::{Head, ReplayInputs, ReplayRecord, WitnessSections};
+use metis_protocol::{
+    l1::Authority,
+    normal::{Head, ReplayInputs, ReplayRecord, WitnessSections},
+};
 use serde_json::Value;
 use ssz::{Decode, Encode};
 use std::{collections::HashMap, io::Read, path::Path};
@@ -46,6 +49,10 @@ impl Archive {
         Ok(serde_json::from_slice(self.read(name)?)?)
     }
 
+    fn authority(&self) -> Result<Authority> {
+        Ok(serde_json::from_slice(self.read("authority.json")?)?)
+    }
+
     /// The archive network, with no Outbox and Genesis at execution height 0.
     pub fn config(&self) -> Result<RollupConfig> {
         let manifest = self.json("manifest.json")?;
@@ -58,7 +65,7 @@ impl Archive {
             upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
             execution_genesis: 0,
             outbox: None,
-            authority: serde_json::from_slice(self.read("authority.json")?)?,
+            authority: self.authority()?,
         })
     }
 
@@ -67,10 +74,8 @@ impl Archive {
         let hash = |key: &str| -> Result<[u8; 32]> {
             Ok(serde_json::from_value::<B256>(c[key].clone())?.0)
         };
-        let initial = metis_protocol::l1::external(
-            &serde_json::from_slice(self.read("authority.json")?)?,
-            &self.json("evidence.json")?,
-        )?;
+        let initial =
+            metis_protocol::l1::external(&self.authority()?, &self.json("evidence.json")?)?;
         Ok(Head {
             h: 0,
             e: 0,
@@ -97,7 +102,7 @@ impl Archive {
             self.genesis_head()?,
             serde_json::from_value(self.json("manifest.json")?)?,
             None,
-            serde_json::from_slice(self.read("authority.json")?)?,
+            self.authority()?,
             metis_protocol::l1::Finality::External,
             &self.json("evidence.json")?,
         )?;

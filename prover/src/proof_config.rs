@@ -1,53 +1,50 @@
 //! The proof configuration as the document Metis's `SetProofConfig` script
 //! reads: the program keys and rollup configuration hash of a `ProofConfig`,
-//! which names no verifier, and the rollup configuration that hash is of, field by field as `RollupConfig` and
-//! `L1Authority` of `SettlementRange.sol`.
+//! which names no verifier, and the rollup configuration that hash is of,
+//! field by field as `RollupConfig` and `L1Authority` of
+//! `SettlementRange.sol`.
 //!
 //! Integers are decimal strings, since an epoch can be `u64::MAX`. An absent
 //! value is zero with its flag false, as it is hashed.
 use crate::db::Commitments;
 use alloy_primitives::hex;
-use metis_protocol::l1::{Authority, BeaconPreset};
-use metis_range::RollupConfig;
+use metis_protocol::l1::Authority;
+use metis_range::{RollupConfig, authority_words};
 use serde_json::{Value, json};
 
+/// `L1Authority`, from the words the authority hash is over.
 fn authority(a: &Authority) -> Value {
-    let number = |n: Option<u64>| n.unwrap_or_default().to_string();
-    let gloas_version = a.light_client.gloas_version;
-    let forks: Vec<Value> = a
-        .chain
-        .blob_forks()
-        .into_iter()
-        .map(|(time, schedule)| {
+    let w = authority_words(a);
+    let forks: Vec<Value> = w
+        .blobForks
+        .iter()
+        .map(|f| {
             json!({
-                "hasTime": time.is_some(),
-                "time": number(time),
-                "hasSchedule": schedule.is_some(),
-                "max": number(schedule.map(|s| s.max)),
-                "baseFeeUpdateFraction": number(schedule.map(|s| s.base_fee_update_fraction)),
+                "hasTime": f.hasTime,
+                "time": f.time.to_string(),
+                "hasSchedule": f.hasSchedule,
+                "max": f.max.to_string(),
+                "baseFeeUpdateFraction": f.baseFeeUpdateFraction.to_string(),
             })
         })
         .collect();
     json!({
-        "preset": match a.preset {
-            BeaconPreset::Mainnet => "0",
-            BeaconPreset::Minimal => "1",
-        },
-        "chainId": a.chain.chain_id.to_string(),
-        "executionGenesis": hex::encode_prefixed(a.genesis.0),
-        "genesisTime": a.beacon_genesis.genesis_time.to_string(),
-        "genesisValidatorsRoot": hex::encode_prefixed(a.beacon_genesis.genesis_validators_root.0),
-        "slotSeconds": a.slot_seconds.to_string(),
-        "fuluEpoch": a.fulu_epoch.to_string(),
-        "gloasEpoch": a.gloas_epoch.to_string(),
-        "checkpoint": hex::encode_prefixed(a.light_client.checkpoint.0),
-        "forkVersion": hex::encode_prefixed(a.light_client.fork_version.0),
-        "hasGloasVersion": gloas_version.is_some(),
-        "gloasVersion": hex::encode_prefixed(gloas_version.map(|v| v.0).unwrap_or_default()),
-        "hasOsaka": a.chain.osaka_time.is_some(),
-        "osakaTime": number(a.chain.osaka_time),
-        "hasAmsterdam": a.chain.amsterdam_time.is_some(),
-        "amsterdamTime": number(a.chain.amsterdam_time),
+        "preset": w.preset.to_string(),
+        "chainId": w.chainId.to_string(),
+        "executionGenesis": hex::encode_prefixed(w.executionGenesis),
+        "genesisTime": w.genesisTime.to_string(),
+        "genesisValidatorsRoot": hex::encode_prefixed(w.genesisValidatorsRoot),
+        "slotSeconds": w.slotSeconds.to_string(),
+        "fuluEpoch": w.fuluEpoch.to_string(),
+        "gloasEpoch": w.gloasEpoch.to_string(),
+        "checkpoint": hex::encode_prefixed(w.checkpoint),
+        "forkVersion": hex::encode_prefixed(w.forkVersion),
+        "hasGloasVersion": w.hasGloasVersion,
+        "gloasVersion": hex::encode_prefixed(w.gloasVersion),
+        "hasOsaka": w.hasOsaka,
+        "osakaTime": w.osakaTime.to_string(),
+        "hasAmsterdam": w.hasAmsterdam,
+        "amsterdamTime": w.amsterdamTime.to_string(),
         "blobForks": forks,
     })
 }

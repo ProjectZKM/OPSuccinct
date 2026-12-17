@@ -292,7 +292,7 @@ async fn heights(
 /// is the settled anchor on L1; heights between it and `start` are replayed
 /// natively to reach the Outbox checkpoint at `start - 1`.
 #[allow(clippy::too_many_arguments)]
-pub async fn state_input(
+pub async fn range_input(
     rpc: &MetisRpc,
     config: &ReplayConfig,
     rollup: &RollupConfig,
