@@ -42,7 +42,7 @@ sequenceDiagram
     P->>P: one aggregation proof for the settlement
     P->>S: acceptRange(claim, proof)
     S->>V: verifyProof(aggregationVkey, publicValues, proof)
-    Note over S: store the post anchor, emit RangeAccepted and BatchesAccepted
+    Note over S: store the post anchor, emit RangeAccepted
 ```
 
 | Location | State |
@@ -93,11 +93,11 @@ function acceptRange(SettlementClaim calldata claim, bytes calldata proof) exter
 5. Commits to the IDs (`batchCommitment`): `keccak256(BATCHES_TAG ‖ n ‖ id_0 ‖ … ‖ id_{n-1})`, with the number `n` of the IDs as one word. For one Batch too: the commitment is not its ID.
 6. Builds the public values from its own state and the claim ([below](#public-values)).
 7. Calls `verifyProof(aggregationVkey, publicValues, proof)` on the verifier of its proof configuration.
-8. Stores `claim.post` as the accepted anchor and emits `RangeAccepted` and `BatchesAccepted(accepted, batches)`.
+8. Stores `claim.post` as the accepted anchor and emits `RangeAccepted`, which carries the commitment and the list `batches`.
 
 Any of these that fails, a rejected proof included, reverts with `InvalidRange`.
 
-The commitment of step 5 fixes the list by itself: it binds the number of the IDs and each of them, so two lists have the same commitment only if they are the same list. The list in `BatchesAccepted` is therefore the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them. Step 4 keeps the list to IDs a node can resolve.
+The commitment of step 5 fixes the list by itself: it binds the number of the IDs and each of them, so two lists have the same commitment only if they are the same list. The list in `RangeAccepted` is therefore the one the proof was made for, and a node reads the settled Batches from the event instead of searching for them. Step 4 keeps the list to IDs a node can resolve.
 
 That every listed Batch is published in full is not checked by the transaction. The aggregation program proves it, from `publishedBitmap` in the settlement's storage at the checkpoint's L1 block.
 
