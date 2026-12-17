@@ -362,8 +362,11 @@ stays stored and the service tries again on every pass of its loop.
   CPUs.
 - A spool prover must know the `shrink` kind: an older one answers the
   request with an error.
-- The native check uses the proof's own shrink key, so it checks the proof
-  and not the key. The approved key is the one the deployed verifier pins.
+- The native check is against the compact shrink key the service's own
+  Ziren derives from setup, not the proof's: a proof from a prover of another
+  Ziren build is refused when it is made, with both keys in the error. So the
+  service and whatever proves for it (a spool prover, a GPU server) run the
+  same Ziren. The approved key is still the one the deployed verifier pins.
 - With the mock backend the shrink proof is a placeholder with no packet:
   as in the other modes, the values are pinned on the development verifier
   and no proof is sent.

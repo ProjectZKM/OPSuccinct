@@ -383,8 +383,10 @@ impl ShrinkPacket {
 /// the cuda backend asks its GPU server, every other backend proves in this
 /// process. Every way makes the same proof.
 ///
-/// The shrink proof is verified here against its own key, which checks the
-/// proof and not the key: only the verifier on chain holds the approved one.
+/// The shrink proof is verified here against the compact shrink key this
+/// build of Ziren derives from setup, never its own: a proof made by another
+/// build is under another key, and is refused here and not on chain. The
+/// approved key is still the one the deployed verifier pins.
 ///
 /// With `export`, the proof, the program key and the public values are left
 /// there as `shrink.bin`, `application_vk.bin` and `public_values.bin`, the
@@ -415,7 +417,18 @@ pub fn shrink_packet(
     };
     let proof = *proof;
     let prover = client.prover.zkm_prover();
-    let trusted = ShrinkVerifierData::from_trusted_key(proof.vk.clone());
+    let trusted = prover
+        .compact_shrink_vk::<Keccak256Suite>()
+        .map_err(|e| anyhow::anyhow!("the compact shrink key of this build: {e}"))?;
+    let trusted = ShrinkVerifierData::from_trusted_key(trusted.as_ref().clone());
+    let key = zkm_pcs::shrink::shrink_key_digest(&proof.vk);
+    anyhow::ensure!(
+        key == *trusted.id(),
+        "the shrink proof is under the key {}, and this build's compact shrink key is {}: \
+         the prover that made it runs another Ziren",
+        B256::from(key),
+        B256::from(*trusted.id()),
+    );
     prover
         .verify_shrink_with::<Shrink>(&proof, vk, &trusted, &public_values)
         .map_err(|e| anyhow::anyhow!("the shrink proof does not verify: {e}"))?;
