@@ -102,13 +102,12 @@ def bind_program_source(c):
 
     Ziren `vk.bytes32()` is the key's eight KoalaBear elements, 31 bits each,
     most significant first. The proof's public values hold the same elements
-    in the fields `application_fields`, which the kernels bind to the proof's
-    committed digest. Packet fields are canonical, so a key with an element
-    past the modulus equals none of them.
+    in the packet fields the program names (op 19), which the kernels bind to
+    the proof's committed digest. Packet fields are canonical, so a key with
+    an element past the modulus equals none of them.
     """
-    fields=c.manifest.get('application_fields')
-    assert fields is not None,'program.json has no application_fields: compile the machine again'
-    assert len(fields)==8 and len(set(fields))==8 and all(0<=f<c.meta['field_count'] for f in fields)
+    fields=c.application_fields
+    assert len(fields)==8 and len(set(fields))==8
     checks='\n'.join(
         f'     difference:=or(difference,xor(le32(mload(add(fields,{4*f}))),and(shr({31*(7-i)},programVKey),0x7fffffff)))'
         for i,f in enumerate(fields))

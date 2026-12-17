@@ -109,7 +109,7 @@ def main():
     print(f'deployed {len(addresses)} native kernels; total deployment gas {deploy_gas}',flush=True)
     if not a.skip_checkpoints:
         approved=json.loads((a.fixtures/'compiled/program.json').read_text())
-        ref=Reference(approved,packet,output)
+        ref=Reference(approved,packet,output,program_vkey)
         prefix=manifest['context_prefix_bytes'];reg_bytes=manifest['registers']*32
         original_context_bytes=prefix+32+len(packet)
         context=bytearray(manifest.get('context_bytes',original_context_bytes))

@@ -16,7 +16,8 @@ contract ShrinkReferenceVerifier {
     error InvalidProgram();
     error InvalidPacket();
     error AssertionFailed(uint256 pc, uint256 actual, uint256 expected);
-    error IncompleteOutputBinding(uint256 bound);
+    error IncompleteStatementBinding(uint256 bound);
+    error InvalidProgramVKey();
 
     struct Reader {
         bytes data;
@@ -29,9 +30,11 @@ contract ShrinkReferenceVerifier {
         uint256 hashes;
         uint256[] regs;
         bytes32 outputDigest;
-        // Bit i is set once op 17 has asserted byte i of outputDigest. The
-        // WHIR tail is only entered after all 32 bytes are bound, so a program
-        // cannot accept a proof without checking the complete statement.
+        // Bit i is set once op 17 has asserted byte i of outputDigest, and
+        // bit 32 + i once op 19 has asserted element i of the program key.
+        // The WHIR tail is only entered after all 32 bytes and all 8 elements
+        // are bound, so a program cannot accept a proof without checking the
+        // complete statement.
         uint256 bound;
     }
 
@@ -297,11 +300,16 @@ contract ShrinkReferenceVerifier {
         W.verify(p, c, roots, stripes, point, t);
     }
 
-    function verify(bytes calldata approvedProgram, bytes calldata wire, bytes32 expectedOutputDigest)
-        external
-        view
-        returns (bool)
-    {
+    /// Whether `wire` proves that the program `programVKey` (Ziren
+    /// `vk.bytes32()`: eight 31-bit field elements, most significant first)
+    /// committed the public values of digest `expectedOutputDigest`.
+    function verify(
+        bytes calldata approvedProgram,
+        bytes32 programVKey,
+        bytes calldata wire,
+        bytes32 expectedOutputDigest
+    ) external view returns (bool) {
+        if (uint256(programVKey) >> 248 != 0) revert InvalidProgramVKey();
         bytes memory program = approvedProgram;
         if (keccak256(program) != verifierProgramHash) revert InvalidProgram();
         Reader memory r = Reader(program, 0);
@@ -337,7 +345,7 @@ contract ShrinkReferenceVerifier {
             uint256 pc = r.at;
             uint256 op = n(r, 1);
             if (op == 255) {
-                if (e.bound != type(uint32).max) revert IncompleteOutputBinding(e.bound);
+                if (e.bound != type(uint40).max) revert IncompleteStatementBinding(e.bound);
                 whir(r, e, t);
                 return true;
             }
@@ -395,6 +403,13 @@ contract ShrinkReferenceVerifier {
                     revert AssertionFailed(pc, value, uint8(expectedOutputDigest[index]));
                 }
                 e.bound |= 1 << index;
+            } else if (op == 19) {
+                uint256 value = arg(r, e);
+                uint256 index = n(r, 1);
+                if (index >= 8) revert InvalidProgram();
+                uint256 element = (uint256(programVKey) >> (31 * (7 - index))) & 0x7fffffff;
+                if (value != element) revert AssertionFailed(pc, value, element);
+                e.bound |= 1 << (32 + index);
             } else {
                 revert InvalidProgram();
             }

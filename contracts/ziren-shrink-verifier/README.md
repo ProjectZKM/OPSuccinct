@@ -105,7 +105,7 @@ proof (246,750-byte raw packet) and a fresh build each way:
 | Build | `verify` transaction | Deployment, all modules |
 | --- | --- | --- |
 | Application key compiled in | 15,312,888 | 140,460,790 |
-| Application key as an argument | 15,307,849 | 139,688,874 |
+| Application key as an argument | 15,313,397 | 140,426,867 |
 
 Two guests gave the same `machine.json` and `program.bin`. The entry built from
 the first guest's proof accepted the second guest's proof under the second key,

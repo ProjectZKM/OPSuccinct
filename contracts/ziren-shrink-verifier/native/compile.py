@@ -1622,6 +1622,13 @@ class Compiler:
         # same gate at run time.
         bound={op[3] for op in self.ops if op[0]==17}
         assert bound==set(range(32)),('program does not bind all 32 output digest bytes',sorted(bound))
+        # Likewise the eight elements of the caller's program key (op 19), each
+        # to one packet field. The entry makes the comparison (`_bindProgram`):
+        # a kernel does not hold the key.
+        binds=[(op[3],op[2]) for op in self.ops if op[0]==19]
+        assert sorted(i for i,_ in binds)==list(range(8)),('program does not bind the 8 program key elements once each',binds)
+        assert all(ref&0xf0000000==0x40000000 and ref&0x0fffffff<self.meta['field_count'] for _,ref in binds),'program key bound to a non-field'
+        self.application_fields=[ref&0x0fffffff for _,ref in sorted(binds)]
         self.registers = manifest['registers']
         assert self.registers>0 and 256+32*self.registers+320<=0xa000,'native workspace overlaps Poseidon scratch'
         self.prefix = self.registers*32+288+32
@@ -1630,7 +1637,7 @@ class Compiler:
         self.program_hash = kh(source_program)
         self.pcs = []
         pc = 48
-        sizes = {4:13,5:13,6:13,7:9,8:9,10:5,11:5,12:5,13:5,14:6,15:37,16:9,17:6,20:13,21:13,22:13,23:13}
+        sizes = {4:13,5:13,6:13,7:9,8:9,10:5,11:5,12:5,13:5,14:6,15:37,16:9,17:6,19:6,20:13,21:13,22:13,23:13}
         for op in self.ops:
             assert source_program[pc] == op[0], ('opcode mismatch',pc,op[0])
             self.pcs.append(pc)
@@ -1797,7 +1804,7 @@ class Compiler:
                 live&=~writes
                 if op in (15,18):args=[]
                 if op==14:args=args[1:]
-                if op==17:args=args[:1]
+                if op in (17,19):args=args[:1]
                 for value in args:
                     if value&0xf0000000==0:live|=1<<value
             masks[at]=live
@@ -1830,7 +1837,7 @@ class Compiler:
             if value&0x10000000:return 'H'
             return kinds[value]
         for at,(op,dst,*args) in enumerate(self.ops):
-            if op not in (8,10,11,12,14,17):assert 0 <= dst < self.registers
+            if op not in (8,10,11,12,14,17,19):assert 0 <= dst < self.registers
             if op in (4,5,6,20,21,22,23):
                 a,b=map(kind,args)
                 assert a in ('F','E') and b in ('F','E'),'noncanonical arithmetic operand'
@@ -1840,7 +1847,7 @@ class Compiler:
             elif op==7:
                 a=kind(args[0]);assert a in ('F','E'),'noncanonical inverse operand'
                 assign(at,dst,a)
-            elif op in (10,11,14,17):
+            elif op in (10,11,14,17,19):
                 a=kind(args[1] if op==14 else args[0])
                 assert a in (('F','E') if op==11 else ('F',)),'noncanonical transcript/public operand'
             elif op==8:
@@ -2011,13 +2018,13 @@ class Compiler:
             refs = [identity] if identity is not None else args
             if op == 14: refs = args[1:]
             if op in (15,18): refs = []
-            if op == 17: refs = args[:1]
+            if op in (17,19): refs = args[:1]
             for value in refs:
                 if value & 0xf0000000 == 0:
                     assert 0 <= value < self.registers
                     used.add(value)
                     if value not in written: inputs.add(value)
-            if op not in (8,10,11,12,14,17):
+            if op not in (8,10,11,12,14,17,19):
                 destinations = set(range(dst,dst+(8 if op in (16,18) else 1)))
                 assert all(0 <= value < self.registers for value in destinations)
                 written.update(destinations)
@@ -2096,9 +2103,9 @@ class Compiler:
                 continue
             identity=self.identity_source([op,dst,*args])
             if identity==dst:continue
-            if op not in (8,10,11,12,14,17):
+            if op not in (8,10,11,12,14,17,19):
                 assert dst < self.registers
-            dest = 256+32*slots[dst] if op not in (8,10,11,12,14,17) else None
+            dest = 256+32*slots[dst] if op not in (8,10,11,12,14,17,19) else None
             if identity is not None:
                 code.append(f'mstore({dest},{ref(identity)})')
                 lazy.discard(dst)
@@ -2164,6 +2171,9 @@ class Compiler:
                 for j in range(8):
                     code.append(f'mstore({256+32*slots[dst+j]},mod(le32(mload({4*j})),{P}))')
                 lazy.difference_update(range(dst,dst+8))
+            elif op == 19:
+                # Checked by the entry before any kernel runs (`_bindProgram`).
+                assert 0 <= args[1] < 8 and args[0]&0xf0000000 == 0x40000000
             elif op == 17:
                 assert 0 <= args[1] < 32
                 output_at = self.registers*32+288
@@ -2442,7 +2452,7 @@ def main():
         try:
             # Default to preserved permutation boundaries. Hot-kernel-only
             # overrides retain the same adaptive code-size/stack safeguards.
-            simple=a.compact_public_bindings and all(op[0] in (8,10,11,12,15,17) for op in c.ops[lo:hi])
+            simple=a.compact_public_bindings and all(op[0] in (8,10,11,12,15,17,19) for op in c.ops[lo:hi])
             mode=(a.poseidon_optimizer or 'minimal') if hot else 'minimal' if simple else a.optimizer
             r=compile_yul(a.solc,c.kernel(lo,hi,name),name,cache,mode,
                           timeout=a.compile_timeout or (180 if a.update_kernels else 8),runs=runs)
@@ -2481,7 +2491,7 @@ def main():
             changed_settings=override and (r.get('optimizer')!=(a.poseidon_optimizer or 'minimal')
                 or r['optimizer_runs']!=(a.poseidon_runs if a.poseidon_runs is not None else a.runs))
             changed_boundaries=a.isolate_public_hash and hot and r['end']-r['start']>1
-            bindings_override=a.compact_public_bindings and all(op[0] in (8,10,11,12,15,17) for op in c.ops[r['start']:r['end']])
+            bindings_override=a.compact_public_bindings and all(op[0] in (8,10,11,12,15,17,19) for op in c.ops[r['start']:r['end']])
             changed_settings=changed_settings or (bindings_override and (r.get('optimizer')!='minimal' or r['optimizer_runs']!=a.runs))
             if r['source']!=old_source or changed_settings or changed_boundaries:
                 assert a.update_kernels,'kernel source/settings changed; use update-kernels to compile the new implementation'

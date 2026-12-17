@@ -60,17 +60,20 @@ contract NativeTerminalTest {
 
     function testCompleteNativeAndReferenceAgree() public view {
         require(nativeVerifier.verifierProgramHash()==keccak256(program),"source program identity");
-        require(referenceVerifier.verify(program,packet,digest));
+        require(referenceVerifier.verify(program,programVKey,packet,digest));
         require(nativeVerifier.verify(programVKey,packet,digest));
     }
 
     /// The entry is built for no one program: a key that differs from the
     /// proof's in any of its eight elements, or is not canonical, is refused.
     function testOtherProgramKeyRejected() public view {
+        bool ok;bytes memory error;
         for(uint256 bit;bit<256;bit+=31){
             bytes32 other=bytes32(uint256(programVKey)^(1<<(bit<248?bit:255)));
-            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(other,packet,digest)));
+            (ok,error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(other,packet,digest)));
             require(!ok && bytes4(error)==bytes4(keccak256("WrongProgramVKey(bytes32)")),"another program key accepted");
+            (ok,)=address(referenceVerifier).staticcall(abi.encodeCall(referenceVerifier.verify,(program,other,packet,digest)));
+            require(!ok,"reference accepted another program key");
         }
     }
 
@@ -103,7 +106,7 @@ contract NativeTerminalTest {
     function rejectBoth(bytes memory bad,bytes32 output) private view {
         (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(programVKey,bad,output)));
         require(!ok && error.length>0,"native accepted invalid input or OOG");
-        (ok,error)=address(referenceVerifier).staticcall(abi.encodeCall(referenceVerifier.verify,(program,bad,output)));
+        (ok,error)=address(referenceVerifier).staticcall(abi.encodeCall(referenceVerifier.verify,(program,programVKey,bad,output)));
         require(!ok && error.length>0,"reference accepted invalid input or OOG");
     }
 

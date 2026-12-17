@@ -97,7 +97,10 @@ def poseidon(values,constants):
 
 
 class Reference:
-    def __init__(self,manifest,packet,output):
+    def __init__(self,manifest,packet,output,program_vkey=None):
+        # `program_vkey` is the 32-byte key of the call. Without one, the
+        # program key bindings (op 19) are not checked.
+        self.program_vkey=None if program_vkey is None else int.from_bytes(program_vkey,'big')
         self.manifest=manifest;self.meta=manifest['metadata']
         self.regs=[0]*manifest['registers'];self.t=Transcript();self.output=output
         nf=self.meta['field_count'];nh=self.meta['hash_count']
@@ -143,6 +146,10 @@ class Reference:
                 digest=kh(b'ziren-keccak-root-felts-v1'+self.get(args[0]).to_bytes(32,'big'))
                 self.regs[dst:dst+8]=[int.from_bytes(digest[i:i+4],'little')%P for i in range(0,32,4)]
             elif code==17:assert self.get(args[0])==self.output[args[1]],('output',index)
+            elif code==19:
+                key=self.program_vkey
+                if key is not None:
+                    assert key>>248==0 and self.get(args[0])==(key>>(31*(7-args[1])))&0x7fffffff,('program key',index)
             elif code==18:
                 indices,_=args
                 self.regs[dst:dst+8]=poseidon([self.fields[i] for i in indices],self.meta['poseidon_constants'])
