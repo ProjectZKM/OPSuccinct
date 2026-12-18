@@ -12,7 +12,7 @@ more than once, only the latest run is recorded.
 [A full Batch](#a-full-batch) is of an earlier devnet of the same day,
 [Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
-2026-12-15.
+2026-12-18.
 
 ## The settlement since
 
@@ -28,8 +28,10 @@ was run; where it names something below, read it as of that day:
 | A proof configuration of five values | Six: the verifier and those five |
 
 [Settlement](settlement.md#proof-configuration) and
-[Upgrades](upgrade.md) describe the contract as it is. None of the rows has
-been run end to end with real proofs yet; see [Not covered](#not-covered).
+[Upgrades](upgrade.md) describe the contract as it is.
+[The shrink mode of the service](#the-shrink-mode-of-the-service) ran
+against it with real proofs, up to the settlement, which was simulated and
+not sent; see [Not covered](#not-covered).
 
 ## Result
 
@@ -261,12 +263,10 @@ By any run:
 - reth as the L1 execution node.
 - The proving network backend.
 - A Groth16 settlement with the claim that lists the Batch IDs.
-- The one proof configuration: a settlement after `setProgramKeys`, a
-  rejected proof under the replaced configuration, and `withdrawProofConfig`.
-  Metis's contract tests and this repository's `settlement_on_anvil` cover
-  them without real proofs.
-- A real verifier set through the proof configuration, with the
-  implementation in place.
+- The one proof configuration: a settlement that is accepted after
+  `setProgramKeys`, a rejected proof under the replaced configuration, and
+  `withdrawProofConfig`. Metis's contract tests and this repository's
+  `settlement_on_anvil` cover them without real proofs.
 - A settlement in shrink mode sent as a transaction: see
   [The shrink mode of the service](#the-shrink-mode-of-the-service).
 
@@ -290,55 +290,55 @@ commits.
 
 ## The shrink mode of the service
 
-A run of 2026-12-15 proved one Batch (heights 1..=2) on a devnet with the
+A run of 2026-12-18 proved one Batch (heights 1..=2) on a devnet with the
 service in `AGGREGATION_PROOF_MODE=shrink` and simulated its settlement;
-the transaction was not sent. It ran geth as the L1, the Ziren revision
-`7d69506d`, the GPU server of the same revision for the compressed proofs,
-and the shrink on 48 CPU threads of the service's host. The verifier was
-built from the proof the service exported (`SHRINK_EXPORT_DIR`), and its
-entry was the settlement's `rangeVerifier`, with no gateway between them.
-The service read the selector from the entry's `VERIFIER_HASH()`.
+the transaction was not sent. It is the only run against the settlement as
+it is now: one proof configuration that holds the verifier,
+`acceptRange(claim, proof)`, and a claim that lists the Batch IDs.
+
+- The L1 was geth, on a fork past Osaka.
+- Ziren was `8744c02d` with the query indices of the verification handed
+  out, and the GPU server was built from the GPU prover's `48bf9117`.
+- The shrink verifier was not built for this run. It is one for the Ziren
+  version, built beforehand from another aggregation proof, and it took this
+  one. `setProgramKeys` put it into the proof configuration with the four
+  program keys, and the implementation stayed.
+- The service submits the depth-first packet: the raw packet with one
+  Merkle multiproof for each queried oracle in place of a path for each
+  query.
 
 | Proof | Kind | Time |
 | --- | --- | --- |
-| DA | compressed | 22 s |
-| Signature | compressed | 6 s |
-| Range, 1..=2 | compressed | 11 s on the GPU |
-| Aggregation | compressed, then shrunk | 382 s, 374 s of them the shrink |
+| DA | compressed | 360 s on 48 CPU threads, before the GPU job was there |
+| Signature | compressed | 8 s |
+| Range, 1..=2 | compressed | 118 s, with the wait for the GPU job to start |
+| Aggregation | compressed, then shrunk | 14 s |
 
-The range proof's request waited 55 minutes in the spool directory before
-the proving host saw it. The two hosts share the directory over NFS, and the
-proving host kept answering that the request's `ready` file was absent until
-the directory was listed there. Both sides list the directory since.
+The raw packet is 246,750 bytes (22,606 field elements and 4,884 hashes),
+with derived sumchecks; the depth-first packet of the same proof is 204,126
+bytes. The verifier's 37 contracts took 927,333,089 gas to deploy: that L1
+prices contract creation after its last fork far above earlier ones.
 
-The packet is 246,750 bytes (22,606 field elements and 4,884 hashes), raw
-with derived sumchecks. The verifier's 37 kernel contracts took 928,007,368
-gas to deploy: that L1 prices contract creation after its last fork far above
-earlier ones.
-
-| Call | Calldata | Gas used | Smallest gas limit that succeeds |
-| --- | --- | --- | --- |
-| `verify` on the verifier alone | 246,852 B | 15,813,528 | about 15,813,900 |
-| `acceptRange` | 247,396 B | 16,735,362 | about 16,938,200 |
+| Call | Packet | Calldata | Gas used | Smallest gas limit that succeeds |
+| --- | --- | --- | --- | --- |
+| `verify` on the verifier alone | raw | 246,884 B | 15,815,576 | about 15,815,700 |
+| `verify` on the verifier alone | depth-first | 204,260 B | 14,779,537 | about 14,903,000 |
+| `acceptRange`, as the service sends it | depth-first | 204,740 B | 16,088,579 | about 16,292,700 |
 
 The gas used is from `eth_simulateV1`; the smallest limit is searched with
 `eth_call`.
 
-**The settlement was not sent.** Two limits stand in the way:
+`acceptRange` fits the 16,777,216 gas a transaction may use: the smallest
+limit it succeeds with is 484,492 below the cap. With the raw packet it did
+not: a run of 2026-12-17 needed a limit 159,123 above the cap. The limit
+exceeds the gas used because every call on the way to the verification
+keeps a 64th of the gas back.
 
-- geth's transaction pool takes at most 131,072 bytes a transaction and
-  refuses this one (247,507 bytes signed) before it runs.
-- `acceptRange` uses 41,854 gas less than the 16,777,216 cap, but the
-  smallest gas limit it succeeds with is 160,954 above the cap. The
-  settlement and the entry's `verifyProof` add 921,834 gas to the
-  verification itself. The limit has to exceed the gas used because every
-  call on the way to the verification keeps a 64th of the gas back.
+**The settlement was not sent.** The signed transaction is 204,850 bytes,
+and geth's transaction pool takes at most 131,072 bytes a transaction and
+refuses this one before it runs (`oversized data`).
 
-Called with a limit of 30,000,000 (`eth_call`), `acceptRange` succeeds, so
-the proof, the selector and the claim are right. Under the cap it reverts with
-`InvalidRange`: `L1Settlement` catches whatever the verifier's call fails
-with, running out of gas included, and reverts with that error.
-
-These are the gas figures of the devnet's fork, which is past Osaka. On a
-local Osaka node the same verifier's `verify` uses 15,311,997 gas, about
-500,000 less; `acceptRange` was not run there.
+These are the gas figures of the devnet's fork. On a local Osaka node the
+same verifier's `verify` uses 15,323,050 gas with the raw packet of an
+aggregation proof and 14,771,324 with the depth-first one; `acceptRange` was
+not run there.

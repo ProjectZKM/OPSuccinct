@@ -366,11 +366,10 @@ verifier is deployed and reached, the service finds no verifier to read the
 selector from, or `acceptRange` would revert, and it sends nothing; the proof
 stays stored and the service tries again on every pass of its loop.
 
-- On CPUs one shrink of an aggregation proof took 455 s on 48 threads,
-  and the packet is 246,750 bytes
-  ([run](e2e.md#the-shrink-mode-of-the-service)). A GPU server needs the
-  device compact shrink to do better; an older server proves it on its own
-  CPUs.
+- A GPU server with the device compact shrink made an aggregation proof and
+  shrank it in 14 s, and the packet is 204,126 bytes
+  ([run](e2e.md#the-shrink-mode-of-the-service)). An older server proves the
+  shrink on its own CPUs, which took minutes.
 - A spool prover must know the `shrink` kind: an older one answers the
   request with an error.
 - The native check is against the compact shrink key the service's own
@@ -384,9 +383,9 @@ stays stored and the service tries again on every pass of its loop.
 - The log line `shrunk` carries the duration, the packet size and the
   profile ID.
 
-The settlement cannot be sent as one ordinary transaction yet: it is larger
-than a node's transaction pool takes and needs more gas than a transaction
-may use. [The run](e2e.md#the-shrink-mode-of-the-service) has the
+The settlement cannot be sent as one ordinary transaction yet: it fits the
+gas a transaction may use, but it is larger than a node's transaction pool
+takes. [The run](e2e.md#the-shrink-mode-of-the-service) has the
 measurements.
 
 ## Changing the proof configuration
