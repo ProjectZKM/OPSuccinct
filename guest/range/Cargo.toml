@@ -20,6 +20,9 @@ sha3 = { version = "0.11", default-features = false }
 # metis-protocol links blst for its L1 light client, which the guest does not
 # run; blst's default thread pool cannot be built for the zkVM.
 blst = { version = "0.3.17", features = ["no-threads"] }
+# The BN254 precompiles of evm2 on `substrate-bn`, which has a Ziren patch;
+# the default, `ark-bn254`, has none.
+evm2 = { version = "1.0.0", default-features = false, features = ["bn"] }
 
 [profile.release]
 opt-level = 3
@@ -32,6 +35,7 @@ ethereum_hashing = { path = "../patches/ethereum_hashing" }
 # Precompile patches
 sha2 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.10.9", package = "sha2" }
 sha2-v0-11 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.11.3", package = "sha2" }
+bn = { git = "https://github.com/ziren-patches/bn", branch = "patch-0.6.0-ziren-v2.0.0", package = "substrate-bn" }
 k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-k256-0.13.4-ziren-v2.0.0" }
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
