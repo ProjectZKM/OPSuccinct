@@ -13,14 +13,14 @@ from transport import encode_zero_runs
 B,W,sel,base_name,cand_name,count=sys.argv[1:7];count=int(count);RPC=sys.argv[7] if len(sys.argv)>7 else 'http://127.0.0.1:18611'
 base=json.load(open(f'{B}/{base_name}-osaka.json'))['entry_address'];cand=json.load(open(f'{B}/{cand_name}-osaka.json'))['entry_address']
 m=json.load(open(W+'/compiled/program.json'));meta=m['metadata'];packet=bytearray(open(W+'/raw.bin','rb').read())
-digest=bytes.fromhex(json.load(open(W+'/statement.json'))['output_digest'][2:])
+statement=json.load(open(W+'/statement.json'));digest=bytes.fromhex(statement['output_digest'][2:]);vkey=statement['program_vkey'][2:]
 nf=meta['field_count']
 def rpc(meth,params):
     q=urllib.request.Request(RPC,json.dumps({'jsonrpc':'2.0','id':1,'method':meth,'params':params}).encode(),{'Content-Type':'application/json'})
     with urllib.request.urlopen(q,timeout=600) as f:return json.load(f)
 def call(entry,pkt,dig):
     pkt=encode_zero_runs(bytes(pkt),meta['field_count'],meta['hash_count'],8);n=len(pkt);pad=(32-n%32)%32
-    r=rpc('eth_call',[{'to':entry,'data':'0x'+sel+(64).to_bytes(32,'big').hex()+dig.hex()+n.to_bytes(32,'big').hex()+pkt.hex()+'00'*pad,'gas':hex(16_777_216)},'latest'])
+    r=rpc('eth_call',[{'to':entry,'data':'0x'+sel+vkey+(96).to_bytes(32,'big').hex()+dig.hex()+n.to_bytes(32,'big').hex()+pkt.hex()+'00'*pad,'gas':hex(16_777_216)},'latest'])
     return 'accept' if r.get('result','').endswith('1') else 'reject'
 def slots(x,acc):
     if isinstance(x,dict):

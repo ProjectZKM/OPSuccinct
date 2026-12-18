@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField32, PrimeField64};
+use p3_field::{BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField32, PrimeField64};
 use p3_keccak::Keccak256Hash;
 use p3_symmetric::{CryptographicHasher, MerkleCap};
 use serde::{Deserialize, Serialize};
@@ -25,10 +25,15 @@ fn root_felts(root: &[u8; 32]) -> [F; 8] {
 
 use zkm_pcs::shard_level::shard_proof::{EvaluationProof, FoldOrientation, JaggedShardProof};
 use zkm_pcs::shard_level::types::PartialSumcheckProof;
+use zkm_pcs::shard_level::univariate_skip::{SKIP_BITS, SKIP_POLY_LEN, SKIP_SIZE};
 use zkm_pcs::{ShardProof, StarkVerifyingKey};
 
 const MAGIC: &[u8; 4] = b"ZKET";
-const HEADER: usize = 38; // magic, version, mode, profile ID
+/// Version 2 carries the proof of Ziren 2.1: challenges in the quintic extension and no septic cumulative sums.
+pub const VERSION: u8 = 2;
+pub(crate) const HEADER: usize = 38; // magic, version, mode, profile ID
+/// Where the header holds the mode byte.
+pub(crate) const MODE_AT: usize = 5;
 type Digest = [u8; 32];
 type Bundle = JaggedPcsProofGeneric<M>;
 pub type Result<T> = core::result::Result<T, WireError>;
@@ -41,7 +46,7 @@ impl core::fmt::Display for WireError {
     }
 }
 impl std::error::Error for WireError {}
-fn ensure(ok: bool, message: &'static str) -> Result<()> {
+pub(crate) fn ensure(ok: bool, message: &'static str) -> Result<()> {
     if ok {
         Ok(())
     } else {
@@ -133,7 +138,7 @@ impl Profile {
     }
 
     pub fn id(&self) -> Digest {
-        let mut bytes = b"ziren-keccak-wire-profile-v1".to_vec();
+        let mut bytes = b"ziren-keccak-wire-profile-v2".to_vec();
         bytes.extend(shrink_key_digest(&self.vk));
         bytes.extend([self.mode as u8, self.derived_sumchecks as u8]);
         bytes.extend(&self.metadata);
@@ -169,7 +174,7 @@ impl Profile {
     pub fn encode(&self, proof: &ShardProof<SC>) -> Result<Vec<u8>> {
         let tape = self.tape(proof)?;
         let mut bytes = MAGIC.to_vec();
-        bytes.extend([1, self.mode as u8]);
+        bytes.extend([VERSION, self.mode as u8]);
         bytes.extend(self.id());
         bytes.extend(field_bytes(&tape.fields));
         if self.mode == Mode::Raw {
@@ -203,6 +208,27 @@ impl Profile {
         Ok(bytes)
     }
 
+    /// The depth-first packet of `proof`, whose oracles the verifier queried
+    /// at `indices` ([`crate::depth_first`]). The generated verifier takes it
+    /// in place of the raw packet.
+    pub fn encode_depth_first(
+        &self,
+        proof: &ShardProof<SC>,
+        indices: &[Vec<usize>],
+    ) -> Result<Vec<u8>> {
+        ensure(
+            self.mode == Mode::Raw,
+            "the depth-first packet is written from the raw one",
+        )?;
+        crate::depth_first::encode(
+            &self.encode(proof)?,
+            self.field_count,
+            self.digest_references,
+            &self.leaves,
+            indices,
+        )
+    }
+
     /// Strict canonical decode. Bounds come exclusively from the trusted
     /// profile. Re-encoding rejects unused nodes, alternative dictionaries,
     /// aliases, trailing bytes and alternate DAG representations.
@@ -218,7 +244,7 @@ impl Profile {
             at: 0,
         };
         ensure(
-            r.take(4)? == MAGIC && r.u8()? == 1 && r.u8()? == self.mode as u8,
+            r.take(4)? == MAGIC && r.u8()? == VERSION && r.u8()? == self.mode as u8,
             "wire header/version/mode",
         )?;
         ensure(r.take(32)? == self.id(), "wire profile mismatch")?;
@@ -443,8 +469,8 @@ impl Visit for F {
 }
 impl Visit for E {
     fn visit(&mut self, t: &mut Tape) -> Result<()> {
-        t.label("E4");
-        let mut coefficients: [F; 4] = self.as_basis_coefficients_slice().try_into().unwrap();
+        t.label("E5");
+        let mut coefficients: [F; 5] = self.as_basis_coefficients_slice().try_into().unwrap();
         coefficients.visit(t)?;
         *self = E::from_basis_coefficients_fn(|i| coefficients[i]);
         Ok(())
@@ -547,22 +573,11 @@ impl Visit for FoldOrientation {
         Ok(())
     }
 }
-macro_rules! structure { ($ty:ty {$($field:ident),* $(,)?}) => { impl Visit for $ty { fn visit(&mut self, t: &mut Tape) -> Result<()> { t.label(stringify!($ty)); $(t.label(stringify!($field)); self.$field.visit(t)?;)* Ok(()) } } }; }
-impl Visit for zkm_pcs::septic_extension::SepticExtension<F> {
-    fn visit(&mut self, t: &mut Tape) -> Result<()> {
-        self.0.visit(t)
-    }
-}
-impl Visit for zkm_pcs::septic_digest::SepticDigest<F> {
-    fn visit(&mut self, t: &mut Tape) -> Result<()> {
-        self.0.visit(t)
-    }
-}
-structure!(zkm_pcs::septic_curve::SepticCurve<F> { x, y });
+macro_rules! structure { ($ty:ty {$($field:ident),* $(,)?}) => { impl Visit for $ty { fn visit(&mut self, t: &mut Tape) -> Result<()> { t.label(stringify!($ty)); let Self { $($field),* } = self; $(t.label(stringify!($field)); $field.visit(t)?;)* Ok(()) } } }; }
 structure!(zkm_pcs::AirOpenedValues<E> { local, next });
-structure!(zkm_pcs::ChipOpenedValues<F, E> { preprocessed, main, permutation, quotient, global_cumulative_sum, local_cumulative_sum, log_degree });
-structure!(zkm_pcs::ShardOpenedValues < F, E > { chips });
-structure!(zkm_pcs::shard_level::shard_proof::ChipCumulativeSums<F, E> { local, global });
+structure!(zkm_pcs::ChipOpenedValues<E> { preprocessed, main, permutation, quotient, local_cumulative_sum, log_degree });
+structure!(zkm_pcs::ShardOpenedValues<E> { chips });
+structure!(zkm_pcs::shard_level::shard_proof::TraceRoundCommitment<F> { commitment, original_commitment });
 structure!(zkm_pcs::shard_level::types::LogUpGkrOutput<E> { numerator, denominator });
 structure!(zkm_pcs::shard_level::types::LogupGkrRoundProof<E> { numerator_0, numerator_1, denominator_0, denominator_1, sumcheck_proof });
 structure!(zkm_pcs::shard_level::types::ChipEvaluation<E> { log_degree, main_trace_evaluations_full, preprocessed_trace_evaluations_full });
@@ -696,6 +711,125 @@ impl Visit for PartialSumcheckProof<E> {
     }
 }
 
+/// The zerocheck sumcheck, whose first message is the univariate skip: a
+/// polynomial of `SKIP_POLY_LEN` coefficients that sums to the claim over the
+/// order-`SKIP_SIZE` subgroup, followed by ordinary rounds. The reduced point
+/// repeats the skip challenge in its last `SKIP_BITS` coordinates.
+///
+/// A derived profile omits the skip message's constant coefficient, each later
+/// round's linear coefficient, the repeated coordinates and the final
+/// evaluation; the identities the verifier checks define all of them.
+fn visit_zerocheck(proof: &mut PartialSumcheckProof<E>, t: &mut Tape) -> Result<()> {
+    if !t.derived {
+        return proof.visit(t);
+    }
+    t.label("zerocheck/skip/derived-c0-c1-point-and-final-eval");
+    let rounds = proof.univariate_polys.len();
+    ensure(
+        rounds >= 1 && proof.point_and_eval.0.len() == rounds - 1 + SKIP_BITS,
+        "zerocheck point/round count",
+    )?;
+    let original_claim = proof.claimed_sum;
+    let original_point = proof.point_and_eval.0.clone();
+    proof.claimed_sum.visit(t)?;
+    // Coordinates of the ordinary rounds, then the skip challenge once.
+    for coordinate in proof.point_and_eval.0.iter_mut().take(rounds) {
+        coordinate.visit(t)?;
+    }
+    let skip = proof.point_and_eval.0[rounds - 1];
+    for (coordinate, original) in proof.point_and_eval.0[rounds..]
+        .iter_mut()
+        .zip(&original_point[rounds..])
+    {
+        if t.decoding {
+            *coordinate = skip;
+        } else {
+            ensure(
+                *original == original_point[rounds - 1],
+                "zerocheck skip coordinates",
+            )?;
+            if t.zero {
+                *coordinate = E::ZERO;
+            }
+        }
+    }
+    let (mut claim, point) = if t.decoding {
+        (proof.claimed_sum, proof.point_and_eval.0.clone())
+    } else {
+        (original_claim, original_point)
+    };
+    let horner = |coefficients: &[E], x: E| {
+        coefficients
+            .iter()
+            .rev()
+            .fold(E::ZERO, |sum, &c| sum * x + c)
+    };
+    t.integer(rounds);
+    for (round, poly) in proof.univariate_polys.iter_mut().enumerate() {
+        let original = poly.coefficients.clone();
+        let n = original.len();
+        // The omitted coefficient: the constant one of the skip message, the linear one afterwards.
+        let omitted = usize::from(round != 0);
+        ensure(
+            if round == 0 {
+                n == SKIP_POLY_LEN
+            } else {
+                n >= 2
+            },
+            "unsupported zerocheck polynomial",
+        )?;
+        t.integer(n);
+        for (i, coefficient) in poly.coefficients.iter_mut().enumerate() {
+            if i != omitted {
+                coefficient.visit(t)?;
+            }
+        }
+        let mut coefficients = if t.decoding {
+            poly.coefficients.clone()
+        } else {
+            original
+        };
+        let value = if round == 0 {
+            // SKIP_SIZE * (c_0 + c_16 + c_32 + ...) is the claim.
+            claim * E::from_u32(SKIP_SIZE as u32).inverse()
+                - coefficients
+                    .iter()
+                    .step_by(SKIP_SIZE)
+                    .skip(1)
+                    .copied()
+                    .sum::<E>()
+        } else {
+            claim - coefficients[0].double() - coefficients.iter().skip(2).copied().sum::<E>()
+        };
+        if t.decoding {
+            poly.coefficients[omitted] = value;
+        } else {
+            ensure(coefficients[omitted] == value, "zerocheck round identity")?;
+            if t.zero {
+                poly.coefficients[omitted] = E::ZERO;
+            }
+        }
+        coefficients[omitted] = value;
+        // Round 0 is evaluated at the skip challenge, `point[rounds - 1]`;
+        // round i at the coordinate the verifier inserted in front of the
+        // earlier ones.
+        let alpha = point[rounds - 1 - round];
+        claim = horner(&coefficients, alpha);
+    }
+    if t.decoding {
+        proof.point_and_eval.1 = claim;
+    } else {
+        ensure(
+            proof.point_and_eval.1 == claim,
+            "zerocheck final evaluation",
+        )?;
+        if t.zero {
+            proof.point_and_eval.1 = E::ZERO;
+        }
+    }
+    Ok(())
+}
+
 fn prep_order(vk: &StarkVerifyingKey<SC>) -> Vec<String> {
     vk.chip_information
         .iter()
@@ -747,7 +881,7 @@ fn visit_parts(
     t: &mut Tape,
     prep_order: &[String],
 ) -> Result<()> {
-    t.label("CompactShrink/v1");
+    t.label("CompactShrink/v2");
     // A template writer zeroes fields as it visits them, so the claims a
     // derived profile omits are checked against the openings beforehand.
     let encoded_y = if t.derived && !t.decoding {
@@ -764,17 +898,21 @@ fn visit_parts(
     // The split() precondition binds both aliases, and decode restores them.
     t.label("inner-PV-alias/derived-main-seed");
     s.logup_gkr_proof.visit(t)?;
-    s.zerocheck_proof.visit(t)?;
+    visit_zerocheck(&mut s.zerocheck_proof, t)?;
     s.opened_values.visit(t)?;
     s.chip_heights.visit(t)?;
-    s.chip_cumulative_sums.visit(t)?;
     s.fold_orientation.visit(t)?;
     s.row_counts.visit(t)?;
     s.padding_column_counts.visit(t)?;
-    s.jagged_original_commitment.visit(t)?;
+    s.main_original_commitment.visit(t)?;
     s.preprocessed_original_commitment.visit(t)?;
     s.preprocessed_row_counts.visit(t)?;
     s.padding_row_heights.visit(t)?;
+    s.preceding_rounds.visit(t)?;
+    s.global_pow_witness.visit(t)?;
+    // The lane of the global hash chain is part of the approved geometry, like every other integer.
+    proof.global_chain_lane.visit(t)?;
+    let s: &mut JaggedShardProof<F, E> = &mut proof.jagged_shard_proof;
     if !t.derived {
         return bundle.visit(t);
     }
@@ -851,7 +989,8 @@ impl Graph {
         let mut recipes: BTreeMap<Digest, (Digest, Digest)> = BTreeMap::new();
         // Discover only exact Keccak identities among already authenticated
         // nodes. No transcript/query-index guessing or hash truncation occurs.
-        // Decoder/EVM execution follows explicit backward references, O(nodes).
+        // The on-chain reader follows explicit backward references, O(nodes).
+        // `Profile::decode` also re-encodes the proof to check canonicity.
         for level in 0..=maximum {
             let children: Vec<_> = heights
                 .iter()
@@ -974,7 +1113,7 @@ mod tests {
         let bytes = bincode::serialize(&proof).unwrap();
         let mut tape = Tape::writer(true, true);
         proof.visit(&mut tape).unwrap();
-        assert_eq!(tape.fields.len(), 28); // claim + two points + four coefficients
+        assert_eq!(tape.fields.len(), 35); // claim + two points + four coefficients
         tape.decoding = true;
         tape.zero = false;
         tape.metadata.clear();
@@ -982,5 +1121,41 @@ mod tests {
         assert_eq!(bincode::serialize(&proof).unwrap(), bytes);
         proof.univariate_polys[0].coefficients[1] += E::ONE;
         assert!(proof.visit(&mut Tape::writer(false, true)).is_err());
+    }
+    #[test]
+    fn derived_zerocheck_restores_the_skip_round() {
+        let e = |x: u32| E::from_u32(x);
+        let skip: Vec<E> = (0..SKIP_POLY_LEN as u32).map(|i| e(i + 2)).collect();
+        let claimed_sum = e(SKIP_SIZE as u32) * skip.iter().step_by(SKIP_SIZE).copied().sum::<E>();
+        let horner = |c: &[E], x: E| c.iter().rev().fold(E::ZERO, |s, &v| s * x + v);
+        let (r0, a1) = (e(5), e(7));
+        let claim = horner(&skip, r0);
+        let (c0, c2, c3, c4) = (e(11), e(13), e(17), e(19));
+        let round = vec![c0, claim - c0.double() - c2 - c3 - c4, c2, c3, c4];
+        let mut proof = PartialSumcheckProof {
+            univariate_polys: vec![
+                zkm_pcs::shard_level::types::UnivariatePolynomial { coefficients: skip },
+                zkm_pcs::shard_level::types::UnivariatePolynomial {
+                    coefficients: round.clone(),
+                },
+            ],
+            claimed_sum,
+            point_and_eval: (vec![a1, r0, r0, r0, r0], horner(&round, a1)),
+        };
+        let bytes = bincode::serialize(&proof).unwrap();
+        let mut tape = Tape::writer(true, true);
+        visit_zerocheck(&mut proof, &mut tape).unwrap();
+        // claim, two coordinates, the skip message without c0, the round without c1
+        assert_eq!(tape.fields.len(), 5 * (1 + 2 + SKIP_POLY_LEN - 1 + 4));
+        tape.decoding = true;
+        tape.zero = false;
+        tape.metadata.clear();
+        visit_zerocheck(&mut proof, &mut tape).unwrap();
+        assert_eq!(bincode::serialize(&proof).unwrap(), bytes);
+        proof.univariate_polys[0].coefficients[0] += E::ONE;
+        assert!(visit_zerocheck(&mut proof, &mut Tape::writer(false, true)).is_err());
+        proof.univariate_polys[0].coefficients[0] -= E::ONE;
+        proof.point_and_eval.0[3] += E::ONE;
+        assert!(visit_zerocheck(&mut proof, &mut Tape::writer(false, true)).is_err());
     }
 }

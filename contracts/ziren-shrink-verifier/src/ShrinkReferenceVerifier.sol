@@ -16,7 +16,8 @@ contract ShrinkReferenceVerifier {
     error InvalidProgram();
     error InvalidPacket();
     error AssertionFailed(uint256 pc, uint256 actual, uint256 expected);
-    error IncompleteOutputBinding(uint256 bound);
+    error IncompleteStatementBinding(uint256 bound);
+    error InvalidProgramVKey();
 
     struct Reader {
         bytes data;
@@ -29,9 +30,11 @@ contract ShrinkReferenceVerifier {
         uint256 hashes;
         uint256[] regs;
         bytes32 outputDigest;
-        // Bit i is set once op 17 has asserted byte i of outputDigest. The
-        // WHIR tail is only entered after all 32 bytes are bound, so a program
-        // cannot accept a proof without checking the complete statement.
+        // Bit i is set once op 17 has asserted byte i of outputDigest, and
+        // bit 32 + i once op 19 has asserted element i of the program key.
+        // The WHIR tail is only entered after all 32 bytes and all 8 elements
+        // are bound, so a program cannot accept a proof without checking the
+        // complete statement.
         uint256 bound;
     }
 
@@ -85,24 +88,30 @@ contract ShrinkReferenceVerifier {
                 default {
                     switch iszero(and(id, 0x20000000))
                     case 0 {
-                        if iszero(lt(add(index, 3), mload(add(e, 32)))) {
+                        // An extension operand is five consecutive LE32 fields.
+                        if iszero(lt(add(index, 4), mload(add(e, 32)))) {
                             mstore(0, errorSelector)
                             revert(0, 4)
                         }
-                        let w := shr(128, mload(add(add(mload(e), 70), mul(4, index))))
+                        let w := mload(add(add(mload(e), 70), mul(4, index)))
                         value := or(
-                            shl(8, and(w, 0x00ff00ff00ff00ff00ff00ff00ff00ff)),
-                            and(shr(8, w), 0x00ff00ff00ff00ff00ff00ff00ff00ff)
+                            shl(8, and(w, 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff)),
+                            and(shr(8, w), 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff)
                         )
                         value := or(
-                            shl(16, and(value, 0x0000ffff0000ffff0000ffff0000ffff)),
-                            and(shr(16, value), 0x0000ffff0000ffff0000ffff0000ffff)
+                            shl(16, and(value, 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff)),
+                            and(shr(16, value), 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff)
                         )
                         value := or(
-                            shl(32, and(value, 0x00000000ffffffff00000000ffffffff)),
-                            and(shr(32, value), 0x00000000ffffffff00000000ffffffff)
+                            shl(32, and(value, 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff)),
+                            and(shr(32, value), 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff)
                         )
-                        value := or(shl(64, and(value, 0x0000000000000000ffffffffffffffff)), shr(64, value))
+                        value := or(
+                            shl(64, and(value, 0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff)),
+                            and(shr(64, value), 0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff)
+                        )
+                        // The 20 wire bytes are now the low 160 bits, c0 in the low lane.
+                        value := and(or(shl(128, value), shr(128, value)), 0xffffffffffffffffffffffffffffffffffffffff)
                     }
                     default {
                         switch iszero(and(id, 0x10000000))
@@ -141,7 +150,7 @@ contract ShrinkReferenceVerifier {
             }
         } else if (kind == 1 || kind == 2) {
             uint256 first = n(r, 4);
-            uint256 stride = kind == 1 ? 4 : 16;
+            uint256 stride = kind == 1 ? 4 : 20;
             if (first + length * (stride / 4) > e.fields) revert InvalidProgram();
             bytes memory packet = e.packet;
             assembly ("memory-safe") {
@@ -161,21 +170,25 @@ contract ShrinkReferenceVerifier {
                         )
                     }
                     default {
-                        w := shr(128, w)
                         let value :=
                             or(
-                                shl(8, and(w, 0x00ff00ff00ff00ff00ff00ff00ff00ff)),
-                                and(shr(8, w), 0x00ff00ff00ff00ff00ff00ff00ff00ff)
+                                shl(8, and(w, 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff)),
+                                and(shr(8, w), 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff)
                             )
                         value := or(
-                            shl(16, and(value, 0x0000ffff0000ffff0000ffff0000ffff)),
-                            and(shr(16, value), 0x0000ffff0000ffff0000ffff0000ffff)
+                            shl(16, and(value, 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff)),
+                            and(shr(16, value), 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff)
                         )
                         value := or(
-                            shl(32, and(value, 0x00000000ffffffff00000000ffffffff)),
-                            and(shr(32, value), 0x00000000ffffffff00000000ffffffff)
+                            shl(32, and(value, 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff)),
+                            and(shr(32, value), 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff)
                         )
-                        value := or(shl(64, and(value, 0x0000000000000000ffffffffffffffff)), shr(64, value))
+                        value := or(
+                            shl(64, and(value, 0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff)),
+                            and(shr(64, value), 0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff)
+                        )
+                        // The 20 wire bytes are now the low 160 bits, c0 in the low lane.
+                        value := and(or(shl(128, value), shr(128, value)), 0xffffffffffffffffffffffffffffffffffffffff)
                         mstore(dst, value)
                     }
                 }
@@ -287,11 +300,16 @@ contract ShrinkReferenceVerifier {
         W.verify(p, c, roots, stripes, point, t);
     }
 
-    function verify(bytes calldata approvedProgram, bytes calldata wire, bytes32 expectedOutputDigest)
-        external
-        view
-        returns (bool)
-    {
+    /// Whether `wire` proves that the program `programVKey` (Ziren
+    /// `vk.bytes32()`: eight 31-bit field elements, most significant first)
+    /// committed the public values of digest `expectedOutputDigest`.
+    function verify(
+        bytes calldata approvedProgram,
+        bytes32 programVKey,
+        bytes calldata wire,
+        bytes32 expectedOutputDigest
+    ) external view returns (bool) {
+        if (uint256(programVKey) >> 248 != 0) revert InvalidProgramVKey();
         bytes memory program = approvedProgram;
         if (keccak256(program) != verifierProgramHash) revert InvalidProgram();
         Reader memory r = Reader(program, 0);
@@ -304,7 +322,7 @@ contract ShrinkReferenceVerifier {
         e.regs = new uint256[](n(r, 4));
         e.outputDigest = expectedOutputDigest;
         if (
-            wire.length != 38 + 4 * e.fields + 32 * e.hashes || bytes4(wire[:4]) != 0x5a4b4554 || wire[4] != 0x01
+            wire.length != 38 + 4 * e.fields + 32 * e.hashes || bytes4(wire[:4]) != 0x5a4b4554 || wire[4] != 0x02
                 || wire[5] != 0x00 || bytes32(wire[6:38]) != profile
         ) revert InvalidPacket();
         bytes memory packet = e.packet;
@@ -327,7 +345,7 @@ contract ShrinkReferenceVerifier {
             uint256 pc = r.at;
             uint256 op = n(r, 1);
             if (op == 255) {
-                if (e.bound != type(uint32).max) revert IncompleteOutputBinding(e.bound);
+                if (e.bound != type(uint40).max) revert IncompleteStatementBinding(e.bound);
                 whir(r, e, t);
                 return true;
             }
@@ -385,6 +403,13 @@ contract ShrinkReferenceVerifier {
                     revert AssertionFailed(pc, value, uint8(expectedOutputDigest[index]));
                 }
                 e.bound |= 1 << index;
+            } else if (op == 19) {
+                uint256 value = arg(r, e);
+                uint256 index = n(r, 1);
+                if (index >= 8) revert InvalidProgram();
+                uint256 element = (uint256(programVKey) >> (31 * (7 - index))) & 0x7fffffff;
+                if (value != element) revert AssertionFailed(pc, value, element);
+                e.bound |= 1 << (32 + index);
             } else {
                 revert InvalidProgram();
             }

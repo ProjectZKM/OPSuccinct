@@ -39,10 +39,37 @@ jobs:
       - run: cargo test --locked -p ziren-shrink-export --lib
       - run: cargo check --locked -p ziren-shrink-export --features machine --tests
 
+  metis:
+    runs-on: ubuntu-latest
+    env:
+      GOPROXY: https://proxy.golang.org,https://goproxy.cn,direct
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2026-09-17
+      - name: DA verification against the Metis test vector
+        run: cargo test --locked -p metis-da
+      - name: Aggregation checks
+        run: cargo test --locked -p metis-aggregation
+      - name: Range replay of the Metis test vector
+        run: cargo test --locked -p metis-range
+      - name: Signature verification against the Metis test vector
+        run: cargo test --locked -p metis-signature
+      - name: Host tools and their native checks
+        run: cargo test --locked -p metis-host
+      # The binding test compares with a Metis checkout next to this one and
+      # is skipped without it; the tests under prover/tests need a database
+      # or a local L1.
+      - name: Prover unit tests
+        run: cargo test --locked -p metis-prover --lib
+
   solidity:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: v1.7.1
@@ -52,7 +79,3 @@ jobs:
         run: >-
           forge test --root contracts/ziren-shrink-verifier
           --no-match-contract 'ShrinkReferenceVerifierTest|OptimizedKernelsTest|KeccakWireReaderTest|StackedWhirTest'
-      - name: Output oracle format and Foundry tests
-        run: |
-          forge fmt --check --root contracts/metis-output-oracle
-          forge test --root contracts/metis-output-oracle

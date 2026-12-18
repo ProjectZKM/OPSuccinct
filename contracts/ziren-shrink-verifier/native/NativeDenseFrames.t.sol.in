@@ -41,6 +41,7 @@ contract DenseFrameHarness is NativeTerminalVerifier {
     constructor(address[] memory modules) NativeTerminalVerifier(
         modules,keccak256(abi.encode(uint256(2),modules[0].codehash,modules[1].codehash)),2,bytes32(0)
     ) {}
+    function _bindProgram(bytes memory,bytes32) internal pure override {}
     function _prefixLength() internal pure override returns(uint256){return 480;}
     function _maxReturnLength() internal pure override returns(uint256){return 384;}
     function _initialize(bytes calldata wire,bytes32 output) internal pure override returns(bytes memory context){
@@ -75,19 +76,19 @@ contract NativeDenseFramesTest {
         return new DenseFrameHarness(modules);
     }
     function testFuzzDenseFramesPreserveFullWordsAndProof(bytes32 output) public {
-        require(harness(0,0).verify(hex"aabbcc",output),"dense frame corrupted context");
+        require(harness(0,0).verify(bytes32(0),hex"aabbcc",output),"dense frame corrupted context");
     }
     function testMalformedDenseFramesRejectedAtEitherBoundary() public {
         for(uint256 index;index<2;++index)for(uint256 mode=1;mode<=4;++mode){
             DenseFrameHarness target=harness(index==0?mode:0,index==1?mode:0);
-            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(hex"aabbcc",bytes32(uint256(1)<<255))));
+            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(bytes32(0),hex"aabbcc",bytes32(uint256(1)<<255))));
             require(!ok && keccak256(error)==keccak256(abi.encodeWithSelector(NativeTerminalVerifier.InvalidKernel.selector,index)),"bad dense frame accepted or wrong failure");
         }
     }
     function testDenseKernelRevertPropagates() public {
         for(uint256 index;index<2;++index){
             DenseFrameHarness target=harness(index==0?5:0,index==1?5:0);
-            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(hex"aabbcc",bytes32(0))));
+            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(bytes32(0),hex"aabbcc",bytes32(0))));
             require(!ok && keccak256(error)==keccak256(hex"deadbeef"),"kernel revert changed");
         }
     }

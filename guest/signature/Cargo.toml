@@ -1,0 +1,42 @@
+[workspace]
+
+[package]
+name = "metis-signature-program"
+description = "Ziren guest checking the signatures of one Metis Batch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+metis-signature = { path = "../../crates/signature" }
+# Same Ziren branch as the root workspace pin (scripts/check-dependencies.py).
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+# `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
+alloy-primitives = { version = "1", default-features = false, features = ["native-keccak"] }
+# Software keccak for inputs the precompile cannot hash (src/main.rs).
+sha3 = { version = "0.11", default-features = false }
+# metis-protocol links blst for BLS keys and its L1 light client; blst's
+# default thread pool cannot be built for the zkVM.
+blst = { version = "0.3.17", features = ["no-threads"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[patch.crates-io]
+# Upstream needs `ring` off x86_64, which does not build for the zkVM.
+ethereum_hashing = { path = "../patches/ethereum_hashing" }
+# Precompile patches
+sha2 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.10.9", package = "sha2" }
+sha2-v0-11 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.11.3", package = "sha2" }
+k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-k256-0.13.4-ziren-v2.0.0" }
+
+# LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
+[patch."https://github.com/metisl2/metis"]
+metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+
+# The same Ziren branch as the root workspace patch.
+[patch."https://github.com/ProjectZKM/Ziren.git"]
+zkm-zkvm = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }

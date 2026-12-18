@@ -98,7 +98,10 @@ fn fibonacci_compact_shrink() -> anyhow::Result<()> {
     let profile = Profile::from_trusted_proof(&shrink.vk, &shrink.proof, Mode::Raw, false)?;
     let packet = profile.encode(&shrink.proof)?;
     let decoded = profile.decode(&packet)?;
-    assert_eq!(profile.encode(&decoded)?, packet);
+    assert_eq!(
+        bincode::serialize(&decoded)?,
+        bincode::serialize(&shrink.proof)?
+    );
     let rejected = |label: &str, edit: &dyn Fn(&mut Vec<u8>)| {
         let mut bad = packet.clone();
         edit(&mut bad);

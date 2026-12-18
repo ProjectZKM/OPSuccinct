@@ -31,6 +31,7 @@ contract FrameHarness is NativeTerminalVerifier {
     constructor(address[] memory modules) NativeTerminalVerifier(
         modules,keccak256(abi.encode(uint256(1),modules[0].codehash)),1,bytes32(0)
     ) {}
+    function _bindProgram(bytes memory,bytes32) internal pure override {}
     function _prefixLength() internal pure override returns(uint256){return 384;}
     function _maxReturnLength() internal pure override returns(uint256){return 352;}
     function _initialize(bytes calldata wire,bytes32 output) internal pure override returns(bytes memory context){
@@ -63,12 +64,12 @@ contract NativeFramesTest {
         return new FrameHarness(modules);
     }
     function testSparseUpdatesPreserveUntouchedRegistersAndProof() public {
-        require(harness(0).verify(hex"aabbcc",bytes32(uint256(0x1234))),"frame state changed");
+        require(harness(0).verify(bytes32(0),hex"aabbcc",bytes32(uint256(0x1234))),"frame state changed");
     }
     function testMalformedFramesRejected() public {
         for(uint256 mode=1;mode<=8;++mode){
             FrameHarness target=harness(mode);
-            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(hex"aabbcc",bytes32(uint256(0x1234)))));
+            (bool ok,bytes memory error)=address(target).staticcall(abi.encodeCall(target.verify,(bytes32(0),hex"aabbcc",bytes32(uint256(0x1234)))));
             require(!ok && error.length>0,"malformed frame accepted or OOG");
         }
     }

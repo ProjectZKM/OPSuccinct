@@ -15,8 +15,7 @@ use zkm_pcs::{
     InnerChallenge as E, MachineProver,
 };
 use zkm_prover::{
-    components::DefaultProverComponents, CompactShrink, HashableKey, Keccak256Suite, ZKMProver,
-    ZKMVerifyingKey,
+    components::DefaultProverComponents, CompactShrink, Keccak256Suite, ZKMProver, ZKMVerifyingKey,
 };
 
 fn affine(c: &VirtualPairCol<F>) -> Value {
@@ -102,23 +101,14 @@ impl Rpn {
 
 type ShrinkSC = CompactShrink<Keccak256Suite>;
 
-pub fn export(
-    directory: &Path,
-    prover: &ZKMProver<DefaultProverComponents>,
-    shrink: &ZKMReduceProof<ShrinkSC>,
-    app: &ZKMVerifyingKey,
-    trusted: &zkm_pcs::shrink::ShrinkVerifierData<Keccak256Suite>,
-    public_values: &zkm_primitives::io::ZKMPublicValues,
-    derived_sumchecks: bool,
-) -> anyhow::Result<()> {
+/// Fails if `directory`, or its nearest existing ancestor, lies inside this
+/// source tree. A relative path needs an existing ancestor.
+pub fn ensure_outside_repository(directory: &Path) -> anyhow::Result<()> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap();
-    let parent = directory
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("export needs an external parent directory"))?;
     // A missing source tree cannot contain `directory`, so the guard is skipped.
     let repository = match repository.canonicalize() {
         Ok(path) => Some(path),
@@ -137,17 +127,35 @@ pub fn export(
             "keep generated verifier data outside the repository"
         );
     }
+    Ok(())
+}
+
+pub fn export(
+    directory: &Path,
+    prover: &ZKMProver<DefaultProverComponents>,
+    shrink: &ZKMReduceProof<ShrinkSC>,
+    app: &ZKMVerifyingKey,
+    trusted: &zkm_pcs::shrink::ShrinkVerifierData<Keccak256Suite>,
+    public_values: &zkm_primitives::io::ZKMPublicValues,
+    derived_sumchecks: bool,
+) -> anyhow::Result<()> {
+    let parent = directory
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("export needs an external parent directory"))?;
+    ensure_outside_repository(directory)?;
     prover.verify_shrink_with::<ShrinkSC>(shrink, app, trusted, public_values)?;
     std::fs::create_dir_all(parent)?;
     std::fs::create_dir_all(directory)?;
     // With derived sumchecks the wire omits every sumcheck polynomial's linear
-    // coefficient and final evaluation; markers for those slots decode to the
+    // coefficient and final evaluation, the zerocheck skip message's constant
+    // coefficient (in place of its linear one), the zerocheck point's repeated
+    // skip coordinates and `y_per_chip`; markers for those slots decode to the
     // reconstructed values, which the compiler recognizes structurally.
     let profile =
         Profile::from_trusted_proof(&shrink.vk, &shrink.proof, Mode::Raw, derived_sumchecks)?;
     for (name, shift) in [("marker", 0u32), ("marker_shift", 1_000_000u32)] {
         let mut packet = b"ZKET".to_vec();
-        packet.extend([1, 0]);
+        packet.extend([crate::wire::VERSION, Mode::Raw as u8]);
         packet.extend(profile.id());
         for i in 0..profile.field_count {
             packet.extend((i as u32 + 1 + shift).to_le_bytes());
@@ -173,7 +181,7 @@ pub fn export(
             serde_json::to_vec(&json!({"proof":marker,"bundle":bundle}))?,
         )?;
     }
-    let shrink_prover = zkm_prover::compact_shrink_prover::<Keccak256Suite>();
+    let shrink_prover = zkm_prover::compact_shrink_prover::<Keccak256Suite>(&shrink.vk);
     let machine = shrink_prover.machine();
     let mut chips = Vec::new();
     for (index, chip) in machine
@@ -263,17 +271,16 @@ pub fn export(
     let hash = |h: &[u8]| format!("0x{}", hex::encode(h));
     let vk = &shrink.vk;
     let canonical = |xs: &[F]| xs.iter().map(|v| v.as_canonical_u32()).collect::<Vec<_>>();
-    let app_digest = app.hash_koalabear();
-    let metadata = json!({"suite":"keccak256-v1","profile_id":hash(&profile.id()),"field_count":profile.field_count,"hash_count":profile.digest_references,"derived_sumchecks":derived_sumchecks,"chips":chips,
-  "vk":{"root":hash(&vk.commit.roots()[0]),"pc_start":vk.pc_start.as_canonical_u32(),"global":canonical(&vk.initial_global_cumulative_sum.0.x.0).into_iter().chain(canonical(&vk.initial_global_cumulative_sum.0.y.0)).collect::<Vec<_>>(),"prep":vk.chip_information.iter().map(|(n,_,(w,h))|json!([n,w,h])).collect::<Vec<_>>()},
-  "public_binding":{"application":canonical(&app_digest),"recursion_root":canonical(&prover.recursion_vk_root),"application_offset":pv.zkm_vk_digest[0],"root_offset":pv.vk_root[0],"complete_offset":pv.is_complete,"execution_offset":pv.contains_execution_shard,"exit_offset":pv.exit_code,"committed_offset":pv.committed_value_digest[0].0[0],"digest_offset":pv.digest[0],
+    let metadata = json!({"suite":"keccak256-v1","profile_id":hash(&profile.id()),"field_count":profile.field_count,"hash_count":profile.digest_references,"derived_sumchecks":derived_sumchecks,"log_row_count":zkm_prover::compact_shrink_log_row_count(vk),"chips":chips,
+  "vk":{"root":hash(&vk.commit.roots()[0]),"pc_start":vk.pc_start.as_canonical_u32(),"prep":vk.chip_information.iter().map(|(n,_,(w,h))|json!([n,w,h])).collect::<Vec<_>>()},
+  "public_binding":{"recursion_root":canonical(&prover.recursion_vk_root),"application_offset":pv.zkm_vk_digest[0],"root_offset":pv.vk_root[0],"complete_offset":pv.is_complete,"execution_offset":pv.contains_execution_shard,"exit_offset":pv.exit_code,"committed_offset":pv.committed_value_digest[0].0[0],"digest_offset":pv.digest[0],
     // The compact shrink commits the root digest: Poseidon2 over these
     // public-value positions, in this order (Ziren `root_public_values_digest`).
     "digest_inputs":pv.zkm_vk_digest.iter().copied()
         .chain(pv.committed_value_digest.iter().flat_map(|w| w.0.iter().copied()))
         .chain(std::iter::once(pv.exit_code)).chain(pv.vk_root.iter().copied()).collect::<Vec<_>>()},
   "gkr_grinding_bits":zkm_pcs::logup_gkr::gkr_grinding_bits(),
-  "whir_config":zkm_pcs::whir::jagged::whir_config_for_profile(zkm_pcs::whir::jagged::WhirProfile::CompactShrink,21),
+  "whir_config":zkm_pcs::whir::jagged::whir_config_for_profile(zkm_pcs::whir::jagged::WhirProfile::CompactShrink,zkm_pcs::jagged_pcs::DEFAULT_LOG_STACKING_HEIGHT as usize),
   "poseidon_constants":zkm_primitives::RC_16_30.iter().map(|r|canonical(r)).collect::<Vec<_>>()});
     std::fs::write(
         directory.join("machine.json"),

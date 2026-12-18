@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/ziren-shrink-export", "crates/ziren-groth16-export"]
+members = ["crates/ziren-shrink-export", "crates/da", "crates/aggregation", "crates/range", "crates/signature", "host", "prover"]
+exclude = ["guest"]
 resolver = "2"
 
 [workspace.package]
@@ -12,15 +13,35 @@ repository = "https://github.com/ProjectZKM/OPSuccinct"
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc", "rc"] }
 serde_json = "1"
 anyhow = "1"
-zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
-zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
-zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
-zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
-zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
-zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", branch = "feat/keccak-terminal-evm" }
+# Metis protocol crates (DA/ZK specification V2.0.6).
+metis-da-blob = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
+metis-protocol = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
+metis-execution-stf = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
+zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
 p3-field = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-keccak = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-symmetric = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-air = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-koala-bear = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-uni-stark = { git = "https://github.com/ProjectZKM/Plonky3" }
+
+# The multi-Batch settlement is not on Metis `main` yet: metisl2/metis#30.
+[patch."https://github.com/metisl2/metis"]
+metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+metis-execution-stf = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+
+# The compact shrink on the GPU and the SDK shrink mode are not on Ziren `main` yet.
+[patch."https://github.com/ProjectZKM/Ziren.git"]
+zkm-pcs = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-prover = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-core-machine = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-core-executor = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-recursion-core = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-primitives = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
+zkm-sdk = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }
