@@ -37,6 +37,9 @@ sha2 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "p
 sha2-v0-11 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.11.3", package = "sha2" }
 bn = { git = "https://github.com/ziren-patches/bn", branch = "patch-0.6.0-ziren-v2.0.0", package = "substrate-bn" }
 k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-k256-0.13.4-ziren-v2.0.0" }
+# evm2 runs `ecrecover` and the P256 precompile on version 0.14 of both curves.
+k256-v0-14 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-k256-0.14.0-ziren-v2.0.0", package = "k256" }
+p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-p256-0.14.0-ziren-v2.0.0" }
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
 [patch."https://github.com/metisl2/metis"]

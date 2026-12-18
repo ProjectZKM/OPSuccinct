@@ -2179,8 +2179,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-k256-0.14.0-ziren-v2.0.0#f1489afd10a3e18c9c1634938863a9785771f32d"
 dependencies = [
  "cpubits",
  "ecdsa 0.17.1",
@@ -2188,6 +2187,7 @@ dependencies = [
  "primeorder",
  "sha2 0.11.3",
  "wnaf",
+ "zkm-lib 2.0.0",
 ]
 
 [[package]]
@@ -2626,14 +2626,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "p256"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.14.0-ziren-v2.0.0#5c0a1298a261885f5f4a328a6aa1ee7fdebabc60"
 dependencies = [
  "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primefield",
  "primeorder",
  "sha2 0.11.3",
+ "zkm-lib 2.0.0",
 ]
 
 [[package]]
