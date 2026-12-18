@@ -227,26 +227,11 @@ with that order.
 
 ## What the run needed
 
-- **The route file after the verifier upgrade.** Metis's submitter checks the
-  settlement's implementation address and code hash against its route file.
-  After step 4 the file needs the new implementation, its code hash and the
-  new verifier, or no further Batch can be prepared. Steps 8 and 10 change
-  none of them. With the verifier in the proof configuration, setting the
-  real verifier no longer changes the implementation, so only the file's
-  verifier address is to be updated.
 - **A bucket made by hand.** Metis's archive fixture creates the DA archive
   bucket with `curl --aws-sigv4`. curl 7.81 does not send the
   `x-amz-content-sha256` header the archive server requires, so the fixture
   timed out; the bucket was made with the AWS CLI and
   `METIS_DA_ARCHIVE_CONFIG` set.
-
-- **Groth16 artifacts of the SDK version.** The directory
-  `~/.zkm/circuits/groth16/v2.1.0` of the machine held artifacts of another
-  build. The wrap then fails with `invalid witness size, got 38725, expected
-  40338`, and a verifier contract generated from them has another
-  `VERIFIER_HASH`. The official archive
-  (`v2.1.0-groth16.tar.gz`, 11 GB) fixed it. A job without network cannot
-  download it, so it must be there beforehand.
 - **Port of the GPU server.** In this image `zkm-gpu-server` listens on
   30000, not on the 3000 the SDK assumes without `CUDA_ENDPOINT`.
 - **L1 state at the checkpoint.** The service reads the Batch's publications
