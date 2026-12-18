@@ -31,7 +31,9 @@ use zkm_pcs::{ShardProof, StarkVerifyingKey};
 const MAGIC: &[u8; 4] = b"ZKET";
 /// Version 2 carries the proof of Ziren 2.1: challenges in the quintic extension and no septic cumulative sums.
 pub const VERSION: u8 = 2;
-const HEADER: usize = 38; // magic, version, mode, profile ID
+pub(crate) const HEADER: usize = 38; // magic, version, mode, profile ID
+/// Where the header holds the mode byte.
+pub(crate) const MODE_AT: usize = 5;
 type Digest = [u8; 32];
 type Bundle = JaggedPcsProofGeneric<M>;
 pub type Result<T> = core::result::Result<T, WireError>;
@@ -44,7 +46,7 @@ impl core::fmt::Display for WireError {
     }
 }
 impl std::error::Error for WireError {}
-fn ensure(ok: bool, message: &'static str) -> Result<()> {
+pub(crate) fn ensure(ok: bool, message: &'static str) -> Result<()> {
     if ok {
         Ok(())
     } else {
@@ -204,6 +206,27 @@ impl Profile {
             }
         }
         Ok(bytes)
+    }
+
+    /// The depth-first packet of `proof`, whose oracles the verifier queried
+    /// at `indices` ([`crate::depth_first`]). The generated verifier takes it
+    /// in place of the raw packet.
+    pub fn encode_depth_first(
+        &self,
+        proof: &ShardProof<SC>,
+        indices: &[Vec<usize>],
+    ) -> Result<Vec<u8>> {
+        ensure(
+            self.mode == Mode::Raw,
+            "the depth-first packet is written from the raw one",
+        )?;
+        crate::depth_first::encode(
+            &self.encode(proof)?,
+            self.field_count,
+            self.digest_references,
+            &self.leaves,
+            indices,
+        )
     }
 
     /// Strict canonical decode. Bounds come exclusively from the trusted

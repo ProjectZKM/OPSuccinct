@@ -1,6 +1,7 @@
 //! Prove a guest with the pinned Ziren (or replay a saved proof) and export a
 //! complete verifier fixture: `machine/` (trusted metadata and markers),
-//! `raw.bin` (profile-encoded proof) and `statement.json`.
+//! `raw.bin` (profile-encoded proof), `depth-first.bin` (the packet the prover
+//! service submits) and `statement.json`.
 //!
 //! The trusted verifier data is derived from the proof's own key, which is
 //! only acceptable for local reproduction. Production exports must use the
@@ -145,7 +146,12 @@ fn main() -> anyhow::Result<ExitCode> {
         };
 
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
-    prover.verify_shrink_with::<Shrink>(&shrink, &vk, &trusted, &public_values)?;
+    // The verification also gives the query indices the depth-first packet
+    // is written from.
+    let (verified, query_indices) = zkm_pcs::whir::export::with_query_indices(|| {
+        prover.verify_shrink_with::<Shrink>(&shrink, &vk, &trusted, &public_values)
+    });
+    verified?;
     eprintln!("native verification passed in {:?}", started.elapsed());
     // Keep the shrunk proof and keys so later exports can `replay` without proving.
     std::fs::write(out.join("shrink.bin"), bincode::serialize(&shrink)?)?;
@@ -190,6 +196,11 @@ fn main() -> anyhow::Result<ExitCode> {
     ] {
         write_variant(&out, name, &shrink, mode, variant_derived)?;
     }
+    // What the prover service submits: the raw packet with one Merkle
+    // multiproof per oracle.
+    let depth_first = profile.encode_depth_first(&shrink.proof, &query_indices)?;
+    std::fs::write(out.join("depth-first.bin"), &depth_first)?;
+    eprintln!("depth-first packet: {} bytes", depth_first.len());
     eprintln!(
         "exported {} packet bytes ({} fields, {} hashes) to {} in {:?}",
         packet.len(),

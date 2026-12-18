@@ -332,8 +332,10 @@ Groth16 or PLONK:
    a compressed proof, which the service shrinks in its own process, on its
    CPUs. Every way makes the same proof.
 2. The service verifies the shrink proof natively.
-3. It encodes the proof as a raw packet of its wire profile, with derived
-   sumchecks, and stores it.
+3. It encodes the proof as a depth-first packet of its wire profile, with
+   derived sumchecks, and stores it. That is the raw packet with one Merkle
+   multiproof for each queried oracle in place of a path for each query,
+   written from the query indices the native verification sampled.
 4. `acceptRange` gets the four selector bytes of the shrink verifier
    followed by the packet. The selector is the start of the verifier's
    `VERIFIER_HASH()`, which differs with the Ziren version and the build,

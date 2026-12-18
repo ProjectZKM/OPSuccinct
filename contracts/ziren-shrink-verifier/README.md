@@ -175,7 +175,10 @@ increasing indices, each level the highest bit in which neighbouring indices
 differ, the last reaching the root, every query exactly once, a repeated index
 only with an equal leaf, and zero padding. It then hashes each tree up from its
 leaves and requires every stream word to be read exactly once.
-`native/dfs_transport.py` writes the packet: it runs the approved program in the
+The prover service submits this packet. `ziren_shrink_export::depth_first`
+writes it from the query indices the Rust verifier sampled, and
+`export_fixture` leaves it as `depth-first.bin`; the two writers give the same
+bytes. `native/dfs_transport.py` writes the packet for the measurements: it runs the approved program in the
 reference model, replays the tail's transcript to get the query indices and
 recomputes every root before writing. Full 256-bit hashes and proof equations
 are retained. The protocol domain `ziren-keccak-wire-profile-v1` is unchanged by

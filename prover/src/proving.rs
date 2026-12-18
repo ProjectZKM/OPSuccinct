@@ -418,9 +418,12 @@ pub fn shrink_packet(
         B256::from(key),
         B256::from(*trusted.id()),
     );
-    prover
-        .verify_shrink_with::<Shrink>(&proof, vk, &trusted, &public_values)
-        .map_err(|e| anyhow::anyhow!("the shrink proof does not verify: {e}"))?;
+    // The verifier's query indices are what the packet's Merkle multiproofs
+    // are written from.
+    let (verified, query_indices) = zkm_pcs::whir::export::with_query_indices(|| {
+        prover.verify_shrink_with::<Shrink>(&proof, vk, &trusted, &public_values)
+    });
+    verified.map_err(|e| anyhow::anyhow!("the shrink proof does not verify: {e}"))?;
     if let Some(dir) = export {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         std::fs::write(dir.join("shrink.bin"), bincode::serialize(&proof)?)?;
@@ -433,8 +436,11 @@ pub fn shrink_packet(
     let profile =
         Profile::from_trusted_proof(&proof.vk, &proof.proof, Mode::Raw, DERIVED_SUMCHECKS)
             .map_err(|e| anyhow::anyhow!("shrink wire profile: {}", e.0))?;
+    // The depth-first packet: the verifier takes it in place of the raw one,
+    // and a node that several queries' Merkle paths share is in it once,
+    // which makes it about a sixth smaller.
     let packet = profile
-        .encode(&proof.proof)
+        .encode_depth_first(&proof.proof, &query_indices)
         .map_err(|e| anyhow::anyhow!("shrink packet: {}", e.0))?;
     let profile_id = profile.id();
     tracing::info!(
