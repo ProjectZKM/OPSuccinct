@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
         result = service.run() => return result,
         signal = stop_signal() => signal?,
     };
+
     // Told to stop: the next service takes the lock at once instead of
     // waiting for this one's to lapse. Proofs under way are asked again by
     // the next service, as after any stop.

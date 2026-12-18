@@ -146,6 +146,7 @@ fn main() -> anyhow::Result<ExitCode> {
         };
 
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
+
     // The verification also gives the query indices the depth-first packet
     // is written from.
     let (verified, query_indices) = zkm_pcs::whir::export::with_query_indices(|| {
@@ -196,6 +197,7 @@ fn main() -> anyhow::Result<ExitCode> {
     ] {
         write_variant(&out, name, &shrink, mode, variant_derived)?;
     }
+
     // What the prover service submits: the raw packet with one Merkle
     // multiproof per oracle.
     let depth_first = profile.encode_depth_first(&shrink.proof, &query_indices)?;
