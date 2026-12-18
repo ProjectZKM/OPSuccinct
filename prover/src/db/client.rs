@@ -27,8 +27,9 @@ const FAILED: i16 = RequestStatus::Failed as i16;
 const CANCELLED: i16 = RequestStatus::Cancelled as i16;
 const AGGREGATION: i16 = RequestType::Aggregation as i16;
 
-/// A chain lock older than this is taken over: its holder stopped refreshing it.
-const LOCK_TIMEOUT_SECS: i64 = 120;
+/// A chain lock older than this is taken over: its holder stopped refreshing
+/// it. A service that was killed keeps the next one waiting this long.
+pub const LOCK_TIMEOUT_SECS: u64 = 30;
 
 /// Another service took the lock of this settlement contract. The two would
 /// ask for the same proofs and send the same settlements, so this one stops.

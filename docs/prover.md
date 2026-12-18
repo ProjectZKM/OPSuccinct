@@ -124,12 +124,12 @@ was decides whether it counts:
 ### One service per settlement
 
 One service runs per settlement contract and database. It holds a lock in
-the database (`chain_locks`), owned by its process, and refreshes it at the
-start and the end of every pass. A second service stops at startup with
+the database (`chain_locks`), owned by its process, and refreshes it every
+ten seconds, however long a pass of its loop takes. A second service stops at startup with
 "another prover holds the lock", and one whose lock was taken stops in its
 next pass. A service stopped with SIGTERM or SIGINT releases its lock, and
 the next one can start at once. One that was killed or crashed does not: its
-lock can be taken over once it has gone unrefreshed for 120 seconds, so start
+lock can be taken over once it has gone unrefreshed for 30 seconds, so start
 the next one that much later.
 
 ## Proofs of a settlement

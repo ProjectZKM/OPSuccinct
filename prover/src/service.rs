@@ -18,7 +18,10 @@ use crate::{
         IDevelopmentProofFixtures, IL1Settlement, IShrinkVerifier, Programs, ProofConfig,
         StateAnchor, check_proof_config, check_submission, settlement_claim,
     },
-    db::{Batch, Commitments, Db, LockLost, Request, RequestMode, RequestStatus, RequestType},
+    db::{
+        Batch, Commitments, Db, LOCK_TIMEOUT_SECS, LockLost, Request, RequestMode, RequestStatus,
+        RequestType,
+    },
     inputs::{
         self, BatchInfo, BatchProofs, ChildKeys, Proven, Settlement, SignedRecordUnavailable,
     },
@@ -47,6 +50,15 @@ use zkm_sdk::ZKMStdin;
 
 /// How long a sent `acceptRange` is waited for before it is sent again.
 const SENT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A task that stops with its owner.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// `METIS_BLOCK_ID`, right-padded: the BlockID domain Metis derives BlockIDs
 /// under (`genesis/profile.json` `BlockIDDomain`, `normal::Header::head`),
@@ -356,6 +368,21 @@ impl Service {
     /// Runs until another service takes the lock ([`LockLost`]). Any other
     /// failure of an iteration is logged and the next one is tried.
     pub async fn run(&mut self) -> Result<()> {
+        // The lock is kept by its own task: a pass of the loop can take
+        // longer than the lock's timeout, and must not lose the lock for it.
+        // A lock that is lost stops the task, and the next pass the service.
+        let ctx = self.ctx.clone();
+        let _keep_lock = AbortOnDrop(tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(LOCK_TIMEOUT_SECS / 3));
+            loop {
+                every.tick().await;
+                match ctx.db.refresh_lock().await {
+                    Err(e) if e.is::<LockLost>() => return,
+                    Err(e) => warn!("the lock was not refreshed: {e:#}"),
+                    Ok(()) => {}
+                }
+            }
+        }));
         loop {
             if let Err(e) = self.iteration().await {
                 if e.is::<LockLost>() {
