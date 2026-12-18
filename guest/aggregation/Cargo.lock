@@ -2038,7 +2038,7 @@ dependencies = [
 [[package]]
 name = "metis-da-blob"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -2056,7 +2056,7 @@ dependencies = [
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -2067,7 +2067,7 @@ dependencies = [
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -2079,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#40057fdfc4aebaebf1a27908ec8d1926ef0bd58f"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -3666,7 +3666,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3719,7 +3719,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
 dependencies = [
  "bincode",
  "blake3",
@@ -3739,7 +3739,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#eb146e6f45409d8c985891e12fb25fc47d22c2d6"
+source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
 dependencies = [
  "bincode",
  "cfg-if",

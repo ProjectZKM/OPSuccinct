@@ -187,7 +187,11 @@ Before the first run:
 
 - Clone with `--recurse-submodules`.
 - Install the `zkm` Rust toolchain (Ziren's `cargo ziren install`) and
-  clang, which `guest/build.sh` needs.
+  clang, which `guest/build.sh` needs. The toolchain has to be on rustc
+  1.100 or later: Metis executes with `evm2` 1.0.0, which needs it, and the
+  range guest compiles that code. Ziren's release `20260917` is rustc 1.94.
+  Until a release has it, build one from rust 1.100 with Ziren's patches and
+  name it with `ZKM_GUEST_TOOLCHAIN` (the default is `zkm`).
 - Have a Postgres database. The service creates its tables.
 - Have the settlement authorize the sender (`L1Settlement.setProver`).
 - With a real backend, have the settlement accept a proof configuration of
