@@ -127,8 +127,10 @@ One service runs per settlement contract and database. It holds a lock in
 the database (`chain_locks`), owned by its process, and refreshes it at the
 start and the end of every pass. A second service stops at startup with
 "another prover holds the lock", and one whose lock was taken stops in its
-next pass. A lock not refreshed for 120 seconds can be taken over. A stopped
-service does not release its lock, so start the next one 120 seconds later.
+next pass. A service stopped with SIGTERM or SIGINT releases its lock, and
+the next one can start at once. One that was killed or crashed does not: its
+lock can be taken over once it has gone unrefreshed for 120 seconds, so start
+the next one that much later.
 
 ## Proofs of a settlement
 

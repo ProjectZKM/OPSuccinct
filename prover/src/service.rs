@@ -368,6 +368,11 @@ impl Service {
         }
     }
 
+    /// Give the lock up, for a service that stops when told to.
+    pub async fn release_lock(&self) -> Result<()> {
+        self.ctx.db.unlock().await
+    }
+
     async fn iteration(&mut self) -> Result<()> {
         let ctx = self.ctx.clone();
         // First, so that a failing step below does not let the lock lapse.
