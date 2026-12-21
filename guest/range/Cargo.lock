@@ -333,13 +333,13 @@ dependencies = [
 [[package]]
 name = "ark-bls12-381"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be2ede2c0c96fa37d5d3484e8a59fec566c4a52b8c84bf993eaa6c67d7225a4c"
+source = "git+https://github.com/ziren-patches/algebra?branch=patch-ark-bls12-381-0.6.0-ziren-v2.0.0#d4e2aa5af4875662c8b549c8a47eb7cad9530d7f"
 dependencies = [
  "ark-ec",
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
  "ark-std 0.6.0",
+ "zkm-lib 2.0.0",
 ]
 
 [[package]]
