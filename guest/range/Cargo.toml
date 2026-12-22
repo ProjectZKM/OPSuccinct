@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 metis-range = { path = "../../crates/range" }
-# Same Ziren branch as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "7d69506d931dd64bfa534d32cc3346c7c39ec21d" }
+# Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
 alloy-sol-types = { version = "1", default-features = false }
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
 alloy-primitives = { version = "1", default-features = false, features = ["native-keccak"] }
@@ -49,7 +49,3 @@ ark-ff = { git = "https://github.com/ziren-patches/algebra", branch = "patch-ark
 metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
 metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
 metis-execution-stf = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
-
-# The same Ziren branch as the root workspace patch.
-[patch."https://github.com/ProjectZKM/Ziren.git"]
-zkm-zkvm = { git = "https://github.com/felicityin/Ziren.git", branch = "feat/compact-shrink-device-entry" }

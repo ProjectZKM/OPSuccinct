@@ -3434,7 +3434,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3467,7 +3467,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
 dependencies = [
  "bincode",
  "blake3",
@@ -3487,7 +3487,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/felicityin/Ziren.git?branch=feat%2Fcompact-shrink-device-entry#8744c02dcb9b331d1ca035b104d775527b5b80bb"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
 dependencies = [
  "bincode",
  "cfg-if",
