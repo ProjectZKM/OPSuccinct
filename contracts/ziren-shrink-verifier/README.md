@@ -161,7 +161,7 @@ the first guest's proof accepted the second guest's proof under the second key,
 and reverted with `WrongProgramVKey` for either proof under the other key.
 
 Groth16 and PLONK proofs use the
-released Ziren v2.1.0 verifiers in zkm-contracts; this repository no longer
+released Ziren verifiers in zkm-contracts; this repository no longer
 carries its own Groth16 verifier.
 
 For a fixed approved profile, proof geometry does not grow with the guest

@@ -57,7 +57,8 @@ Settlements B and C start their range proofs from the accepted height
 
 That is the claim of the settlement then, which named the Batches by one
 commitment. The claim now lists the Batch IDs, so the calldata grows by 32
-bytes a Batch: the run of 2026-12-15 has that claim.
+bytes a Batch. No Groth16 settlement has been sent with that claim; the
+shrink run of 2026-12-18 made one and simulated it.
 
 The gas is that of the devnet's fork, which is past Osaka; see
 [Gas under Osaka](#gas-under-osaka).
@@ -132,6 +133,9 @@ and the database, and wrote each proof request to a directory shared with
 the job ([Run](prover.md#run), `spool`).
 
 ## Steps
+
+The steps of the run of 2026-12-10, with the contract of that day
+([The settlement since](#the-settlement-since)).
 
 1. **Devnet and first Batch.** Start the L1 devnet, deploy the Metis L1
    contracts in the development configuration, produce Metis heights 1..=5

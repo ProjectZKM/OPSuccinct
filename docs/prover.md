@@ -113,7 +113,7 @@ was decides whether it counts:
 | The Batch's Blobs fail the DA check against its Manifest, or its Manifest names other heights than the network signed | Yes, and against the Batch | After `MAX_ATTEMPTS` the Batch is passed over for another one registered at the same height on the same parent, if there is one |
 | The input could not be read from the nodes, for example L1 state the node has pruned | No | Asked again on every pass |
 | The service restarted while the request ran | No | The request is cancelled and asked again |
-| The settlement refuses a finished aggregation: its public values are not the ones the settlement would verify, or the node reverts the simulation of `prepare` or `acceptRange`, in every pass for 15 minutes | Yes | The Batches are proven again; not asked again after `MAX_ATTEMPTS` |
+| The settlement refuses a finished aggregation: its public values are not the ones the settlement would verify, or the node reverts the simulation of `prepare` or `acceptRange`, in every pass for 15 minutes | Yes | The aggregation is proven again from the stored DA, signature and range proofs; not asked again after `MAX_ATTEMPTS` |
 
 - No other failure than the fourth passes a Batch over.
 - A node that is not reached, or that answers with an error that neither
@@ -396,7 +396,7 @@ made again. So point the service at the verifier, and the settlement or its
 gateway at it, before the proof is made or in one step.
 
 - A shrink proof stored by a service from before the two packets is not
-  sent: its request is cancelled and the Batches are proven again.
+  sent: its request is cancelled and the aggregation is proven again.
 - The verifier must be built to take a proof in two transactions
   (`split-merkle`, which `scripts/build-native.py` sets). An older one
   refuses `prepare`, and the service sends nothing.
@@ -426,8 +426,8 @@ gateway at it, before the proof is made or in one step.
 - With the mock backend the shrink proof is a placeholder with no packet:
   as in the other modes, the values are pinned on the development verifier
   and no proof is sent.
-- The log line `shrunk` carries the duration, the packet size and the
-  profile ID.
+- The log line `shrunk` carries the duration, the sizes of the two packets
+  and the profile ID.
 
 The settlement cannot be sent as one ordinary transaction yet: it fits the
 gas a transaction may use, but it is larger than a node's transaction pool
@@ -489,8 +489,8 @@ METIS_LIVE_L1=http://... METIS_LIVE_SETTLEMENT=0x... \
   transparent proxy, `HistoryRegistry` and `DevelopmentProofFixtures` on a
   local `anvil` (it needs `anvil`, `cast` and the Metis checkout's
   `contracts/out` beside this repository, and says so when one is missing):
-  the startup check against the genesis configuration, a second and a third
-  configuration approved through the proxy admin, the bytes compared before
+  the startup check against the genesis configuration, the configuration
+  replaced through the proxy admin, withdrawn and set again, the bytes compared before
   a submission, a two-blob Batch published in two blob transactions, the
   index of it and its bitmap witness.
 - `prover/tests/db.rs` runs against Postgres when `TEST_DATABASE_URL` is set.

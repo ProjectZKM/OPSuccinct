@@ -113,8 +113,11 @@ keccak256(abi.encode(
     keccak256("METIS_ROLLUP_CONFIG_V1"),
     instance, chainId, executionProfile, upgrades[0], upgrades[1], executionGenesis,
     hasOutbox, outboxInitial, hasSuccessor, successorHeight, successorDomain,
-    keccak256(authority JSON)))
+    l1AuthorityHash))
 ```
+
+`l1AuthorityHash` is `metis_range::authority_hash`: the hash of the authority
+fields the replay reads, not of the JSON text.
 
 ## Build and run
 
@@ -125,7 +128,7 @@ cargo run --release -p metis-host --bin execute-range -- \
     crates/range/tests/data/source-history.tar.gz 0 5
 ```
 
-`execute-range <elf> <archive> <parent> <last>` replays `parent + 1..=last`
+`execute-range [elf] [archive] [parent] [last]` replays `parent + 1..=last`
 of a Metis history archive and checks the committed bytes against
 `metis_range::replay`. From Genesis when `parent` is 0, else resumed after
 `parent`; the witness of `parent + 1` must then open the parent's L1 source.
@@ -156,9 +159,6 @@ Native tests: `cargo test -p metis-range`. They use Metis
 
 ## Cost
 
-Measured when the replay still verified the records' signatures; not measured
-again since.
-
 In the Ziren executor, on `source-history.tar.gz`:
 
 | Range | Record bytes | Cycles |
@@ -166,6 +166,7 @@ In the Ziren executor, on `source-history.tar.gz`:
 | 1..=5 from Genesis | 1.99M | 0.36B |
 | 4..=5 resumed after 3 | 0.94M | 0.23B |
 
-With Metis's L1 light client these ranges cost 13.5B and 4.41B: about 4.24B
+With Metis's L1 light client these ranges cost 13.5B and 4.41B (measured
+when the replay still verified the records' signatures): about 4.24B
 per authentication, for the Genesis evidence and every height with a History.
 The replay no longer runs it.

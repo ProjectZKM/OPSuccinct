@@ -179,7 +179,7 @@ cargo run --release -p metis-host --bin execute-aggregation -- \
     guest/aggregation/target/mipsel-zkm-zkvm-elf/release/metis-aggregation-program 2 4
 ```
 
-`execute-aggregation <elf> <batches> <ranges per Batch> [L1 blocks] [first
+`execute-aggregation [elf] [batches] [ranges per Batch] [L1 blocks] [first
 Gloas slot] [blobs per Batch] [other slots] [other accounts]` builds a
 consistent synthetic settlement of 30-height Batches, each with one DA
 proof, one signature proof and a full `publishedBitmap`, and checks the
@@ -189,25 +189,27 @@ proof verification is off. Native tests: `cargo test -p metis-aggregation`.
 
 ## Cost
 
-Measured before signature proofs were added; a Batch now has one sub-proof
-more. Not measured again since.
-
-In the Ziren executor, without recursive verification:
+In the Ziren executor, without recursive verification, on the synthetic
+settlement of `execute-aggregation` with its defaults (400 L1 blocks, 6 blobs
+a Batch, 1000 other slots and accounts):
 
 | Batches x range proofs per Batch | Sub-proofs | Cycles |
 | --- | --- | --- |
-| 1 x 1 | 2 | 0.37M |
-| 2 x 4 | 10 | 1.85M |
-| 10 x 4 | 50 | 9.25M |
-| 16 x 4 | 80 | 14.8M |
-| 16 x 11 | 192 | 35.9M |
+| 1 x 1 | 3 | 5.36M |
+| 2 x 4 | 12 | 7.16M |
+| 10 x 4 | 60 | 16.7M |
+| 16 x 4 | 96 | 23.9M |
+| 16 x 11 | 208 | 46.9M |
+| 64 x 4 | 384 | 81.3M |
 
-16 is the prover's default for the most Batches per settlement
-(`MAX_SETTLEMENT_BATCHES`); the contract accepts at most 64
-(`MAX_SETTLED_BATCHES`) over at most 1,024 consensus heights
+64 is the prover's default for the most Batches per settlement
+(`MAX_SETTLEMENT_BATCHES`) and the most the contract accepts
+(`MAX_SETTLED_BATCHES`), over at most 1,024 consensus heights
 (`MAX_SETTLED_HEIGHTS`).
 
-Each sub-proof costs about 0.18M cycles (10 x 4 split):
+Each sub-proof adds about 0.2M cycles. The split below was measured before
+signature proofs were added, at about 0.18M a sub-proof (10 x 4), and not
+again since:
 
 - 0.16M in `verify_zkm_proof`, which folds the proof into the deferred proofs
   digest with Poseidon2 in software. This is the cost of Ziren recursion

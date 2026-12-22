@@ -114,20 +114,22 @@ Zstd Segment, one blob), with KZG proofs from `c-kzg`. With Metis
 Batch (39 heights, 133 blobs, the 16 MiB maximum) with the commitments and
 proofs Metis's Go publisher computed. That Batch's records are mostly zero
 bytes (2232 of its 544768 field elements are not zero); with `dense` as a
-third argument, `execute-da` replaces every record's `original_input` with
-pseudo-random bytes and recomputes the commitments and proofs with `c-kzg`.
+third argument, `execute-da` replaces the transactions of every record's
+candidate with pseudo-random bytes of the same length and recomputes the
+commitments and proofs with `c-kzg`.
 Native tests: `cargo test -p metis-da`; they also reject a changed commitment
 or proof, and proofs made for another settlement instance.
 
-Patches in this workspace (`Cargo.toml`):
+Patches and forks in this workspace:
 
 - `ethereum_hashing` ([`../patches/ethereum_hashing`](../../guest/patches/ethereum_hashing)):
   upstream needs `ring` on every CPU but x86_64, and `ring` does not build for
   the zkVM. The patch has the same API and always uses `sha2`.
-- KZG verification uses Ziren's patched `kzg-rs` (0.2.7) and `bls12_381`
-  (0.8.0), which run on the BLS12-381 precompiles. They pull `zkm-lib` from
+- `crates/da` depends on Ziren's forks of `kzg-rs` (0.2.7) and `bls12_381`
+  (0.8.0) for the trusted setup, the challenge powers, the pairing check and
+  the curve types on the BLS12-381 precompiles. They pull `zkm-lib` from
   Ziren's default branch, beside this workspace's pin; it only wraps syscalls.
-- Ziren precompile patches. `sha2` (0.10.9) and `k256` (0.13.4) apply. `bn`
+- Ziren precompile patches. `sha2` (0.10.9 and 0.11.3) and `k256` (0.13.4) apply. `bn`
   and `p256` are not in the dependency graph. The `alloy-primitives` 1.4.1
   patch cannot apply: `metis-protocol` needs `alloy-eips` 2, which needs
   `alloy-primitives` 1.6 or later (1.7.3 is locked); keccak goes through the
@@ -136,7 +138,8 @@ Patches in this workspace (`Cargo.toml`):
 ## Cost
 
 The figures below were measured before records lost their signatures and
-gained the obligations commitment; they have not been measured again. The
+gained the obligations commitment; they have not been measured again (the
+one-blob vector now costs 6.08M in all). The
 blob and KZG parts are unchanged. Replay now also derives each record's
 obligation roots, which hashes the candidate once more per height.
 

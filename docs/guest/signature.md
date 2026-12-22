@@ -77,7 +77,8 @@ cargo run --release -p metis-host --bin execute-signature -- \
 committed journal against `metis_signature::verify`. Without an archive it
 runs Metis's six-height history under its journal with this program's
 signature profile; with a Metis history archive, the heights `first..=last`
-of its signed records as a Batch of their own.
+of its signed records as a Batch of their own. The six-height history
+(1.99M record bytes) costs 152M cycles.
 
 Native tests: `cargo test -p metis-signature`, on Metis's six-height history,
 whose journal is Metis's vector, on two heights with sixteen key reveals, and

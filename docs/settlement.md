@@ -48,7 +48,7 @@ sequenceDiagram
 | Location | State |
 | --- | --- |
 | Ethereum blobs | The encoded records of each Batch: the data availability |
-| `L1Settlement` | Per BatchID the bitmap of published blob positions; the accepted anchor; the approved proof configurations |
+| `L1Settlement` | Per BatchID the bitmap of published blob positions; the accepted anchor; the proof configuration |
 | `HistoryRegistry` | Registered checkpoints: finalized Beacon blocks, taken from EIP-4788 |
 | Prover database | The L1 index and one row per proof request; nothing that cannot be rebuilt from L1 |
 
@@ -190,14 +190,14 @@ All openings of a Batch are checked with one batched pairing check. Per-blob pre
 
 | Terminal | Verifier | Trusted setup |
 | --- | --- | --- |
-| Groth16, PLONK | The released Ziren v2.1.0 verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
+| Groth16, PLONK | The released Ziren verifiers of zkm-contracts | Groth16: circuit-specific. PLONK: universal |
 | Compact shrink | [`contracts/ziren-shrink-verifier/`](../contracts/ziren-shrink-verifier/), whose entry answers `verifyProof` itself | None |
 
-The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it submits the selector of the shrink verifier followed by the raw packet; see [the prover service's page](prover.md#shrink-proofs).
+The prover service makes Groth16, PLONK or compact shrink aggregation proofs (`AGGREGATION_PROOF_MODE`). For a shrink proof it sends the first packet to `prepare` of the shrink verifier, then submits to `acceptRange` the verifier's selector followed by the second packet; see [the prover service's page](prover.md#shrink-proofs).
 
 ### Verification cost
 
-Settlements on a local devnet (2026-12-11), with Batches of one or two heights and no Outbox:
+Settlements on a local devnet (2026-12-11), with Batches of one or two heights and no Outbox. `acceptRange` then also took the name of a proof configuration; the call is 32 bytes shorter now:
 
 | Settlement | Verifier | Gas | Calldata |
 | --- | --- | --- | --- |
@@ -216,4 +216,4 @@ Not measured: publication (`publishDA`) at representative Batch sizes, proving t
 
 Publication continues with every Batch; acceptance need not follow each one. One `acceptRange` settles up to 64 contiguous Batches over up to 1,024 consensus heights, at the proving cost of all of them and the L1 cost of one verification. The service settles once `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs of the first were complete, and takes at most `MAX_SETTLEMENT_BATCHES`.
 
-The contract sets no limit on the number of Batches. Two things bound it in practice: proving capacity, since every Batch needs its own DA, signature and range proofs, and the Metis node, which serves the Manifests of one settlement to its peers in a single reply of about 204 at most.
+The contract limits a settlement to 64 Batches (`MAX_SETTLED_BATCHES`) over 1,024 consensus heights (`MAX_SETTLED_HEIGHTS`). Proving capacity bounds it further in practice: every Batch needs its own DA, signature and range proofs.
