@@ -111,8 +111,13 @@ was decides whether it counts:
 | The Batch's Blobs fail the DA check against its Manifest, or its Manifest names other heights than the network signed | Yes, and against the Batch | After `MAX_ATTEMPTS` the Batch is passed over for another one registered at the same height on the same parent, if there is one |
 | The input could not be read from the nodes, for example L1 state the node has pruned | No | Asked again on every pass |
 | The service restarted while the request ran | No | The request is cancelled and asked again |
+| The settlement refuses a finished aggregation: its public values are not the ones the settlement would verify, or the node reverts the simulation of `prepare` or `acceptRange`, in three passes in a row | Yes | The Batches are proven again; not asked again after `MAX_ATTEMPTS` |
 
 - No other failure than the fourth passes a Batch over.
+- A node that is not reached, or that answers with another error than a
+  revert, refuses nothing: the same proof is offered on the next pass. So
+  is the proof of a transaction that was mined and reverted, which the
+  next simulation decides about.
 - An aggregation is counted under its checkpoint, so a later checkpoint
   starts over.
 - Requests are planned, counted and started under the four program keys and

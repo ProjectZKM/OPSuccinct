@@ -101,6 +101,9 @@ pub struct Service {
     /// Shrink mode: the `prepare` sent and not yet seen mined, the first of
     /// the two transactions of a proof.
     preparing: Option<Sent>,
+    /// The aggregation request whose settlement the node last refused in a
+    /// simulation, and how often in a row ([`refusals`]).
+    refused: Option<(i64, u32)>,
     /// The Batch last reported as advancing more heights than one settlement
     /// may, so that it is reported once and not in every loop.
     oversized: Option<B256>,
@@ -118,6 +121,31 @@ struct Sent {
     priority_fee: u128,
     /// When the last of them was sent.
     at: Instant,
+}
+
+/// Simulations in a row that must refuse a proof's settlement before the
+/// proof is given up. One refusal can pass: the anchor moves between the read
+/// of it and the simulation, and a proof takes hours to make again.
+const REFUSALS: u32 = 3;
+
+/// How often in a row the settlement of `request` was refused, this time
+/// included, when `last` is the count kept so far.
+fn refusals(last: Option<(i64, u32)>, request: i64) -> u32 {
+    match last {
+        Some((id, n)) if id == request => n + 1,
+        _ => 1,
+    }
+}
+
+/// Whether the node ran the call and it reverted. A node that was not
+/// reached, or that did not run the call, says nothing about the proof.
+fn reverted(e: &alloy::contract::Error) -> bool {
+    match e {
+        alloy::contract::Error::TransportError(e) => e
+            .as_error_resp()
+            .is_some_and(|answer| answer.message.contains("revert")),
+        _ => false,
+    }
 }
 
 /// The fee a transaction must offer to replace one that offered `fee`: an
@@ -386,6 +414,7 @@ impl Service {
             sender_address,
             sent: None,
             preparing: None,
+            refused: None,
             oversized: None,
         })
     }
@@ -858,6 +887,25 @@ impl Service {
         })
     }
 
+    /// The node refused to settle `request` with its proof: `why`. A proof
+    /// refused [`REFUSALS`] times in a row is failed, which counts as an
+    /// attempt, so that the Batches are proven again and not offered forever;
+    /// after `MAX_ATTEMPTS` they are not asked for again.
+    async fn refuse(&mut self, request: i64, why: String) -> Result<()> {
+        let times = refusals(self.refused, request);
+        if times < REFUSALS {
+            warn!(id = request, times, "settlement refused: {why}");
+            self.refused = Some((request, times));
+            return Ok(());
+        }
+        error!(
+            id = request,
+            "settlement refused {times} times; the proof is given up: {why}"
+        );
+        self.refused = None;
+        self.ctx.db.fail(request, &why).await
+    }
+
     /// Shrink mode: whether the verifier holds, for this sender, what the
     /// first packet of the stored proof leaves, so that `acceptRange` can
     /// pass on the second. One transaction of a public node does not hold
@@ -902,7 +950,14 @@ impl Service {
         }
         let output = <[u8; 32]>::from(Sha256::digest(values));
         let call = verifier.prepare(key, Bytes::from(packet.first), output.into());
-        call.call().await.context("prepare would revert")?;
+        if let Err(e) = call.call().await {
+            if reverted(&e) {
+                self.refuse(request, format!("prepare would revert: {e}"))
+                    .await?;
+                return Ok(false);
+            }
+            return Err(e).context("simulate prepare");
+        }
         let earlier = self.preparing.take();
         let (nonce, max_fee, priority_fee, mut transactions) =
             self.nonce_and_fees(earlier, "prepare").await?;
@@ -996,7 +1051,9 @@ impl Service {
             // Mock: there is no proof. The development verifier accepts
             // pinned pairs only, whatever the configuration holds.
             Some(pinner) => {
-                check_submission(committed, &values, false)?;
+                if let Err(e) = check_submission(committed, &values, false) {
+                    return self.refuse(request.id, format!("{e:#}")).await;
+                }
                 let proof = Bytes::from(keccak256(&values).to_vec());
                 let fixtures = IDevelopmentProofFixtures::new(range_verifier(&ctx).await?, pinner);
                 if !fixtures
@@ -1016,7 +1073,9 @@ impl Service {
             }
             // A real proof verifies only over the bytes the guest committed.
             None => {
-                check_submission(committed, &values, true)?;
+                if let Err(e) = check_submission(committed, &values, true) {
+                    return self.refuse(request.id, format!("{e:#}")).await;
+                }
                 let stored = request
                     .proof
                     .as_deref()
@@ -1057,7 +1116,15 @@ impl Service {
         };
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
         let call = contract.acceptRange(claim, proof);
-        call.call().await.context("acceptRange would revert")?;
+        if let Err(e) = call.call().await {
+            if reverted(&e) {
+                return self
+                    .refuse(request.id, format!("acceptRange would revert: {e}"))
+                    .await;
+            }
+            return Err(e).context("simulate acceptRange");
+        }
+        self.refused = None;
         let earlier = self.sent.take();
         let (nonce, max_fee, priority_fee, mut transactions) =
             self.nonce_and_fees(earlier, "acceptRange").await?;
@@ -1567,6 +1634,38 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(BLOCK_ID_DOMAIN, profile);
+    }
+
+    #[test]
+    fn a_proof_is_given_up_after_refusals_in_a_row() {
+        let mut kept = None;
+        for times in 1..=REFUSALS {
+            assert_eq!(refusals(kept, 7), times);
+            kept = Some((7, times));
+        }
+        // Another request starts its own count.
+        assert_eq!(refusals(kept, 8), 1);
+    }
+
+    #[test]
+    fn only_a_call_the_node_ran_counts_as_reverted() {
+        use alloy::{
+            contract::Error,
+            transports::{RpcError, TransportErrorKind},
+        };
+        let answer = |code: i64, message: &str| {
+            let answer = serde_json::json!({ "code": code, "message": message });
+            Error::TransportError(RpcError::ErrorResp(serde_json::from_value(answer).unwrap()))
+        };
+        assert!(reverted(&answer(3, "execution reverted")));
+        assert!(reverted(&answer(
+            3,
+            "execution reverted: custom error 0x09bde339"
+        )));
+        assert!(!reverted(&answer(-32005, "rate limit exceeded")));
+        assert!(!reverted(&Error::TransportError(
+            TransportErrorKind::backend_gone()
+        )));
     }
 
     /// A height without a signed record is a counted failure; anything else
