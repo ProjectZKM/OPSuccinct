@@ -303,9 +303,9 @@ it is now: one proof configuration that holds the verifier,
   version, built beforehand from another aggregation proof, and it took this
   one. `setProgramKeys` put it into the proof configuration with the four
   program keys, and the implementation stayed.
-- The service submits the depth-first packet: the raw packet with one
-  Merkle multiproof for each queried oracle in place of a path for each
-  query.
+- The service of this run submitted the depth-first packet: the raw packet
+  with one Merkle multiproof for each queried oracle in place of a path for
+  each query. It now sends the same proof in two packets.
 
 | Proof | Kind | Time |
 | --- | --- | --- |
@@ -339,6 +339,26 @@ and geth's transaction pool takes at most 131,072 bytes a transaction and
 refuses this one before it runs (`oversized data`). The service has since
 been changed to send a shrink proof in
 [two transactions](prover.md#shrink-proofs); no run has sent them yet.
+
+The two transactions were measured with this proof on the verifier alone
+(2026-12-21), on a local node past Osaka with the gas cap and a verifier
+built to take them:
+
+| Call | Packet | Calldata | Gas used |
+| --- | --- | --- | --- |
+| `verify`, one transaction | 204,126 B | 204,260 B | 14,773,012 |
+| `prepare` | 90,654 B | 90,788 B | 12,364,158 |
+| `verify` of the second packet | 121,342 B | 121,476 B | 4,857,450 |
+
+- Both fit the pool. Together they use about 2,450,000 gas more than one
+  transaction: the second runs for 793,145 gas and pays the calldata floor
+  of EIP-7623.
+- The second packet is refused before `prepare` and taken after it.
+- The first packet has one size. The second varies with the positions the
+  queries fall on: over 200,000 random draws for this proof's shape it was
+  117,406 to 124,062 bytes, and it cannot exceed 125,150.
+- Not measured: the second packet inside `acceptRange`, which adds the
+  claim and the selector to the calldata.
 
 These are the gas figures of the devnet's fork. On a local Osaka node the
 same verifier's `verify` uses 15,323,050 gas with the raw packet of an

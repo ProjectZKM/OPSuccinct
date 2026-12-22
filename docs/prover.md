@@ -359,7 +359,9 @@ Groth16 or PLONK:
    when it does.
 5. `acceptRange` gets the four selector bytes of the shrink verifier
    followed by the second packet (about 121 KB), which names the sender of
-   the first. The selector is the start of the verifier's
+   the first. Its size varies with the positions the queries fall on, by a
+   few KB, and stays under the pool's limit
+   ([figures](e2e.md#the-shrink-mode-of-the-service)). The selector is the start of the verifier's
    `VERIFIER_HASH()`, which differs with the Ziren version and the build,
    so the service reads it from the verifier when it sends: from
    `rangeVerifier`, or from `SHRINK_VERIFIER` when `rangeVerifier` is a
@@ -390,6 +392,8 @@ tries again on every pass of its loop. A verifier that is there and reverts
 made again. So point the service at the verifier, and the settlement or its
 gateway at it, before the proof is made or in one step.
 
+- A shrink proof stored by a service from before the two packets is not
+  sent: its request is cancelled and the Batches are proven again.
 - The verifier must be built to take a proof in two transactions
   (`split-merkle`, which `scripts/build-native.py` sets). An older one
   refuses `prepare`, and the service sends nothing.

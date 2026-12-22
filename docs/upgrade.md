@@ -68,7 +68,7 @@ cargo run -p metis-prover --bin proof-config -- \
 ### 3. Prepare the verifier, if it changes
 
 - Groth16 and PLONK: the verifier belongs to a Ziren version. A new version needs that version's verifier; a rebuilt guest does not.
-- Shrink: the verifier also belongs to a Ziren version. It pins the shrink key and the recursion root and takes the aggregation key from the settlement's proof configuration, so a rebuilt aggregation guest keeps it. For a new Ziren version, export a shrink proof under that version and build the verifier as in [the reproduction](development.md#3-build-the-verifier) ([shrink proofs](prover.md#shrink-proofs)).
+- Shrink: the verifier also belongs to a Ziren version. It pins the shrink key and the recursion root and takes the aggregation key from the settlement's proof configuration, so a rebuilt aggregation guest keeps it. For a new Ziren version, export a shrink proof under that version and build the verifier as in [the reproduction](development.md#3-build-the-verifier) ([shrink proofs](prover.md#shrink-proofs)). The service sends a shrink proof in two transactions, the first to the verifier itself (`prepare`), so the verifier must be built to take them, which `scripts/build-native.py` does.
 
 How the settlement reaches the new verifier depends on its `rangeVerifier`:
 
@@ -108,7 +108,7 @@ Stop it once its last settlement is mined. Proofs it has made for Batches that a
 
 ### 6. Send the call
 
-If a verifier changed and the settlement calls a gateway, add its route first, so that the first settlement under the new configuration finds it.
+If a verifier changed and the settlement calls a gateway, add its route first, so that the first settlement under the new configuration finds it. With shrink proofs behind a gateway, also give the service the new verifier in `SHRINK_VERIFIER` before it is started again: a proof whose `prepare` or `acceptRange` reverts for 15 minutes is given up and made again ([failures](prover.md#failures)).
 
 The upgrade owner sends the calldata of step 4 to the proxy admin, for example:
 
