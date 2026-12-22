@@ -509,6 +509,7 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
             },
         )?,
     };
+
     // The starting parent L1 anchor: INHERIT steps reuse it, so a range that
     // only inherits still commits to it.
     facts.insert(fact(range.published()));
@@ -546,7 +547,9 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
             facts.insert(fact(range.pending().unwrap_or(range.published())));
         }
     }
+
     let post = state_anchor(range.head(), range.outbox());
+
     // As `L1Settlement.acceptRange` requires of a present Outbox: its domain
     // is the configured one at the post execution height.
     let domain = config.outbox.map(|s| match s.successor {

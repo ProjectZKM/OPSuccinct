@@ -29,6 +29,7 @@ fn fibonacci_compact_shrink() -> anyhow::Result<()> {
     let public_values = core.public_values.clone();
     let compressed = prover.compress(&vk, core, vec![], opts)?;
     let shrink = prover.shrink_with::<CompactShrink<Keccak256Suite>>(compressed, opts)?;
+
     // This test just generated its own setup key. Production callers must
     // obtain this ID independently, before accepting any submitted proof.
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());

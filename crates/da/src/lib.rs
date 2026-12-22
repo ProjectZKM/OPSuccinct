@@ -180,6 +180,7 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
         manifest.daCodecVersion == DEVELOPMENT_CODEC_VERSION,
         "unexpected batch or codec"
     );
+
     // The encoded length is in range, there is one hash per blob position and
     // the ordered hashes have the Manifest's root.
     manifest.verify_blob_hashes(&hashes)?;
@@ -217,6 +218,7 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
         points.push(scalar(point)?);
         claims.push(scalar(claim)?);
     }
+
     ensure!(
         kzg::verify_batch(&commitments, &points, &claims, &proofs)?,
         "KZG proofs do not open the blobs' commitments"
@@ -235,9 +237,11 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
         !segments.is_empty() && dictionary.len() >= DICTIONARY_COUNT_BYTES,
         "invalid dictionary extent"
     );
+
     // The expanded budget charges the length prefix and the dictionary too.
     let mut budget = MAX_BATCH_BYTES - STREAM_EXTENT_BYTES - dictionary.len();
     let keys = public_keys(dictionary)?;
+
     // The dictionary entries a NORMAL record's key reveals have named so far.
     let mut seen = BTreeSet::new();
     while !segments.is_empty() {
@@ -288,6 +292,7 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
         }
         segments = tail;
     }
+
     ensure!(seen.len() == keys.len(), "unreferenced dictionary entry");
     let source_profile = replay
         .source_profile()
@@ -345,6 +350,7 @@ fn public_keys(dictionary: &[u8]) -> Result<PublicKeys<'_>> {
         previous = Some(id);
         rest = tail;
     }
+
     ensure!(rest.is_empty(), "trailing dictionary bytes");
     Ok(keys)
 }
@@ -417,6 +423,7 @@ pub fn kzg_witness(
         out.extend_from_slice(proof.as_slice());
         hashes.push(hash);
     }
+
     ensure!(
         blob_hash_root(&hashes) == manifest.blobHashesRoot,
         "blobs do not match the Manifest's blob hashes root"
@@ -475,6 +482,7 @@ pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
         }
     };
     let mut at = STREAM_EXTENT_BYTES;
+
     // The public key dictionary follows the segments and is kept as it is.
     let segments_end = at + u32::from_le_bytes(stream[..STREAM_EXTENT_BYTES].try_into()?) as usize;
     ensure!(segments_end <= stream.len(), "invalid segment extent");
@@ -510,6 +518,7 @@ pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
             at += 4 + len;
         }
     }
+
     let (digest, auth) = (replay.digest(), replay.auth());
     manifest.replayCommitment = digest;
     manifest.authListCommitment = auth;
@@ -529,6 +538,7 @@ pub fn dense_batch(input: &DaInput) -> Result<DaInput> {
         let commitment = settings.blob_to_kzg_commitment(&c_kzg::Blob::from_bytes(blob)?)?;
         hashes.push(versioned_hash(commitment.as_slice()));
     }
+
     manifest.blobHashesRoot = blob_hash_root(&hashes);
     let manifest = manifest.abi_encode();
     let kzg = kzg_witness(&manifest, input.settlement_instance, &blobs)?;
@@ -583,6 +593,7 @@ fn bind_into(
         (1..=BLOB_CAPACITY).contains(&used),
         "invalid blob payload length"
     );
+
     // The transcript, then a counter byte: one `keccak256` call per half of
     // the wide challenge, which the zkVM runs on the precompile.
     let mut transcript = [0; 197];
@@ -598,6 +609,7 @@ fn bind_into(
         transcript[196] = counter as u8;
         *half = keccak256(transcript).0;
     }
+
     let point = fr::Fr::from_be_bytes_wide(&wide);
 
     // Elements that are all payload, then at most one that is partly payload,
@@ -609,6 +621,7 @@ fn bind_into(
         ensure!(element[0] == 0, "invalid blob element or padding");
         payload.extend_from_slice(&element[1..]);
     }
+
     let left = used % 31;
     for (i, element) in rest.iter().enumerate() {
         let n = if i == 0 { left } else { 0 };
@@ -623,6 +636,7 @@ fn bind_into(
         ensure!(any == 0, "invalid blob element or padding");
         payload.extend_from_slice(&element[1..1 + n]);
     }
+
     Ok((
         point.to_be_bytes(),
         domain.evaluate_elements(elements, point).to_be_bytes(),

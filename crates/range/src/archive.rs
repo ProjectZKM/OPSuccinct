@@ -35,6 +35,7 @@ impl Archive {
                 files.insert(name, bytes);
             }
         }
+
         Ok(Self { files })
     }
 
@@ -128,6 +129,7 @@ impl Archive {
                 last = input.history;
             }
         }
+
         Ok((replay, last))
     }
 
@@ -144,6 +146,7 @@ impl Archive {
         let record = self.signed_record(parent)?;
         let witness = self.read(&format!("{}.witness.rlp", parent + 1))?;
         let sections = WitnessSections::decode(witness)?;
+
         // geth ExtWitness: [headers, codes, nodes, keys].
         let execution = rlp_items(sections.execution)?;
         let nodes = rlp_items(execution.get(2).context("missing witness nodes")?)?

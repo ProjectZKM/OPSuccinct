@@ -84,6 +84,7 @@ pub fn execution_header_rlp(header: &Value) -> Result<Vec<u8>> {
         };
         value.as_slice().encode(&mut payload);
     }
+
     let mut out = Vec::with_capacity(payload.len() + 3);
     alloy_rlp::Header {
         list: true,
@@ -300,6 +301,7 @@ impl SyntheticL1 {
             l1.revealed.push(l1.headers.len());
             l1.push_beacon(slot, &mut parent_beacon);
         }
+
         l1
     }
 
@@ -370,6 +372,7 @@ impl SyntheticL1 {
         let Some(last) = self.gloas.checked_sub(1).filter(|s| slots.contains(s)) else {
             return Vec::new();
         };
+
         // The first slot after Gloas whose payload is in the chain, or the
         // checkpoint when none is below it.
         let next = (self.gloas..checkpoint)
@@ -460,6 +463,7 @@ impl SyntheticSettlement {
                 ));
             }
         }
+
         Self {
             address,
             batches,
@@ -472,6 +476,7 @@ impl SyntheticSettlement {
     /// order.
     pub fn witness(&self, indices: &[usize]) -> (B256, crate::PublicationWitness) {
         use crate::publication::{PUBLISHED_BITMAP_SLOT, mapping_slot};
+
         // The slots to prove, in the order the witness holds their proofs.
         let targets: Vec<B256> = indices
             .iter()

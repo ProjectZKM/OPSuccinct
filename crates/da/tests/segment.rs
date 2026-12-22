@@ -41,6 +41,7 @@ fn with_instance(v: &Vector, instance: [u8; 32]) -> DaInput {
     let manifest = v.manifest.abi_encode();
     let blobs = include_bytes!("data/blob.bin").to_vec();
     let kzg = kzg_witness(&manifest, instance, &blobs).unwrap();
+
     // The hashes of the commitments are the vector's.
     assert_eq!(blob_hashes(&kzg), v.hashes.concat());
     DaInput {
@@ -58,6 +59,7 @@ fn public_values_match_metis_vector() {
     let v = vector();
     let public = verify(&input(&v)).unwrap();
     let m = &v.manifest;
+
     // The challenge and evaluation are Metis's, so a proof at them verifies.
     let position = metis_da_blob::Position {
         network: m.networkInstanceId.0,
@@ -92,6 +94,7 @@ fn public_values_match_metis_vector() {
             blobCount: 1,
         }
     );
+
     // Thirteen static words.
     assert_eq!(public.encode().len(), 13 * 32);
     assert_eq!(DaPublicValues::decode(&public.encode()).unwrap(), public);
@@ -100,18 +103,22 @@ fn public_values_match_metis_vector() {
 #[test]
 fn rejects_altered_blob() {
     let v = vector();
+
     // A payload byte of the record stream.
     let mut changed = input(&v);
     changed.blobs[40] ^= 1;
     assert!(verify(&changed).is_err());
+
     // A nonzero high byte of a field element.
     let mut changed = input(&v);
     changed.blobs[32] = 1;
     assert!(verify(&changed).is_err());
+
     // Nonzero padding after the encoded length.
     let mut changed = input(&v);
     *changed.blobs.last_mut().unwrap() = 1;
     assert!(verify(&changed).is_err());
+
     // A truncated blob.
     let mut changed = input(&v);
     changed.blobs.pop();
@@ -187,6 +194,7 @@ fn rejects_other_blob_hashes() {
         })
         .is_err()
     );
+
     // A root over another hash, with the blob of the vector: the commitment
     // is not that hash's.
     let other = B256::repeat_byte(1);
@@ -216,6 +224,7 @@ fn source_profile() -> B256 {
 #[test]
 fn two_blob_batch() {
     let manifest: Manifest = serde_json::from_str(include_str!("data/pair/manifest.json")).unwrap();
+
     // network, settlement, BatchID, the two versioned hashes, last blob length.
     let context = &include_bytes!("data/pair/public.bin")[..164];
     let word = |i: usize| B256::from_slice(&context[32 * i..32 * (i + 1)]);
@@ -252,12 +261,14 @@ fn two_blob_batch() {
     swap(&mut changed.blobs);
     swap(&mut changed.kzg);
     assert!(verify(&changed).is_err());
+
     // One blob of the two.
     let mut changed = input.clone();
     changed.blob_hashes.truncate(32);
     changed.blobs.truncate(131072);
     changed.kzg.truncate(96);
     assert!(verify(&changed).is_err());
+
     // The host side rejects blobs that are not the Manifest's.
     let mut other = input.blobs.clone();
     swap(&mut other);
@@ -267,19 +278,23 @@ fn two_blob_batch() {
 #[test]
 fn rejects_wrong_kzg() {
     let v = vector();
+
     // A commitment byte: no longer the versioned hash's commitment.
     let mut changed = input(&v);
     changed.kzg[5] ^= 1;
     assert!(verify(&changed).is_err());
+
     // A proof byte: not a point, or a proof of another value.
     let mut changed = input(&v);
     changed.kzg[60] ^= 1;
     assert!(verify(&changed).is_err());
+
     // The commitment as its own proof.
     let mut changed = input(&v);
     let commitment = changed.kzg[..48].to_vec();
     changed.kzg[48..].copy_from_slice(&commitment);
     assert!(verify(&changed).is_err());
+
     // Missing or extra bytes.
     let mut changed = input(&v);
     changed.kzg.pop();

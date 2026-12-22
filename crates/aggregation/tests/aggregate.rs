@@ -321,6 +321,7 @@ fn one_batch_commits_as_a_list_of_one() {
     s.facts.truncate(2);
     let out = s.run().unwrap();
     let b1 = &s.das[0];
+
     // The replay commitment is the Batch's own; the Batch commitment is of a
     // list of one, not the Batch's ID.
     assert_eq!(
@@ -559,6 +560,7 @@ fn rejects_broken_links() {
         change(&mut s);
         s.rejects(what);
     }
+
     base.run().unwrap();
 
     // Noncanonical public values bytes.
@@ -581,6 +583,7 @@ fn rejects_broken_links() {
         r.profile = h("other", 0);
     }
     assert_eq!(s.run().unwrap().profile, h("other", 0));
+
     // The signature profile is the signature program's to pin: its key is
     // committed, and the journals' value is not compared.
     let mut s = scenario();
@@ -624,6 +627,7 @@ fn history_is_authenticated() {
     for checkpoint in [5, 11] {
         run(&|w| *w = l1().witness(checkpoint, &merged)).unwrap();
     }
+
     // A checkpoint older than a fact.
     assert!(run(&|w| *w = l1().witness(4, &merged)).is_err());
 
@@ -667,6 +671,7 @@ fn publications_are_authenticated() {
         change(&mut input);
         aggregate(&input, |_, _| {}).map(|out| out.settlement)
     };
+
     // Each case is rejected by the check it is about.
     let rejects = |what: &str, why: &str, change: &dyn Fn(&mut AggregationInput)| {
         let error = format!("{:#}", run(change).expect_err(what));
@@ -692,6 +697,7 @@ fn publications_are_authenticated() {
     rejects("no account proof", "settlement account proof", &|i| {
         i.publications.account_proof.clear()
     });
+
     // The state root is the one of the checkpoint L1 block's header.
     let (root, witness) = state().witness(&[0, 1]);
     let batches = [(s.das[0].batch, 3), (s.das[1].batch, 1)];
@@ -809,6 +815,7 @@ fn publications_are_authenticated() {
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.contains("not published in full"), "{blobs}: {error}");
     }
+
     // The same slot once position 2 is published too.
     let full = SyntheticSettlement::new(
         SETTLEMENT,
@@ -819,6 +826,7 @@ fn publications_are_authenticated() {
     let (root, witness) = full.witness(&[0]);
     metis_aggregation::authenticate_publications(&witness, root, SETTLEMENT, &[(partial.batch, 4)])
         .unwrap();
+
     // The widest bitmap, and the protocol's most blobs.
     assert_eq!(full_bitmap(256).unwrap(), U256::MAX);
     assert_eq!(
@@ -845,6 +853,7 @@ fn gloas_history() {
         authenticate_history(&l1.witness(checkpoint, &slots), &refs, gloas)
     };
     let facts: Vec<Fact> = [2, 4, 7, 9].map(|slot| l1.fact(slot)).to_vec();
+
     // A Gloas fact names the block below its slot's: the first Gloas block
     // and the last Fulu block share one.
     assert_eq!(l1.fact(GLOAS).execution, l1.fact(GLOAS - 1).execution);
@@ -853,6 +862,7 @@ fn gloas_history() {
     run(10, &facts, GLOAS).unwrap();
     run(9, &facts, GLOAS).unwrap();
     run(5, &facts[..2], GLOAS).unwrap();
+
     // The branch of a checkpoint is read at its fork's index.
     assert!(run(10, &facts, u64::MAX).is_err());
     assert!(run(5, &facts[..2], 5).is_err());
@@ -862,9 +872,11 @@ fn gloas_history() {
         change(&mut facts[at]);
         run(10, &facts, GLOAS)
     };
+
     // A Fulu fact is authenticated whole.
     assert!(with(1, &|f| f.beacon.0[0] ^= 1).is_err());
     assert!(with(1, &|f| f.execution.0[0] ^= 1).is_err());
+
     // A Gloas fact too: its Beacon block and slot along the Beacon headers
     // below the checkpoint, its execution block along the execution headers.
     assert!(with(2, &|f| f.execution.0[0] ^= 1).is_err());
@@ -872,9 +884,11 @@ fn gloas_history() {
     assert!(with(2, &|f| f.beacon.0[0] ^= 1).is_err());
     assert!(with(2, &|f| f.slot += 1).is_err());
     assert!(with(3, &|f| f.beacon = l1.fact(8).beacon).is_err());
+
     // A fact cannot change fork to get the other check.
     assert!(with(1, &|f| f.slot = GLOAS).is_err());
     assert!(with(2, &|f| f.slot = GLOAS - 1).is_err());
+
     // Which execution block a Gloas Beacon block builds on is not told here:
     // Gloas blocks can share one, and the range guest checks the pairing.
     with(3, &|f| f.execution = facts[2].execution).unwrap();
@@ -906,6 +920,7 @@ fn gloas_history() {
             "accepted: {what}"
         );
     }
+
     // A fact of the checkpoint block itself needs none.
     assert!(l1.witness(9, &[9]).ancestors.is_empty());
     run(9, &[l1.fact(9)], GLOAS).unwrap();
@@ -916,6 +931,7 @@ fn gloas_history() {
     let last = [l1.fact(GLOAS - 1)];
     run(GLOAS, &last, GLOAS).unwrap();
     run(GLOAS + 1, &last, GLOAS).unwrap();
+
     // Not another Fulu block for that payload, as an older fact would be.
     let mut other = l1.fact(GLOAS - 2);
     other.execution = last[0].execution;
@@ -939,10 +955,12 @@ fn withheld_payloads() {
     assert_eq!(l1.fact(8).execution, l1.fact(10).execution);
     assert_ne!(l1.fact(8).execution, l1.fact(11).execution);
     run(&l1, 13, &[2, 4, 8, 9, 10, 12]).unwrap();
+
     // A checkpoint whose own payload is withheld, or that builds on a
     // withheld slot.
     run(&l1, 9, &[2, 4, 8]).unwrap();
     run(&l1, 10, &[2, 4, 8, 9]).unwrap();
+
     // The witness holds one header per payload, not per slot: those of
     // slots 12, 11, 10 and 7.
     assert_eq!(l1.witness(13, &[8]).headers.len(), 4);
@@ -958,6 +976,7 @@ fn withheld_payloads() {
     let full = l1.witness(13, &last);
     assert_eq!(full.bridge.len(), 2);
     authenticate_history(&full, &refs, GLOAS).unwrap();
+
     // Under a checkpoint below the first payload after the fork, the bridge
     // starts at the checkpoint block's parent.
     assert_eq!(l1.witness(GLOAS + 1, &last).bridge.len(), 1);
@@ -987,6 +1006,7 @@ fn withheld_payloads() {
             "accepted: {what}"
         );
     }
+
     // The bridge cannot give that payload to an older Fulu block: it is not
     // the block the payload names as its parent's child.
     let mut older = l1.fact(GLOAS - 2);
@@ -1184,6 +1204,7 @@ fn settlement_public_values_abi() {
     };
     let encoded = v.encode();
     assert_eq!(encoded.len(), 992);
+
     // The signature key commitment is the eleventh word, after the DA one.
     assert_eq!(encoded[9 * 32..10 * 32], word(10).0);
     assert_eq!(encoded[10 * 32..11 * 32], word(11).0);
@@ -1223,6 +1244,7 @@ fn batch_commitment_vectors() {
     assert_eq!(batch_commitment(&[a]), Some(one));
     assert_eq!(batch_commitment(&[a, b]), Some(two));
     assert_eq!(batch_commitment(&[a, b, c]), Some(three));
+
     // The commitment to one Batch is not its ID, and no commitment stands
     // in a list for the Batches it commits to.
     assert_ne!(one, a);
@@ -1263,6 +1285,7 @@ fn replay_and_auth_init_are_metis() {
         .bind(blob, hashes[0].0, m.encodedLength as usize)
         .unwrap()
         .payload;
+
     // `LE32(length) ‖ segment ‖ public key dictionary`.
     let segment = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
     let raw = decode_segment(&payload[4..4 + segment], 4 << 20).unwrap();
@@ -1313,6 +1336,7 @@ fn replay_and_auth_init_are_metis() {
 
     let mut metis = ReplayAccumulator::new(&m, domain).unwrap();
     assert_eq!(metis.push_replay(&inputs).unwrap(), m.replayCommitment);
+
     // Its end checks the obligations commitment too.
     metis.finish().unwrap();
 }
@@ -1347,12 +1371,14 @@ fn signature_journal_is_metis() {
     assert_eq!((ours.start_height, ours.end_height), (1, 6));
     assert_eq!(ours.encode(), raw);
     assert_eq!(ours.encode(), metis.encode());
+
     // Only the exact length is a journal.
     assert!(SignatureJournal::decode(&raw[..207]).is_err());
     let mut longer = raw.clone();
     longer.push(0);
     assert!(SignatureJournal::decode(&longer).is_err());
     assert!(SignatureJournal::decode(&[]).is_err());
+
     // Every byte is a field's: no two journals decode alike.
     for at in 0..raw.len() {
         let mut changed = raw.clone();
@@ -1380,6 +1406,7 @@ fn word_decoders_are_strict_abi() {
             da
         );
     }
+
     for range in &s.ranges {
         let bytes = range.encode();
         assert_eq!(&decode_range(&bytes).unwrap(), range);
@@ -1388,6 +1415,7 @@ fn word_decoders_are_strict_abi() {
             range
         );
     }
+
     let da = s.das[0].encode();
     let range = s.ranges[0].encode();
     let mut longer = da.clone();
@@ -1397,6 +1425,7 @@ fn word_decoders_are_strict_abi() {
     assert!(decode_range(&da).is_err());
     assert_eq!(da.len(), 13 * 32);
     assert_eq!(range.len(), 33 * 32);
+
     // daCodecVersion is word 3 and blobCount word 12 (uint32); their padding
     // must be zero.
     for word in [3, 12] {
@@ -1407,14 +1436,17 @@ fn word_decoders_are_strict_abi() {
         padded[word * 32 + 27] = 1;
         assert!(decode_da(&padded).is_err());
     }
+
     // startHeight is word 5 (uint64).
     let mut padded = range.clone();
     padded[5 * 32 + 23] = 1;
     assert!(decode_range(&padded).is_err());
+
     // gloasSlot is word 12 (uint64).
     let mut padded = range.clone();
     padded[12 * 32] = 1;
     assert!(decode_range(&padded).is_err());
+
     // parent.outbox.present is word 19 (bool).
     let mut flag = range.clone();
     flag[19 * 32 + 31] = 2;
@@ -1453,6 +1485,7 @@ fn node_proofs_authenticate() {
 
     let account = &v["account"];
     let all = v["batches"].as_array().unwrap();
+
     // The IDs are the Manifests', and the blob counts follow from them as in
     // the DA guest.
     let batches: Vec<(B256, u32)> = all
@@ -1487,9 +1520,11 @@ fn node_proofs_authenticate() {
     assert_eq!(number(&all[3]["bitmap"]), U256::from(0b11011));
     let partial = authenticate_publications(&witness(&[3]), root, settlement, &batches[3..]);
     assert!(format!("{:#}", partial.unwrap_err()).contains("not published in full"));
+
     // Under another blob count a Batch's bitmap is not full.
     let fewer = authenticate_publications(&witness(&[2]), root, settlement, &[(batches[2].0, 132)]);
     assert!(format!("{:#}", fewer.unwrap_err()).contains("not published in full"));
+
     // Another contract has no such storage.
     let other = authenticate_publications(&witness(&[0]), root, Address::ZERO, &batches[..1]);
     assert!(format!("{:#}", other.unwrap_err()).contains("settlement account proof"));

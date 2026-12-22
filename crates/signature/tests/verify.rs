@@ -113,6 +113,7 @@ fn journal_of(heights: &[HeightInput]) -> SignaturePublicValues {
         )
         .unwrap();
     }
+
     SignaturePublicValues {
         network_instance_id: network,
         source_profile_id: source,
@@ -136,6 +137,7 @@ fn proves_metis_journal() {
     let input = input();
     assert_eq!(input.journal.len(), JOURNAL_BYTES);
     let expected = SignaturePublicValues::decode(&input.journal).unwrap();
+
     // The pinned profile is this program's own tag. The vector's journal,
     // which names another profile, is rejected.
     assert_eq!(
@@ -147,6 +149,7 @@ fn proves_metis_journal() {
     other.journal = vector_journal();
     assert_ne!(other.journal, input.journal);
     assert!(verify(&other).is_err());
+
     // The domain is the vector's.
     let da: Value =
         serde_json::from_str(include_str!("../../da/tests/data/manifest.json")).unwrap();
@@ -154,8 +157,10 @@ fn proves_metis_journal() {
     assert_eq!(&BLOCK_ID_DOMAIN[..14], b"METIS_BLOCK_ID");
 
     assert_eq!(verify(&input).unwrap().as_slice(), input.journal);
+
     // Every height has the Bid's and the result's signature.
     assert!(input.heights.iter().all(|h| h.signatures.len() == 2));
+
     // The journal recomputed from the records is the vector's, under this
     // program's profile.
     assert_eq!(journal_of(&input.heights), expected);
@@ -206,6 +211,7 @@ fn rejects_wrong_witnesses() {
             );
         }
     }
+
     rejects(
         "the result's signature left out",
         "incomplete signature witness",
@@ -415,6 +421,7 @@ fn negative_key_reveal_outcome() {
     let height = HeightInput::from_signed_record(&bytes(&step["Record"])).unwrap();
     assert_eq!(height.reveals.len(), 16);
     let journal = journal_of(std::slice::from_ref(&height));
+
     // The fold is over the roots Metis's Go node derived.
     let roots: Vec<[u8; 32]> = step["AuthStatementRoots"]
         .as_array()
@@ -455,6 +462,7 @@ fn negative_key_reveal_outcome() {
         run(&unbound).unwrap_err().to_string(),
         "key reveal preimage unavailable"
     );
+
     // A record that locates the fault at an earlier, valid reveal.
     let wrong = ReplayRecord::decode_canonical(&bytes(&step["WrongKeyRevealFault"])).unwrap();
     let mut claimed = HeightInput::from_signed_record(&wrong.as_ssz_bytes()).unwrap();

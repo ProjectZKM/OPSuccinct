@@ -248,6 +248,7 @@ impl Prover {
             let proof = spool.prove(ProofKind::Compressed, &program.elf, &stdin, self.timeout)?;
             return Self::finish(proof, cycles, start);
         }
+
         let mut prove = self.client.prove(&program.pk, stdin).compressed();
         if let Some(timeout) = self.timeout {
             prove = prove.timeout(timeout);
@@ -277,6 +278,7 @@ impl Prover {
                 stdin.write_proof(*reduced, self.program(*sub).vk.vk.clone());
             }
         }
+
         let cycles = mock
             .then(|| self.cycles(&self.aggregation.elf, &stdin))
             .transpose()?;
@@ -293,6 +295,7 @@ impl Prover {
             }
             return Self::finish(proof, cycles, start);
         }
+
         let mut prove = self
             .client
             .prove(&self.aggregation.pk, stdin)
@@ -458,6 +461,7 @@ pub fn shrink_packet(
             bincode::serialize(&public_values)?,
         )?;
     }
+
     let profile =
         Profile::from_trusted_proof(&proof.vk, &proof.proof, Mode::Raw, DERIVED_SUMCHECKS)
             .map_err(|e| anyhow::anyhow!("shrink wire profile: {}", e.0))?;
@@ -588,6 +592,7 @@ impl Spool {
                 withdrawn += 1;
             }
         }
+
         Ok(withdrawn)
     }
 
@@ -723,6 +728,7 @@ pub fn onchain_proof(
             .copy_from_slice(sender.as_slice());
         return Ok([&selector[..], &second].concat());
     }
+
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
     match (&proof.proof, mode) {
         (ZKMProof::Groth16(_), AggregationMode::Groth16)
@@ -750,11 +756,14 @@ mod tests {
         let sent = onchain_proof(&stored, AggregationMode::Shrink, Some(selector), sender)?;
         assert!(onchain_proof(&stored, AggregationMode::Shrink, None, sender).is_err());
         assert_eq!(sent[..4], selector);
+
         // The second packet, naming the sender of the first.
         let second = [vec![7; SENDER_AT], vec![0xab; 20], vec![8, 9]].concat();
         assert_eq!(sent[4..], second);
+
         // The stored form of another mode is not taken for a proof.
         assert!(onchain_proof(&stored, AggregationMode::Groth16, None, sender).is_err());
+
         // A proof with no second packet, as the mock backend's, is not sent.
         let mock = bincode::serialize(&ShrinkPacket {
             second: Vec::new(),
@@ -798,6 +807,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let spool = Spool::open(&dir, "1-aa")?;
         assert!(Spool::open(&dir, "../1").is_err());
+
         // Left by an asker that died: one waiting, one answered. Another
         // asker's, whose name starts the same, and a file are not touched.
         let left = |name: &str, answered: bool| -> Result<PathBuf> {
@@ -858,6 +868,7 @@ mod tests {
             .to_string();
         let request = answer.join().unwrap()?;
         assert!(error.contains("no prover here"), "{error}");
+
         // A request that was answered, with an error too, is taken away.
         assert!(!request.exists());
         assert!(spooled_requests(&dir)?.is_empty());

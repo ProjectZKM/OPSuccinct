@@ -87,6 +87,7 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_secs(2));
         }
     }
+
     anyhow::ensure!(failed == 0, "{failed} requests failed");
     Ok(())
 }

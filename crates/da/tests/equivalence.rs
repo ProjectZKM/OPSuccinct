@@ -40,6 +40,7 @@ fn blob(seed: u64, used: usize) -> Box<[u8; BLOB_BYTES]> {
             .wrapping_add(1442695040888963407);
         *byte = (state >> 56) as u8;
     }
+
     let mut blob = Box::new([0u8; BLOB_BYTES]);
     for (element, chunk) in blob
         .as_chunks_mut::<32>()
@@ -77,8 +78,10 @@ fn bind_equals_metis() {
             used,
         );
     }
+
     // All-zero blob.
     assert_same(&position(9), &blob(0, 0), versioned_hash, BLOB_CAPACITY);
+
     // The Metis segment vector's blob.
     let mut vector = Box::new([0u8; BLOB_BYTES]);
     vector.copy_from_slice(include_bytes!("data/blob.bin"));
@@ -167,6 +170,7 @@ fn evaluation_matches_ark() {
             assert_eq!(domain.evaluate_elements(elements, point).to_ark(), expected);
         }
     }
+
     // The wide reduction of the challenge.
     let wide: [u8; 64] = core::array::from_fn(|i| 255 - 3 * i as u8);
     assert_eq!(
@@ -192,6 +196,7 @@ fn field_arithmetic_matches_ark() {
         assert_eq!(a.inverse().to_ark(), x.inverse().unwrap());
         x = x * x + y;
     }
+
     assert_eq!(Fr::ZERO.inverse(), Fr::ZERO);
 }
 
@@ -217,6 +222,7 @@ fn verify_equals_metis_bind_replay() {
             },
         )
         .unwrap();
+
     // The records Metis visits are the ones `verify` reads.
     assert_eq!(visited, vector_records(&manifest, &v));
     let settings = c_kzg::ethereum_kzg_settings(0);
@@ -265,6 +271,7 @@ fn vector_records(manifest: &Manifest, v: &serde_json::Value) -> Vec<Vec<u8>> {
     let stream = bind(&position, blob, hashes[0].0, used, &Domain::new())
         .unwrap()
         .payload;
+
     // `LE32(length) ‖ segments ‖ public key dictionary`, here one segment.
     let segments = u32::from_le_bytes(stream[..4].try_into().unwrap()) as usize;
     assert!(segments <= stream.len() - 8);
@@ -276,6 +283,7 @@ fn vector_records(manifest: &Manifest, v: &serde_json::Value) -> Vec<Vec<u8>> {
         records.push(rest[4..4 + len].to_vec());
         rest = &rest[4 + len..];
     }
+
     records
 }
 
@@ -329,6 +337,7 @@ fn run(manifest: &Manifest, domain: BlockIDDomain, records: &[Vec<u8>]) -> bool 
         }
         Ok((digests, replay.finish()?))
     });
+
     // As Metis reads a record of the stream (`visit_proven_stream`).
     let metis = ReplayAccumulator::new(manifest, domain).and_then(|mut replay| {
         let mut digests = Vec::new();
@@ -371,6 +380,7 @@ fn replay_equals_metis_accumulator() {
         changed[0][at] ^= 1;
         assert!(!run(&manifest, &changed), "record byte {at}");
     }
+
     // A missing, a repeated and a truncated record.
     assert!(!run(&manifest, &[]));
     assert!(!run(&manifest, &[records[0].clone(), records[0].clone()]));
@@ -378,6 +388,7 @@ fn replay_equals_metis_accumulator() {
         &manifest,
         &[records[0][..records[0].len() - 1].to_vec()]
     ));
+
     // A Manifest that names another history.
     let with = |change: &dyn Fn(&mut Manifest)| {
         let mut m = manifest.clone();
@@ -396,6 +407,7 @@ fn replay_equals_metis_accumulator() {
     ] {
         assert!(!run(&changed, &records));
     }
+
     // Under another BlockID domain the chain and the obligations differ.
     assert!(!self::run(
         &manifest,
@@ -440,6 +452,7 @@ fn replay_chains_obligations_as_metis() {
         encodedLength: 1,
         blobHashesRoot: B256::ZERO,
     };
+
     // The fold over the Go roots, from the initial commitment.
     let source = B256::from(history[0].0.open.protocol_profile);
     assert_eq!(source.0, hash(values, "SourceProfileID"));
@@ -451,6 +464,7 @@ fn replay_chains_obligations_as_metis() {
         assert_eq!(ours.auth(), auth, "height {height}");
         assert_eq!(ours.source_profile(), Some(source));
     }
+
     assert_eq!(auth.0, hash(values, "AuthListCommitment"));
 
     // The heights with key reveals, as a Batch of their own.
@@ -483,6 +497,7 @@ fn replay_chains_obligations_as_metis() {
         }
     }
     let digest = ours.digest();
+
     // Not the Manifest's commitments yet.
     assert!(ours.finish().is_err());
     assert!(!run(&manifest, domain, &records));
@@ -501,15 +516,18 @@ fn replay_chains_obligations_as_metis() {
         dropped.remove(at);
         assert!(!run(&manifest, domain, &dropped), "record {at} dropped");
     }
+
     let mut swapped = records.clone();
     swapped.swap(2, 3);
     assert!(!run(&manifest, domain, &swapped));
+
     // A record whose body no longer matches its header's commitment.
     let mut tampered = ReplayRecord::decode_canonical(&history[0].0.as_ssz_bytes()).unwrap();
     tampered.selection.signed_time += 1;
     let mut changed = records.clone();
     changed[0] = tampered.replay_inputs().as_ssz_bytes();
     assert!(!run(&manifest, domain, &changed));
+
     // The fold names the range: the same records under another end height.
     let mut longer = manifest.clone();
     longer.endHeight += 1;
@@ -546,6 +564,7 @@ fn canonical_check_equals_reencoding() {
     long.original_input = CandidateBytes::new((0..5000).map(|i| (i * 7) as u8).collect()).unwrap();
     let mut empty = record();
     empty.original_input = CandidateBytes::default();
+
     // Heights of the recovery history and the heights with key reveals. The
     // largest candidates are cut short to keep the test fast; the encoding
     // around them is the same.
@@ -623,5 +642,6 @@ fn canonical_check_equals_reencoding() {
             }
         }
     }
+
     assert!(decoded > 1000, "{decoded} changed records decode");
 }

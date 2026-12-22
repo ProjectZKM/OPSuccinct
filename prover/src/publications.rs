@@ -94,6 +94,7 @@ pub async fn witness(
         ensure!(!response.is_null(), "no account proof at L1 block {number}");
         responses.push(response);
     }
+
     from_proofs(&responses, batches)
 }
 
@@ -133,6 +134,7 @@ mod tests {
             })
             .collect();
         let ids: Vec<B256> = batches.iter().map(|b| b.0).collect();
+
         // Every slot's proof as the node returned it, keyed as geth does: a
         // quantity without leading zeros.
         let storage: Vec<Value> = all
@@ -166,11 +168,13 @@ mod tests {
             ..witness.clone()
         };
         authenticate_publications(&full, root, settlement, &batches[..3]).unwrap();
+
         // The fourth lacks a position: its bitmap is proven, and is not full.
         let error = authenticate_publications(&witness, root, settlement, &batches)
             .unwrap_err()
             .to_string();
         assert!(error.contains("is not published in full"), "{error}");
+
         // The witness of a subset, in another order than the responses'.
         let some = [ids[2], ids[0]];
         let keyed = |index: usize| {
@@ -237,6 +241,7 @@ mod tests {
                 batches.push((e.batchID, blobs));
             }
         }
+
         ensure!(
             !batches.is_empty(),
             "no fully published Batch at block {number}"

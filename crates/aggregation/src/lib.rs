@@ -371,6 +371,7 @@ pub fn check_anchors(parent: &StateAnchor, post: &StateAnchor) -> Result<()> {
             );
         }
     }
+
     Ok(())
 }
 
@@ -546,6 +547,7 @@ fn run(
             da.batch
         );
     }
+
     ensure!(range.is_none(), "range proofs beyond the last Batch");
 
     // 6. State continuity across all range proofs, Batch boundaries included.
@@ -567,6 +569,7 @@ fn run(
             "facts list differs from its range proof"
         );
     }
+
     let gloas_slot = ranges[0].gloasSlot;
     ensure!(
         ranges.iter().all(|r| r.gloasSlot == gloas_slot),

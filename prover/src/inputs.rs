@@ -182,8 +182,10 @@ async fn start_after(
             None,
         ));
     }
+
     let at = rpc.replay_input(parent).await?;
     let record = unsigned_record(parent, &at.replay)?;
+
     // The result header, the execution header it names, and two openings of
     // the parent's state. The witness of the next height holds the openings
     // only when that height touches them, so the node exports them.
@@ -265,6 +267,7 @@ pub fn fold(
         accumulator = replay_step(accumulator, h, bytes)?;
         auth = append_auth_height(auth, h, &record.auth_roots(domain)?)?;
     }
+
     Ok(Fold { accumulator, auth })
 }
 
@@ -407,6 +410,7 @@ pub fn signature_input(
         source_profile.get_or_insert(B256::from(record.open.protocol_profile));
         heights.push(input);
     }
+
     let journal = SignatureJournal {
         network: manifest.networkInstanceId,
         source_profile: source_profile.context("Batch without heights")?,
@@ -530,6 +534,7 @@ pub fn aggregation_parts(
             ranges.push((range.proof, Sub::Range));
         }
     }
+
     da.extend(signatures);
     da.extend(ranges);
     (input, da)
@@ -545,18 +550,22 @@ mod tests {
             history: "pending".into(),
             plan: [7; 32],
         });
+
         // The first height plans the same successor and has no History.
         assert_eq!(
             resumed_history(None, pending.clone(), [7; 32]),
             Some("pending".into())
         );
+
         // It carries its own.
         assert_eq!(
             resumed_history(Some("own".into()), pending.clone(), [7; 32]),
             Some("own".into())
         );
+
         // It plans another source, for example the published one again.
         assert_eq!(resumed_history(None, pending, [8; 32]), None);
+
         // Nothing was pending.
         assert_eq!(resumed_history(None, None, [7; 32]), None);
         assert_eq!(
@@ -675,6 +684,7 @@ mod tests {
         let blobs = include_bytes!("../../crates/da/tests/data/blob.bin").to_vec();
         let input = da_input(manifest.abi_encode(), instance, &hashes, blobs.clone()).unwrap();
         assert_eq!(input.blob_hashes, hashes.concat());
+
         // The vector's BlockID domain is the one the programs pin.
         assert_eq!(
             B256::from(input.block_id_domain),

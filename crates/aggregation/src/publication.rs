@@ -84,6 +84,7 @@ pub fn full_bitmap(blobs: u32) -> Result<U256> {
 /// Require storage slot `slot` under `root` to hold the nonzero `value`.
 fn prove_slot(root: B256, slot: B256, value: U256, proof: &[Vec<u8>]) -> Result<()> {
     ensure!(!value.is_zero(), "a zero slot has no leaf");
+
     // A storage value is the RLP of its big-endian bytes without leading zeros.
     let bytes = value.to_be_bytes::<32>();
     let trimmed = &bytes[value.leading_zeros() / 8..];
@@ -138,5 +139,6 @@ pub fn authenticate_publications(
         )
         .with_context(|| format!("Batch {id} is not published in full"))?;
     }
+
     Ok(())
 }

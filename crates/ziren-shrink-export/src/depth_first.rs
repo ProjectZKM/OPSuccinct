@@ -94,6 +94,7 @@ fn siblings_read(hint: &[(usize, u8)]) -> Vec<(usize, usize)> {
         }
         finished.push(top as usize);
     }
+
     read
 }
 
@@ -126,6 +127,7 @@ fn root(
         }
         finished.push((current, top as usize));
     }
+
     finished.last().expect("a walk of at least one query").0
 }
 
@@ -177,12 +179,14 @@ pub fn split(
     let mut first = raw[..parts.hashes_at].to_vec();
     first[MODE_AT] = FIRST_MODE;
     first.extend(parts.kept);
+
     let mut second = raw[..HEADER].to_vec();
     second[MODE_AT] = SECOND_MODE;
     second.extend([0; 20]);
     second.extend(parts.claims);
     second.extend(parts.orders);
     second.extend(parts.siblings);
+
     Ok(Split {
         first,
         second,
@@ -206,6 +210,7 @@ fn parts(
         !indices.is_empty(),
         "no query indices: the verification noted none",
     )?;
+
     // A query's number is one byte of the stream.
     ensure(
         indices.iter().all(|list| (1..=256).contains(&list.len())),
@@ -229,6 +234,7 @@ fn parts(
         ensure(leaf.path_start == path_end, "path slots are not one region")?;
         path_end += leaf.path_len;
     }
+
     ensure(path_end <= hash_count, "path slots exceed the packet")?;
     let slot = |index: usize| &raw[hashes_at + 32 * index..hashes_at + 32 * (index + 1)];
 
@@ -288,7 +294,9 @@ fn parts(
             }
         }
     }
+
     hint_bytes.resize(hint_bytes.len().div_ceil(32) * 32, 0);
+
     // The verifier puts the stream into the path region behind its word count.
     ensure(
         (hint_bytes.len() + siblings.len()) / 32 < path_end - path_first,
@@ -379,6 +387,7 @@ mod tests {
             }
             stack.push((current, top as usize));
         }
+
         assert!(seen.iter().all(|&s| s) && stack.len() == 1);
         (stack[0].0, at)
     }
@@ -394,6 +403,7 @@ mod tests {
             .into_iter()
             .map(|(t, height)| tree((0..1 << height).map(|i| leaf(t, i)).collect()))
             .collect();
+
         // Hash slots: one before the paths, the paths, one after.
         let mut hashes: Vec<Digest> = vec![[7; 32]];
         let mut leaves = Vec::new();
@@ -414,6 +424,7 @@ mod tests {
             path(&mut hashes, 0, index, heights[0]);
             path(&mut hashes, 1, index, heights[0]);
         }
+
         for &index in &indices[1] {
             path(&mut hashes, 2, index, heights[1]);
         }

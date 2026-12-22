@@ -205,6 +205,7 @@ impl Profile {
                 put_u16(&mut bytes, index)?;
             }
         }
+
         Ok(bytes)
     }
 
@@ -277,6 +278,7 @@ impl Profile {
             )?;
             fields.push(value);
         }
+
         let mut digests = Vec::with_capacity(self.digest_references);
         if self.mode == Mode::Raw {
             for _ in 0..self.digest_references {
@@ -327,6 +329,7 @@ impl Profile {
                 );
             }
         }
+
         ensure(r.at == packet.len(), "trailing proof bytes")?;
         let mut tape = Tape {
             fields,
@@ -484,6 +487,7 @@ impl Visit for F {
                 *self = F::ZERO;
             }
         }
+
         Ok(())
     }
 }
@@ -511,6 +515,7 @@ impl Visit for Digest {
                 *self = [0; 32];
             }
         }
+
         Ok(())
     }
 }
@@ -665,6 +670,7 @@ impl Visit for PartialSumcheckProof<E> {
             self.claimed_sum.visit(t)?;
             return self.point_and_eval.visit(t);
         }
+
         t.label("derived-c1-and-final-eval/MSB");
         ensure(
             self.point_and_eval.0.len() == self.univariate_polys.len(),
@@ -719,6 +725,7 @@ impl Visit for PartialSumcheckProof<E> {
                 .rev()
                 .fold(E::ZERO, |sum, &c| sum * alpha + c);
         }
+
         if t.decoding {
             self.point_and_eval.1 = claim;
         } else {
@@ -727,6 +734,7 @@ impl Visit for PartialSumcheckProof<E> {
                 self.point_and_eval.1 = E::ZERO;
             }
         }
+
         Ok(())
     }
 }
@@ -752,6 +760,7 @@ fn visit_zerocheck(proof: &mut PartialSumcheckProof<E>, t: &mut Tape) -> Result<
     let original_claim = proof.claimed_sum;
     let original_point = proof.point_and_eval.0.clone();
     proof.claimed_sum.visit(t)?;
+
     // Coordinates of the ordinary rounds, then the skip challenge once.
     for coordinate in proof.point_and_eval.0.iter_mut().take(rounds) {
         coordinate.visit(t)?;
@@ -836,6 +845,7 @@ fn visit_zerocheck(proof: &mut PartialSumcheckProof<E>, t: &mut Tape) -> Result<
         let alpha = point[rounds - 1 - round];
         claim = horner(&coefficients, alpha);
     }
+
     if t.decoding {
         proof.point_and_eval.1 = claim;
     } else {
@@ -847,6 +857,7 @@ fn visit_zerocheck(proof: &mut PartialSumcheckProof<E>, t: &mut Tape) -> Result<
             proof.point_and_eval.1 = E::ZERO;
         }
     }
+
     Ok(())
 }
 
@@ -889,6 +900,7 @@ fn openings_as_y(
             .ok_or(WireError("preprocessed chip without openings"))?;
         y.push(chips[index].preprocessed.local.clone());
     }
+
     y.extend(packing.padding_heights[0].iter().map(|_| vec![E::ZERO]));
     y.extend(chips.iter().map(|chip| chip.main.local.clone()));
     y.extend(packing.padding_heights[1].iter().map(|_| vec![E::ZERO]));
@@ -902,6 +914,7 @@ fn visit_parts(
     prep_order: &[String],
 ) -> Result<()> {
     t.label("CompactShrink/v2");
+
     // A template writer zeroes fields as it visits them, so the claims a
     // derived profile omits are checked against the openings beforehand.
     let encoded_y = if t.derived && !t.decoding {
@@ -915,6 +928,7 @@ fn visit_parts(
     };
     proof.public_values.visit(t)?;
     let s: &mut JaggedShardProof<F, E> = &mut proof.jagged_shard_proof;
+
     // The split() precondition binds both aliases, and decode restores them.
     t.label("inner-PV-alias/derived-main-seed");
     s.logup_gkr_proof.visit(t)?;
@@ -930,12 +944,14 @@ fn visit_parts(
     s.padding_row_heights.visit(t)?;
     s.preceding_rounds.visit(t)?;
     s.global_pow_witness.visit(t)?;
+
     // The lane of the global hash chain is part of the approved geometry, like every other integer.
     proof.global_chain_lane.visit(t)?;
     let s: &mut JaggedShardProof<F, E> = &mut proof.jagged_shard_proof;
     if !t.derived {
         return bundle.visit(t);
     }
+
     // Derived profiles omit y_per_chip: every claim equals a zerocheck opening
     // already on the wire, so the decoder restores it and encoding checks it.
     let original = std::mem::take(&mut bundle.y_per_chip);
@@ -955,6 +971,7 @@ fn visit_parts(
             };
         }
     }
+
     Ok(())
 }
 
@@ -982,6 +999,7 @@ impl Graph {
                 references: tape.digests.iter().map(|h| ids[h]).collect(),
             });
         }
+
         let words = field_bytes(&tape.fields);
         let mut heights: BTreeMap<Digest, usize> =
             original.iter().map(|&hash| (hash, usize::MAX)).collect();
@@ -1006,7 +1024,9 @@ impl Graph {
             }
             maximum = maximum.max(leaf.path_len);
         }
+
         let mut recipes: BTreeMap<Digest, (Digest, Digest)> = BTreeMap::new();
+
         // Discover only exact Keccak identities among already authenticated
         // nodes. No transcript/query-index guessing or hash truncation occurs.
         // The on-chain reader follows explicit backward references, O(nodes).
@@ -1030,6 +1050,7 @@ impl Graph {
                 }
             }
         }
+
         // Include leaf hashes only if an exact parent recipe needs them.
         let mut needed = original.clone();
         for (parent, (left, right)) in &recipes {
@@ -1038,6 +1059,7 @@ impl Graph {
                 needed.insert(*right);
             }
         }
+
         ensure(needed.len() < 65_536, "DAG exceeds u16 bounds")?;
         let mut hashes: Vec<_> = needed.into_iter().collect();
         hashes.sort_by_key(|hash| (heights[hash], *hash));
@@ -1060,6 +1082,7 @@ impl Graph {
             };
             nodes.push(node);
         }
+
         Ok(Self {
             nodes,
             references: tape.digests.iter().map(|hash| ids[hash]).collect(),
@@ -1107,6 +1130,7 @@ mod tests {
                 Node::Branch(a, b) => hash_pair(&nodes[a], &nodes[b]),
             });
         }
+
         assert_eq!(
             graph
                 .references
@@ -1165,6 +1189,7 @@ mod tests {
         let bytes = bincode::serialize(&proof).unwrap();
         let mut tape = Tape::writer(true, true);
         visit_zerocheck(&mut proof, &mut tape).unwrap();
+
         // claim, two coordinates, the skip message without c0, the round without c1
         assert_eq!(tape.fields.len(), 5 * (1 + 2 + SKIP_POLY_LEN - 1 + 4));
         tape.decoding = true;

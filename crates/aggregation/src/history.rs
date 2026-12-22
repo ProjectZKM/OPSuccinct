@@ -252,9 +252,11 @@ pub fn authenticate_history(
         canon.push((expected, header.slot));
         expected = header.parent_root.into();
     }
+
     let mut on = 0;
 
     ensure!(!facts.is_empty(), "no history fact");
+
     // Newest fact first, as the chain runs: a later slot never has an earlier
     // execution block. Before Gloas it has a later one, since every Beacon
     // block carries its own; from Gloas on blocks can share one.
@@ -321,8 +323,10 @@ pub fn authenticate_history(
         );
         at += 1;
     }
+
     ensure!(beacons.next().is_none(), "Beacon header without a fact");
     ensure!(bridge.next().is_none(), "Beacon header above no fact");
+
     // `on` is the oldest fact from Gloas on, if there is one.
     ensure!(
         on + 1 == canon.len(),
@@ -381,6 +385,7 @@ pub fn header_links(raw: &[u8]) -> Result<(B256, B256)> {
             }
         }
     }
+
     unreachable!("the loop returns at the last field")
 }
 
@@ -434,6 +439,7 @@ fn merkle_layers(leaves: &[[u8; 32]]) -> Vec<Vec<[u8; 32]>> {
             .collect();
         layers.push(next);
     }
+
     layers
 }
 
@@ -558,6 +564,7 @@ mod tests {
             assert_eq!(item, expected);
             rest = tail;
         }
+
         assert!(rest.is_empty());
 
         assert!(rlp_item(&raw, false).is_err(), "a list read as a string");
@@ -573,6 +580,7 @@ mod tests {
         assert!(branch_root(leaf, &siblings, BLOCK_HASH_GINDEX).is_ok());
         assert!(branch_root(leaf, &siblings[..8], BLOCK_HASH_GINDEX).is_err());
         assert!(branch_root(leaf, &[siblings.clone(), vec![[0; 32]]].concat(), 812).is_err());
+
         // Index 0b1100: a left child twice, then a right child.
         let first = pair(&leaf, &siblings[0]);
         let second = pair(&first, &siblings[1]);

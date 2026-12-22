@@ -900,12 +900,15 @@ def split_entry(source,c):
     """
     nf=c.meta['field_count'];first,count,runs=dfs_path_layout(c)
     fixed=38+4*nf+32*sum(n for _,n in runs)
+
     modes=[line for line in source.splitlines() if line.strip().startswith('if(wire[5]!=0x00 && wire[5]!=0x02')]
     assert len(modes)==1 and modes[0].endswith(') revert InvalidPacket();')
     source=source.replace(modes[0],modes[0].removesuffix(') revert InvalidPacket();')+' && wire[5]!=0x05) revert InvalidPacket();',1)
+
     before=f'if(wire[5]==0x00 && wire.length!={c.wire_bytes}) revert InvalidPacket();'
     assert source.count(before)==1
     source=source.replace(before,before+f'\n   if(wire[5]==0x05 && wire.length!={fixed}) revert InvalidPacket();',1)
+
     before=f'if iszero(byte(5,calldataload(wire.offset))) {{ calldatacopy(add(at,{c.packet}),wire.offset,wire.length) }}'
     assert source.count(before)==1
     hashes=c.packet+38+4*nf
@@ -914,6 +917,7 @@ def split_entry(source,c):
     for slot,n in runs:
         copies.append(f'calldatacopy(add(at,{hashes+32*slot}),add(wire.offset,{38+4*nf+32*w}),{32*n})');w+=n
     source=source.replace(before,before+'\n     if eq(byte(5,calldataload(wire.offset)),5) { '+' '.join(copies)+' }',1)
+
     start=source.index(' function _finish(bytes memory context) internal view override returns(bool){')
     finish=source[start:source.index('\n}',start)]
     assert finish.count('function ')==1,'the entry finishes in the tail'
@@ -923,6 +927,7 @@ def split_entry(source,c):
                          ('if or(lt(returndatasize(),32),gt(mload(0),1)){revert(0,0)}','if iszero(eq(returndatasize(),32)){revert(0,0)}')]:
         assert first_part.count(before)==1,before
         first_part=first_part.replace(before,after,1)
+
     selector=kh(b'verifyQueries(bytes)')[:4].hex()
     queries=f''' function _verifyQueries(bytes calldata wire) internal view override returns(address sender,bytes32 claims){{
    if(wire.length<58 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={c.meta["profile_id"]}) revert InvalidPacket();

@@ -74,6 +74,7 @@ pub async fn witness(
         registry.instance().call().await?,
         registry.historyProfile().call().await?,
     );
+
     // The finalized block of the checkpoint: its light-client header holds
     // the branch from an executed block's hash to the block body.
     let slot = checkpoint.slot;
@@ -180,6 +181,7 @@ pub async fn witness(
             ancestors.push(header);
         }
     }
+
     Ok(HistoryWitness {
         checkpoint: finalized,
         headers,

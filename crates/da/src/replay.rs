@@ -71,6 +71,7 @@ fn canonical_around(record: &ReplayInputs, input: usize, bytes: &[u8]) -> Option
     {
         return None;
     }
+
     // Where the two offsets are in the fixed part.
     let at = <Open as Encode>::ssz_fixed_len()
         + <ReplayBid as Encode>::ssz_fixed_len()
@@ -82,6 +83,7 @@ fn canonical_around(record: &ReplayInputs, input: usize, bytes: &[u8]) -> Option
         let word = encoded.get(at..at + BYTES_PER_LENGTH_OFFSET)?;
         Some(u32::from_le_bytes(word.try_into().ok()?) as usize)
     };
+
     // With no candidate bytes both offsets are the length of the fixed part.
     let fixed = offset(&empty, at)?;
     if offset(&empty, body_at)? != fixed || fixed < after || fixed > empty.len() {

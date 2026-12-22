@@ -282,6 +282,7 @@ pub fn check_submission(guest: &[u8], values: &[u8], exact: bool) -> Result<()> 
              another rollup config hash or program key in the proof configuration"
         );
     }
+
     Ok(())
 }
 
@@ -331,6 +332,7 @@ pub(crate) mod tests {
         let guest = guest();
         let ids = vec![B256::repeat_byte(0x21), B256::repeat_byte(0x22)];
         let claim = settlement_claim(&guest, ids.clone());
+
         // Same encoding as Metis's `SettlementClaim` built field by field.
         let expected = (
             ids.clone(),
@@ -340,10 +342,12 @@ pub(crate) mod tests {
         )
             .abi_encode_params();
         assert_eq!(claim.abi_encode_params(), expected);
+
         // 13 words, the length of the list and one word for each Batch.
         assert_eq!(claim.abi_encode_params().len(), (13 + 1 + ids.len()) * 32);
         assert_eq!(claim.batches, ids);
         assert_eq!(metis_aggregation::StateAnchor::from(claim.post), guest.post);
+
         // The guest's: 11 words and two anchors.
         assert_eq!(guest.abi_encode().len(), 31 * 32);
     }
@@ -393,6 +397,7 @@ pub(crate) mod tests {
             assert!(error.contains("than the proof commits"), "{error}");
             check_submission(&committed, &other.abi_encode(), false).unwrap();
         }
+
         // Bytes that are not the encoding.
         assert!(check_submission(&committed[1..], &committed, true).is_err());
         assert!(check_submission(&committed, &committed[1..], false).is_err());
@@ -508,6 +513,7 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
+
         // The binding's selector is the hash of its signature, so finding
         // the signature in the ABI is enough.
         macro_rules! has {

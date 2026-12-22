@@ -54,6 +54,7 @@ pub fn from_g1(point: &G1Affine) -> Point {
     if point.is_identity().into() {
         return None;
     }
+
     // x then y, 48 big-endian bytes each.
     let bytes = point.to_uncompressed();
     let mut words = [0; 24];
@@ -251,6 +252,7 @@ pub fn signed_digits(value: &[u32; 8]) -> [i8; DIGITS] {
         digits[i] = window as i8 - ((carry as i8) << WINDOW);
         i += WINDOW;
     }
+
     // A carry is left only after the top bit, at position 256.
     digits[256] = carry as i8;
     digits
@@ -335,6 +337,7 @@ pub fn verify_batch(
             side: RIGHT,
         });
     }
+
     digits.push(signed_digits(&(Fr::ZERO - claims).0));
     tables.push(table(from_g1(&G1Affine::generator())));
     terms.push(Term {
@@ -355,6 +358,7 @@ pub fn verify_batch(
             }
         }
     }
+
     Ok(pairings_verify(
         to_g1(&sides[LEFT]),
         get_kzg_settings().g2_points[1],

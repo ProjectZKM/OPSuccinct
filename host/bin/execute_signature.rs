@@ -62,6 +62,7 @@ fn main() -> anyhow::Result<()> {
         input.heights.len(),
         executor.state.global_clk
     );
+
     // Scopes the guest marks with `cycle-tracker-report-start/end: <name>`.
     let mut scopes: Vec<_> = executor.report.cycle_tracker.iter().collect();
     scopes.sort();
@@ -91,6 +92,7 @@ fn recovery_records() -> anyhow::Result<SignatureInput> {
     let vector: serde_json::Value = serde_json::from_str(include_str!(
         "../../crates/da/tests/data/signature-public-values.json"
     ))?;
+
     // The vector's journal names its own signature profile (bytes 64..96);
     // the program proves journals of the profile it is approved as.
     let mut journal = hex::decode(vector["journal"].as_str().context("journal")?)?;

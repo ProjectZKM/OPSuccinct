@@ -67,6 +67,7 @@ impl Indexer {
             db.set_cursor(to).await?;
             from = to + 1;
         }
+
         Ok(target)
     }
 
@@ -95,6 +96,7 @@ impl Indexer {
                 .await?;
             info!(checkpoint = %e.id, slot = e.slot, "history checkpoint registered");
         }
+
         Ok(())
     }
 
@@ -176,6 +178,7 @@ impl Indexer {
             }
             _ => {}
         }
+
         Ok(())
     }
 }
@@ -196,6 +199,7 @@ pub fn published_bitmap(publications: &[Publication]) -> Result<U256> {
         );
         bitmap |= full_bitmap(count)? << offset;
     }
+
     Ok(bitmap)
 }
 
@@ -236,6 +240,7 @@ pub fn published(blobs: u32, publications: &[Publication]) -> Result<Option<Publ
             completed_by = Some(index);
         }
     }
+
     Ok(completed_by.map(|completed_by| Published {
         hashes: hashes.into_iter().flatten().collect(),
         completed_by,
@@ -266,6 +271,7 @@ mod tests {
         assert_eq!(published_bitmap(&pubs).unwrap(), U256::from(0x1b));
         assert_eq!(published_bitmap(&pubs[..1]).unwrap(), U256::from(0x18));
         assert_eq!(published_bitmap(&[]).unwrap(), U256::ZERO);
+
         // The last position of the widest bitmap.
         let top = Publication {
             blob_offset: 255,
@@ -282,18 +288,22 @@ mod tests {
     #[test]
     fn a_batch_is_published_once_every_position_is() {
         let hashes: Vec<B256> = (1..=5u8).map(B256::repeat_byte).collect();
+
         // Positions 3..5, then 0..2: position 2 is missing.
         let mut pubs = vec![publication(1, 3, &[4, 5]), publication(2, 0, &[1, 2])];
         assert_eq!(published(5, &pubs).unwrap(), None);
+
         // An overlapping publication completes it; a later one changes nothing.
         pubs.push(publication(3, 1, &[2, 3]));
         pubs.push(publication(4, 0, &[1, 2, 3, 4, 5]));
         let done = published(5, &pubs).unwrap().unwrap();
         assert_eq!(done.hashes, hashes);
         assert_eq!(done.completed_by, 2);
+
         // In one transaction.
         let whole = [publication(7, 0, &[1, 2, 3, 4, 5])];
         assert_eq!(published(5, &whole).unwrap().unwrap().completed_by, 0);
+
         // Not the Batch's: beyond its blobs, or another hash at a position.
         assert!(published(4, &whole).is_err());
         let conflict = [publication(1, 0, &[1, 2, 3]), publication(2, 2, &[9, 4, 5])];

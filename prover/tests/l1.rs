@@ -166,6 +166,7 @@ async fn anvil(binary: &Path) -> Anvil {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+
     panic!("anvil did not start");
 }
 
@@ -353,6 +354,7 @@ async fn settlement_on_anvil() {
         },
     }
     .abi_encode();
+
     // A transparent proxy: its admin contract, owned by `owner`, is the
     // settlement's upgrade authority.
     let settlement = deploy(
@@ -402,6 +404,7 @@ async fn settlement_on_anvil() {
     ] {
         assert!(check_proof_config(&other, &stored, true).is_err());
     }
+
     // A contract that is no settlement has no configuration.
     assert!(service::stored_proof_config(&l1, registry).await.is_err());
 
@@ -416,6 +419,7 @@ async fn settlement_on_anvil() {
     post.consensusHeight = 39;
     post.consensusBlockID = keccak256(b"block 39");
     post.executionHeight = 39;
+
     // Two Batches: the guest commits the commitment to their IDs, and the
     // claim names them.
     let ids = vec![keccak256(b"first batch"), keccak256(b"second batch")];
@@ -443,6 +447,7 @@ async fn settlement_on_anvil() {
     let committed = guest.abi_encode();
     assert_eq!(committed.len(), 31 * 32);
     assert_eq!(values.to_vec(), committed);
+
     // The settlement folds the IDs in the order given, and takes no empty list.
     let reordered = settlement_claim(&guest, vec![ids[1], ids[0]]);
     let other = contract.proofPublicValues(reordered).call().await.unwrap();
@@ -456,6 +461,7 @@ async fn settlement_on_anvil() {
     );
     check_submission(&committed, &values, true).unwrap();
     check_submission(&committed, &values, false).unwrap();
+
     // A proof for another settlement, or made under other programs or from
     // another anchor, does not pass.
     let changed = |change: &dyn Fn(&mut SettlementPublicValues)| {
@@ -506,6 +512,7 @@ async fn settlement_on_anvil() {
         }
         .abi_encode()
     };
+
     // Not the upgrade authority: the owner's direct call reverts.
     assert!(
         contract
@@ -531,6 +538,7 @@ async fn settlement_on_anvil() {
         implementation
     );
     assert_eq!(contract.settlementProfile().call().await.unwrap(), profile);
+
     // There is no overlap: from that transaction on a service of the new
     // programs starts, and one of the replaced programs does not. Its proofs
     // are of no use.
@@ -538,6 +546,7 @@ async fn settlement_on_anvil() {
     assert_eq!(Programs::from(&stored), next);
     check_proof_config(&next, &stored, true).unwrap();
     assert!(check_proof_config(&own, &stored, true).is_err());
+
     // The settlement verifies over the new programs' values: a proof of the
     // old ones is rejected before it is sent. Mock mode pins what the
     // settlement asks for.
@@ -573,6 +582,7 @@ async fn settlement_on_anvil() {
             .to_string();
         assert!(error.contains("has no proof configuration"), "{error}");
     }
+
     assert!(
         contract
             .proofPublicValues(claim.clone())
@@ -580,6 +590,7 @@ async fn settlement_on_anvil() {
             .await
             .is_err()
     );
+
     // Set again, for the service's own programs.
     send(&l1, through_admin(set(&own))).await;
     let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
@@ -609,6 +620,7 @@ async fn settlement_on_anvil() {
     let files = [dir.join("blob0"), dir.join("blob1")];
     std::fs::write(&files[0], b"the first blob of the Batch").unwrap();
     std::fs::write(&files[1], b"the second blob of the Batch").unwrap();
+
     // The hashes `cast` gives these files, from transactions to nobody.
     let nobody = Address::repeat_byte(0xee);
     let mut hashes = Vec::new();
@@ -616,6 +628,7 @@ async fn settlement_on_anvil() {
         let tx = blob_transaction(&cast, &node.url, file, nobody, &[]);
         hashes.push(blob_hash(&l1, tx).await);
     }
+
     assert_ne!(hashes[0], hashes[1]);
     let manifest = metis_da::Manifest {
         networkInstanceId: network,
@@ -691,6 +704,7 @@ async fn settlement_on_anvil() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("is not published in full"), "{error}");
+
     // A Batch the settlement never saw has no bitmap.
     let unknown = [(keccak256(b"unknown"), 1u32)];
     let absent = publications::witness(&l1, settlement, full.number, &[unknown[0].0])
@@ -720,6 +734,7 @@ async fn settlement_on_anvil() {
         tag: BlockNumberOrTag::Latest,
     };
     assert_eq!(indexer.sync(&db).await.unwrap(), full.number);
+
     // A second pass finds nothing new.
     indexer.sync(&db).await.unwrap();
     let batch = db.batch(id).await.unwrap();

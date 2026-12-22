@@ -29,6 +29,7 @@ fn main() -> anyhow::Result<()> {
         Some(archive) => capacity_batch(std::path::Path::new(&archive))?,
         None => segment_vector()?,
     };
+
     // `dense` as a third argument: the same Batch carrying pseudo-random bytes.
     let input = match std::env::args().nth(3).as_deref() {
         Some("dense") => metis_da::dense_batch(&input)?,
@@ -52,6 +53,7 @@ fn main() -> anyhow::Result<()> {
         input.blobs.len() / metis_da_blob::BLOB_BYTES,
         executor.state.global_clk
     );
+
     // Scopes the guest marks with `cycle-tracker-report-start/end: <name>`.
     let mut scopes: Vec<_> = executor.report.cycle_tracker.iter().collect();
     scopes.sort();
@@ -91,6 +93,7 @@ fn segment_vector() -> anyhow::Result<DaInput> {
     let settlement_instance = hash("Settlement")?.0;
     let blobs = include_bytes!("../../crates/da/tests/data/blob.bin").to_vec();
     let kzg = kzg_witness(&manifest, settlement_instance, &blobs)?;
+
     // The hashes of the commitments are the ones the vector published.
     let published: Vec<B256> = serde_json::from_value(v["BlobVersionedHashes"].clone())?;
     anyhow::ensure!(
@@ -115,6 +118,7 @@ fn capacity_batch(path: &std::path::Path) -> anyhow::Result<DaInput> {
     let inputs: serde_json::Value = serde_json::from_slice(archive.read("gloas.inputs.json")?)?;
     let accepted: serde_json::Value = serde_json::from_slice(archive.read("gloas.accepted.json")?)?;
     let manifest: Manifest = serde_json::from_value(inputs["Prepared"]["Manifest"].clone())?;
+
     // The recorded public values start with the network and the settlement instance.
     let values: Bytes = serde_json::from_value(accepted["publicValues"].clone())?;
     let settlement_instance: [u8; 32] = values
@@ -130,6 +134,7 @@ fn capacity_batch(path: &std::path::Path) -> anyhow::Result<DaInput> {
             kzg.extend_from_slice(&bytes);
         }
     }
+
     Ok(DaInput {
         manifest: manifest.abi_encode(),
         blob_hashes: published.concat(),

@@ -170,6 +170,7 @@ fn reverted(e: &alloy::contract::Error) -> bool {
     let alloy::contract::Error::TransportError(e) = e else {
         return false;
     };
+
     // Nodes word a revert differently; one that names none in its message
     // still returns the revert's data, a string of hex.
     e.as_error_resp().is_some_and(|answer| {
@@ -251,6 +252,7 @@ impl Service {
                 .network_proof_timeout_secs
                 .map(std::time::Duration::from_secs),
         };
+
         // Before any connection: a network backend that cannot start.
         if config.backend == Backend::Network {
             network.check(config.aggregation_mode)?;
@@ -261,6 +263,7 @@ impl Service {
                 "the spool backend needs SPOOL_DIR"
             );
         }
+
         let l1 = ProviderBuilder::new()
             .connect(&config.l1_rpc)
             .await?
@@ -282,6 +285,7 @@ impl Service {
                 successor: (activation != 0).then_some((activation, successor)),
             }),
         };
+
         // What `acceptRange` accepts in one settlement. A claim of more is
         // rejected, so the frontier is planned within both.
         let settled_batches = contract.MAX_SETTLED_BATCHES().call().await?;
@@ -351,6 +355,7 @@ impl Service {
             max_heights,
             "programs set up"
         );
+
         // L1Settlement verifies a proof of its configuration's aggregation
         // key over that configuration's rollup config hash and three child
         // key commitments, so a proof under any other would be rejected. Mock
@@ -384,6 +389,7 @@ impl Service {
                 "requests interrupted by the last shutdown; they will be asked again"
             );
         }
+
         // What that shutdown left in the spool goes with them, under the lock.
         if let Some(spool) = &prover.spool {
             let withdrawn = spool.withdraw_all()?;
@@ -489,6 +495,7 @@ impl Service {
 
     async fn iteration(&mut self) -> Result<()> {
         let ctx = self.ctx.clone();
+
         // First, so that a failing step below does not let the lock lapse.
         ctx.db.refresh_lock().await?;
         let l1_head = self.indexer.sync(&ctx.db).await?;
@@ -592,6 +599,7 @@ impl Service {
             parent = B256::from_slice(&b.last_block_id);
             out.push(b);
         }
+
         Ok(out)
     }
 
@@ -619,6 +627,7 @@ impl Service {
             warn!(?t, start, end, "request failed too often; not retrying");
             return Ok(());
         }
+
         db.insert_request(t, start, end, batches, checkpoint, &self.commitments)
             .await?;
         info!(?t, start, end, "request added");
@@ -654,6 +663,7 @@ impl Service {
                 }
             }
         }
+
         Ok(())
     }
 
@@ -701,6 +711,7 @@ impl Service {
             oldest = oldest.or(Some(complete_at));
             out.push((b.clone(), values.sourceProtocolProfile));
         }
+
         Ok((out, oldest))
     }
 
@@ -715,6 +726,7 @@ impl Service {
         }
         let (proven, oldest) = self.proven_prefix(frontier).await?;
         let now = db.now().await?;
+
         // One settlement holds Batches of one source protocol profile only;
         // the aggregation guest rejects any other. The Manifest does not
         // name the profile: it is the one a Batch's DA proof commits.
@@ -723,6 +735,7 @@ impl Service {
         if group.is_empty() {
             return Ok(());
         }
+
         // A group that ends at a source profile change cannot grow.
         let closed = group.len() < proven.len();
         let waited = oldest
@@ -755,6 +768,7 @@ impl Service {
                 }
             },
         };
+
         // The checkpoint must not be older than any L1 source the range
         // proofs used: the facts are authenticated below its block.
         let range_requests = db
@@ -769,6 +783,7 @@ impl Service {
                 facts.iter().map(Vec::as_slice),
             )?);
         }
+
         if newest.is_some_and(|slot| slot > checkpoint.slot) {
             warn!(
                 checkpoint = %checkpoint.id,
@@ -778,6 +793,7 @@ impl Service {
             );
             return Ok(());
         }
+
         // Nor older than the publication that set the last bit of a Batch's
         // bitmap: the proof reads the bitmaps in the state the checkpoint
         // proves. From Gloas on that is the block below the checkpoint's.
@@ -792,6 +808,7 @@ impl Service {
             let time = pubs[done.completed_by].l1_block_time as u64;
             completed = completed.max(Some(self.ctx.beacon.slot_at(time)));
         }
+
         if completed.is_some_and(|slot| !state_includes(checkpoint.slot, slot, gloas)) {
             warn!(
                 checkpoint = %checkpoint.id,
@@ -801,6 +818,7 @@ impl Service {
             );
             return Ok(());
         }
+
         let end = group.last().expect("non-empty").0.end_height as u64;
         self.ask(
             RequestType::Aggregation,
@@ -831,6 +849,7 @@ impl Service {
                 self.unrecorded.push((id, e));
             }
         }
+
         // A failure stays here until the database has it: lost, its request
         // would stay in progress and never be asked again.
         while let Some((id, e)) = self.unrecorded.last() {
@@ -844,6 +863,7 @@ impl Service {
             }
             self.unrecorded.pop();
         }
+
         Ok(())
     }
 
@@ -870,6 +890,7 @@ impl Service {
             self.tasks
                 .insert(id, tokio::spawn(async move { prove(ctx, request).await }));
         }
+
         Ok(())
     }
 
@@ -947,6 +968,7 @@ impl Service {
         let now = Instant::now();
         let started = self.refused.is_none_or(|last| last.request != request);
         let mut refused = Refused::at(self.refused, request, now);
+
         if refused.given_up(now) {
             error!(
                 id = request,
@@ -956,10 +978,12 @@ impl Service {
             self.refused = None;
             return self.ctx.db.fail(request, &why).await;
         }
+
         if started || now.duration_since(refused.reported) >= REFUSAL_REPORTED_EVERY {
             warn!(id = request, "settlement refused: {why}");
             refused.reported = now;
         }
+
         self.refused = Some(refused);
         Ok(())
     }
@@ -982,10 +1006,12 @@ impl Service {
             self.preparing = None;
             return Ok(true);
         }
+
         // Read before the receipts, so that a nonce seen used here is the
         // nonce of a transaction whose receipt is there to find.
         let count = || self.sender.get_transaction_count(self.sender_address);
         let mined = count().await?;
+
         match &self.preparing {
             Some(sent) => {
                 for &tx in &sent.transactions {
@@ -997,6 +1023,7 @@ impl Service {
                         self.preparing = None;
                         bail!("prepare reverted: {tx}");
                     }
+
                     // What it left, in its own block, named by hash: a node
                     // that lags behind the receipt would answer with what
                     // was there before, and after a reorganization the
@@ -1009,6 +1036,7 @@ impl Service {
                         .block(block.into())
                         .call()
                         .await?;
+
                     self.preparing = None;
                     // A `prepare` of an earlier request leaves that one's.
                     if sent_for == request && kept != expected {
@@ -1021,6 +1049,7 @@ impl Service {
                     }
                     return Ok(false);
                 }
+
                 if mined > sent.nonce {
                     // Another transaction took the nonce: none of these is
                     // mined any more.
@@ -1047,6 +1076,7 @@ impl Service {
                 }
             }
         }
+
         let call = verifier.prepare(key, Bytes::from(packet.first), output_digest(values));
         if let Err(e) = call.call().await {
             if reverted(&e) {
@@ -1056,6 +1086,7 @@ impl Service {
             }
             return Err(e).context("simulate prepare");
         }
+
         self.refused = None;
         let earlier = self.preparing.take();
         let replaces = earlier.is_some();
@@ -1068,11 +1099,13 @@ impl Service {
             .send()
             .await
             .context("send prepare");
+
         // A replacement that was refused leaves the earlier ones waited for.
         if let Ok(pending) = &sent {
             info!(id = request, tx = %pending.tx_hash(), nonce, "prepare sent");
             transactions.push(*pending.tx_hash());
         }
+
         // A replacement that was refused keeps its nonce and fees, so that
         // the next one offers more.
         if replaces || !transactions.is_empty() {
@@ -1085,6 +1118,7 @@ impl Service {
                 at: Instant::now(),
             });
         }
+
         sent.map(|_| false)
     }
 
@@ -1099,6 +1133,7 @@ impl Service {
             .context("aggregation without proof")?;
         let selector = self.shrink_selector().await?;
         let mode = self.ctx.config.aggregation_mode;
+
         match onchain_proof(stored, mode, selector, self.sender_address) {
             // A shrink proof goes in two transactions: these bytes are its
             // second packet, which the verifier takes once it holds what
@@ -1132,6 +1167,7 @@ impl Service {
     /// Submit the finished aggregation that starts at the Accepted cursor.
     async fn relay(&mut self, anchor: &StateAnchor) -> Result<()> {
         let ctx = self.ctx.clone();
+
         // A settlement already sent is waited for here, one look per loop, so
         // that the loop goes on and keeps the lock meanwhile.
         if let Some(sent) = &self.sent {
@@ -1150,6 +1186,7 @@ impl Service {
                 return Ok(());
             }
         }
+
         let start = anchor.consensusHeight + 1;
         let live = ctx
             .db
@@ -1161,11 +1198,13 @@ impl Service {
         else {
             return Ok(());
         };
+
         let committed = request
             .public_values
             .as_deref()
             .context("aggregation without public values")?;
         let guest = metis_aggregation::SettlementPublicValues::abi_decode(committed)?;
+
         // The Batches the aggregation covers, in the order it folded their IDs.
         let claim = settlement_claim(&guest, request.batch_ids());
         if StateAnchor::from(guest.parent.clone()) != *anchor {
@@ -1197,6 +1236,7 @@ impl Service {
                 if let Err(e) = check_submission(committed, &values, false) {
                     return self.refuse(request.id, format!("{e:#}")).await;
                 }
+
                 let proof = Bytes::from(keccak256(&values).to_vec());
                 let fixtures = IDevelopmentProofFixtures::new(range_verifier(&ctx).await?, pinner);
                 if !fixtures
@@ -1225,6 +1265,7 @@ impl Service {
                 }
             }
         };
+
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
         let call = contract.acceptRange(claim, proof);
         if let Err(e) = call.call().await {
@@ -1235,6 +1276,7 @@ impl Service {
             }
             return Err(e).context("simulate acceptRange");
         }
+
         self.refused = None;
         let earlier = self.sent.take();
         let (nonce, max_fee, priority_fee, mut transactions) =
@@ -1246,11 +1288,13 @@ impl Service {
             .send()
             .await
             .context("send acceptRange");
+
         // A replacement that was refused leaves the earlier ones waited for.
         if let Ok(pending) = &sent {
             info!(id = request.id, tx = %pending.tx_hash(), nonce, start, end = request.end_height, "acceptRange sent");
             transactions.push(*pending.tx_hash());
         }
+
         if !transactions.is_empty() {
             self.sent = Some(Sent {
                 request: request.id,
@@ -1261,6 +1305,7 @@ impl Service {
                 at: Instant::now(),
             });
         }
+
         sent.map(|_| ())
     }
 }
@@ -1492,6 +1537,7 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     let manifest = metis_da::Manifest::abi_decode(&b.manifest)?;
     let records = inputs::batch_records(&ctx.rpc, &manifest).await?;
     let input = inputs::signature_input(&manifest, &records)?;
+
     // Admission: every signature must verify natively, for the journal the
     // Manifest gives.
     let journal = tokio::task::spawn_blocking({
@@ -1501,6 +1547,7 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     .await?
     .context("signatures rejected by the native check")
     .context(CheckFailed)?;
+
     // The journal on the left is of the heights the network signed, the one
     // on the right of the Batch's Manifest: the Batch names other heights.
     if journal[..] != input.journal[..] {
@@ -1508,6 +1555,7 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
             anyhow::anyhow!("signature journal differs from the Batch's").context(BatchRejected),
         );
     }
+
     let mut stdin = ZKMStdin::new();
     stdin.write(&input);
     Ok(stdin)
@@ -1627,6 +1675,7 @@ async fn aggregation_stdin(
                 .collect::<Result<_>>()?,
         });
     }
+
     let keys = ChildKeys {
         da: c.da.vkey_words(),
         signature: c.signature.vkey_words(),
@@ -1654,6 +1703,7 @@ async fn aggregation_stdin(
     )
     .await
     .context("history witness")?;
+
     // The published bitmaps of the Batches, in the state of the checkpoint's
     // execution block.
     let number =
@@ -1666,6 +1716,7 @@ async fn aggregation_stdin(
     )
     .await
     .context("publication witness")?;
+
     // Admission: the sub-proofs must join up, and every Batch be published
     // in full in that state, before the expensive proof.
     let expected = tokio::task::spawn_blocking({
@@ -1753,12 +1804,14 @@ mod tests {
         let later = |secs| start + Duration::from_secs(secs);
         let first = Refused::at(None, 7, start);
         assert!(!first.given_up(start));
+
         // The same request goes on from its first refusal.
         let again = Refused::at(Some(first), 7, later(600));
         assert_eq!(again.since, start);
         assert!(!again.given_up(later(600)));
         assert!(!again.given_up(start + REFUSED_FOR - Duration::from_secs(1)));
         assert!(again.given_up(start + REFUSED_FOR));
+
         // Another request starts its own time.
         let other = Refused::at(Some(again), 8, later(900));
         assert_eq!(other.since, later(900));
@@ -1780,6 +1833,7 @@ mod tests {
             3,
             "execution reverted: custom error 0x09bde339"
         )));
+
         // A node that words it otherwise still returns the revert's data.
         let data = serde_json::json!({ "code": -32015, "message": "VM execution error.", "data": "0x09bde339" });
         assert!(reverted(&Error::TransportError(RpcError::ErrorResp(

@@ -154,5 +154,6 @@ pub fn verify(input: &SignatureInput) -> Result<[u8; JOURNAL_BYTES]> {
             .collect::<Result<Vec<_>>>()?;
         verifier.push(&record, &keys, &signatures, &reveals)?;
     }
+
     Ok(verifier.finish()?.encode())
 }

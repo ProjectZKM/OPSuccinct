@@ -155,9 +155,11 @@ def split(module, manifest, c, raw, output, sender):
     """The two packets of a proof sent in two transactions, and the hash of the claims."""
     if len(sender) != 20:
         raise ValueError('the sender is an address')
+
     kept, stream, trees = parts(module, manifest, c, raw, output)
     hashes_at = 38 + 4 * c.meta['field_count']
     first = raw[:5] + b'\x05' + raw[6:hashes_at] + kept
+
     packed, words = b'', b''
     for tree in trees:
         if tree['opens_round']:
@@ -166,6 +168,7 @@ def split(module, manifest, c, raw, output, sender):
         claims = tree['root'] + b''.join(tree['leaf_hashes'])
         packed += claims
         words += claims
+
     second = raw[:5] + b'\x06' + raw[6:38] + sender + packed + stream
     return first, second, kh(words)
 

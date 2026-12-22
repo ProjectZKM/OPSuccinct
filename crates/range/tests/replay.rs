@@ -133,6 +133,7 @@ fn history_of(
             headers.push(witness::execution_header_rlp(h)?);
         }
     }
+
     let mut beacons = Vec::new();
     for fact in facts {
         let fact = Fact::decode(fact)?;
@@ -146,6 +147,7 @@ fn history_of(
             );
         }
     }
+
     // Beacon headers from the checkpoint block's parent down to the oldest
     // fact from Gloas on.
     let known: Vec<_> = evidence
@@ -173,6 +175,7 @@ fn history_of(
             ancestors.push(header.clone());
         }
     }
+
     Ok(HistoryWitness {
         checkpoint,
         headers,
@@ -226,6 +229,7 @@ fn sources_bound_to_execution_headers() -> Result<()> {
             "accepted a changed {field}"
         );
     }
+
     // Whether the source is finalized history is not the replay's to tell:
     // another Beacon header over the same body is replayed, and committed as
     // another fact, which aggregation rejects under the checkpoint
@@ -280,6 +284,7 @@ fn whole_batch() -> Result<()> {
     assert_eq!((v.accumulatorBefore, v.authBefore), a0()?);
     assert_eq!(v.network, a.config()?.instance);
     assert_eq!(v.rollupConfigHash, a.config()?.hash());
+
     // Genesis source and the History of heights 1 and 2.
     assert_eq!(out.facts.len(), 3);
     assert!(out.facts.windows(2).all(|p| p[0] < p[1]));
@@ -287,6 +292,7 @@ fn whole_batch() -> Result<()> {
         v.historyFactsDigest,
         metis_aggregation::history_facts_digest(&out.facts)
     );
+
     // The archive's L1 schedules no Gloas.
     assert_eq!(v.gloasSlot, u64::MAX);
 
@@ -310,7 +316,9 @@ fn whole_batch() -> Result<()> {
         let record = ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap();
         accumulator.push_replay(&record)?;
     }
+
     accumulator.finish()?;
+
     // Another obligations commitment is not the records'.
     let mut other = manifest.clone();
     other.authListCommitment = B256::repeat_byte(9);
@@ -319,6 +327,7 @@ fn whole_batch() -> Result<()> {
         let record = ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap();
         accumulator.push_replay(&record)?;
     }
+
     assert!(accumulator.finish().is_err());
 
     // The signature side: the archive's signatures are of the obligations
@@ -362,6 +371,7 @@ fn rejects_another_profile() -> Result<()> {
             "{what}"
         );
     }
+
     // The configured execution profile must be the protocol's.
     let mut other = input(a.genesis()?, 1..=1, a0()?)?;
     other.config.execution_profile.0[0] ^= 1;
@@ -380,6 +390,7 @@ fn obligations_fold_from_the_given_start() -> Result<()> {
     let a = archive();
     let whole = &whole().public_values;
     let domain = BlockIDDomain(Hash(domain(b"METIS_BLOCK_ID")));
+
     // Height by height, over the roots Metis derives from the records.
     let mut auth = a0()?.1;
     let mut steps = vec![auth];
@@ -388,6 +399,7 @@ fn obligations_fold_from_the_given_start() -> Result<()> {
         auth = append_auth_height(auth, h, &record.auth_roots(domain)?)?;
         steps.push(auth);
     }
+
     assert_eq!(auth, whole.authAfter);
     steps.sort();
     steps.dedup();
@@ -396,6 +408,7 @@ fn obligations_fold_from_the_given_start() -> Result<()> {
     let other = replay(&input(a.genesis()?, 1..=LAST, (a0()?.0, middle().1))?)?;
     assert_eq!(other.public_values.authBefore, middle().1);
     assert_ne!(other.public_values.authAfter, whole.authAfter);
+
     // The start is committed as given and changes nothing else.
     assert_eq!(other.public_values.post, whole.post);
     assert_eq!(other.public_values.accumulatorAfter, whole.accumulatorAfter);
@@ -435,9 +448,11 @@ fn split_batch_aggregates() -> Result<()> {
         authListCommitment: whole.authAfter,
         blobCount: 1,
     };
+
     // The journal the signature program proves for the archive's records.
     let signatures = signature_input(a, self::whole(), whole.authAfter)?;
     let journal = metis_signature::verify(&signatures)?.to_vec();
+
     // The vector's L1 state is not at hand, so without the publications.
     let input = AggregationInput {
         da_vkey: [1; 8],
@@ -496,6 +511,7 @@ fn facts_authenticate_under_a_checkpoint() -> Result<()> {
         facts.iter().map(Vec::as_slice).collect()
     }
     let full = history(facts)?;
+
     // Slots 64, 96 and 128 carry execution blocks 31, 63 and 95.
     assert_eq!(full.headers.len(), 65);
     assert_eq!(full.checkpoint.header.slot, 128);
@@ -514,6 +530,7 @@ fn facts_authenticate_under_a_checkpoint() -> Result<()> {
     w.checkpoint = witness::checkpoint(older, B256::ZERO, B256::ZERO, B256::ZERO, 3, u64::MAX)?;
     w.headers.drain(..32);
     rejects(&w, facts, u64::MAX, "fact newer than the checkpoint");
+
     // It authenticates the two facts it covers, the newer one as its own block.
     w.beacons.pop();
     authenticate_history(&w, &refs(&facts[..2]), u64::MAX)?;
@@ -526,6 +543,7 @@ fn facts_authenticate_under_a_checkpoint() -> Result<()> {
             rejects(&full, &facts, u64::MAX, what);
         }
     }
+
     // A fact pairing a Beacon block with the execution block below its own.
     let mut shifted = facts.clone();
     let below = alloy_primitives::keccak256(&full.headers[33]);
@@ -589,6 +607,7 @@ fn gloas_facts_authenticate() -> Result<()> {
 
     let evidence = evidence(&a, &SOURCES);
     let full = history_of(&evidence, facts, GLOAS)?;
+
     // The checkpoint, the Gloas block of slot 224, proves the parent of its
     // bid's block: execution block 223, not the block it bids on.
     let bid: serde_json::Value = serde_json::from_slice(a.read("bid.json")?)?;
@@ -600,6 +619,7 @@ fn gloas_facts_authenticate() -> Result<()> {
     );
     assert_ne!(hash("block_hash"), hash("parent_block_hash"));
     assert_eq!(full.checkpoint.execution_branch.len(), 11);
+
     // Blocks 223 down to 64, and one Beacon header: the Fulu fact's.
     assert_eq!((full.headers.len(), full.beacons.len()), (160, 1));
     authenticate_history(&full, &refs(facts), GLOAS)?;
@@ -616,6 +636,7 @@ fn gloas_facts_authenticate() -> Result<()> {
         u64::MAX,
         "Gloas checkpoint read as a Fulu one",
     );
+
     // The checkpoint cannot prove the block its bid is on.
     let mut w = full.clone();
     w.checkpoint.execution = hash("block_hash").0;
@@ -625,6 +646,7 @@ fn gloas_facts_authenticate() -> Result<()> {
         changed[i][71] ^= 1;
         rejects(&full, &changed, GLOAS, "execution hash");
     }
+
     // Every fact is bound to its Beacon block and slot: the Gloas facts along
     // the 32 Beacon headers of slots 223 to 192 below the checkpoint.
     assert_eq!(full.ancestors.len(), 32);
@@ -635,6 +657,7 @@ fn gloas_facts_authenticate() -> Result<()> {
             rejects(&full, &changed, GLOAS, "slot or Beacon root");
         }
     }
+
     let mut w = full.clone();
     w.ancestors.pop();
     rejects(
@@ -658,17 +681,20 @@ fn gloas_facts_authenticate() -> Result<()> {
         execution: w.checkpoint.execution.into(),
     }
     .encode()];
+
     // Under the first Gloas checkpoint it is the checkpoint L1 block, with
     // no header above it.
     w.headers.truncate(1);
     w.beacons = vec![block.clone()];
     authenticate_history(&w, &refs(&last), GLOAS)?;
+
     // Under a later one the first Gloas payload names it.
     let mut later = full.clone();
     later.headers.truncate(33);
     later.beacons = vec![block.clone()];
     later.ancestors.clear();
     authenticate_history(&later, &refs(&last), GLOAS)?;
+
     // Not the Fulu block before it.
     let before = witness::beacon_header(&first[1]["Beacon"][1])?;
     let mut wrong = Fact::decode(&last[0])?;
@@ -794,6 +820,7 @@ fn exported_resume(
     let Start::Parent(mut resume) = archive().start_after(parent, replay)? else {
         unreachable!()
     };
+
     // The node serves the same result header and execution header as the
     // archive's records and witnesses give.
     assert_eq!(resume.header, bytes(&at["header"])?);
@@ -872,5 +899,6 @@ fn resumes_after_every_height() -> Result<()> {
         let out = replay(&input)?;
         assert_eq!(out.public_values.post, whole.post, "resumed after {parent}");
     }
+
     Ok(())
 }

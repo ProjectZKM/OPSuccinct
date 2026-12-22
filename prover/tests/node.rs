@@ -80,6 +80,7 @@ impl Node {
     fn signed_input(a: &Archive, h: u64) -> anyhow::Result<Value> {
         let signed = a.signed_record(h)?;
         let at = a.height(h)?;
+
         // The state after `h`: the published source, and whether the
         // successor the record plans is still pending.
         let (cursor, last_history) = a.replay_to(h)?;
@@ -265,6 +266,7 @@ async fn world(unsigned: &[u64]) -> World {
         settlement.outbox,
     )
     .unwrap();
+
     // The configuration built from the node's files is the archive's.
     assert_eq!(rollup.hash(), expected.hash());
     let head = inputs::genesis_head(&config).unwrap();
@@ -329,6 +331,7 @@ async fn ranges_of_a_batch_chain() {
         (whole.instance, whole.profile),
         (w.settlement.instance, w.settlement.profile)
     );
+
     // A Batch starts from the values its Manifest fixes.
     let records = {
         let mut records = Vec::new();
@@ -466,6 +469,7 @@ async fn signatures_of_a_batch() {
     other.authListCommitment = B256::repeat_byte(1);
     let input = inputs::signature_input(&other, &records).unwrap();
     assert!(metis_signature::verify(&input).is_err());
+
     // Nor are records that are not the Batch's heights.
     assert!(inputs::signature_input(&manifest, &records[1..]).is_err());
 }

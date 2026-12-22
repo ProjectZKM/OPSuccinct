@@ -68,6 +68,7 @@ impl Fr {
         let [high, low] = bytes.as_chunks::<32>().0 else {
             unreachable!("64 bytes are two halves")
         };
+
         // 2^256 mod r, as 2^255 times two.
         let mut shift = [0; 8];
         shift[7] = 1 << 31;
@@ -151,6 +152,7 @@ impl Fr {
                 }
             }
         }
+
         Self(result)
     }
 }
@@ -332,6 +334,7 @@ impl Domain {
             roots[reverse(i)] = root;
             root = root.mul(omega);
         }
+
         // 1/ω^i = ω^(4096-i).
         let inverse_roots = (0..DOMAIN_SIZE)
             .map(|i| roots[reverse((DOMAIN_SIZE - reverse(i)) % DOMAIN_SIZE)])
@@ -391,6 +394,7 @@ impl Domain {
         for _ in 0..DOMAIN_SIZE.ilog2() {
             power = power.square();
         }
+
         // z^4096 is one exactly at the roots, where the formula divides by zero.
         if power == Fr::ONE {
             let i = self.roots.iter().position(|r| *r == point);
@@ -398,9 +402,11 @@ impl Domain {
             load(i.expect("a 4096th root of unity"), &mut value.0);
             return value;
         }
+
         let point = Operand::new(point);
         let mut e = Operand::new(Fr::ZERO);
         let mut denominator = Operand::new(Fr::ONE);
+
         // The numerator stays below 2r: a product and one added product.
         let mut numerator = Wide([0; 12]);
         let mut term = Wide([0; 12]);
@@ -416,6 +422,7 @@ impl Domain {
             add_assign(&mut numerator, &term);
             mul_assign(denominator.value_mut(), &e);
         }
+
         // No e_i is zero, so the denominator has an inverse.
         let inverse = Operand::new(Fr(*denominator.value()).inverse());
         mul_assign(numerator.value_mut(), &inverse);

@@ -49,6 +49,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let derived = args.iter().any(|a| a == "--derived");
     args.retain(|a| a != "--derived");
     let mode = args.first().map(String::as_str).context(USAGE)?;
+
     // Index of the output directory, for the modes that write one.
     let (required, out_index) = match mode {
         "prove" | "replay" => (3, Some(2)),
@@ -62,6 +63,7 @@ fn main() -> anyhow::Result<ExitCode> {
         machine::ensure_outside_repository(&std::path::absolute(out)?)?;
         std::fs::create_dir_all(out)?;
     }
+
     let started = std::time::Instant::now();
     let prover = ZKMProver::<DefaultProverComponents>::uninitialized_with(Some(true));
     let Some(out) = out else {
@@ -155,6 +157,7 @@ fn main() -> anyhow::Result<ExitCode> {
     });
     verified?;
     eprintln!("native verification passed in {:?}", started.elapsed());
+
     // Keep the shrunk proof and keys so later exports can `replay` without proving.
     std::fs::write(out.join("shrink.bin"), bincode::serialize(&shrink)?)?;
     std::fs::write(out.join("application_vk.bin"), bincode::serialize(&vk)?)?;
@@ -188,6 +191,7 @@ fn main() -> anyhow::Result<ExitCode> {
         out.join("statement.json"),
         serde_json::to_vec_pretty(&statement)?,
     )?;
+
     // Every mode variant gets a packet and manifest for the Solidity reader's
     // parity tests. `raw.bin` is the variant that `statement.json` describes.
     for (name, mode, variant_derived) in [

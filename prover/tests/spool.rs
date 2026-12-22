@@ -41,6 +41,7 @@ fn a_prover_that_dies_answers_with_an_error() {
     assert!(!status.success());
     let error = service.join().unwrap();
     assert!(error.contains("the proving process ended with"), "{error}");
+
     // The failed request is not offered again.
     assert!(spooled_requests(&dir).unwrap().is_empty());
     std::fs::remove_dir_all(&dir).unwrap();

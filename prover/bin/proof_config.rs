@@ -82,6 +82,7 @@ fn main() -> Result<()> {
         args.execution_genesis,
         outbox,
     )?;
+
     // Only sets the programs up, for their keys: nothing is proven.
     let prover = Prover::new(
         Backend::Cpu,

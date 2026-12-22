@@ -70,6 +70,7 @@ async fn request_lifecycle() {
             .await
             .unwrap()
     );
+
     // Then the lowest heights, DA before range at the same height.
     let next = db.next_unrequested(&c).await.unwrap().unwrap();
     assert_eq!(next.id, da);
@@ -85,6 +86,7 @@ async fn request_lifecycle() {
             .unwrap()
             .is_none()
     );
+
     // Other program keys see nothing.
     assert!(
         db.next_unrequested(&commitments(0x20))
@@ -129,6 +131,7 @@ async fn request_lifecycle() {
 
     // Failures count per heights and Batches.
     db.fail(range, "boom").await.unwrap();
+
     // ... and per programs: a failure under other keys is not one of these.
     assert_eq!(
         db.failures(
@@ -241,6 +244,7 @@ async fn only_rejections_count_against_a_batch() {
         let id = ask(RequestType::Da, bad).await;
         db.fail(id, "prover out of memory").await.unwrap();
     }
+
     let id = ask(RequestType::Signature, bad).await;
     db.fail(id, "the node has no signed record of height 7")
         .await
@@ -259,6 +263,7 @@ async fn only_rejections_count_against_a_batch() {
         let id = ask(RequestType::Da, bad).await;
         db.reject(id, "blobs do not decode").await.unwrap();
     }
+
     assert_eq!(db.batch_rejections(bad, &c).await.unwrap(), 2);
     assert_eq!(db.batch_rejections(good, &c).await.unwrap(), 0);
     assert_eq!(
@@ -287,6 +292,7 @@ async fn index_and_frontier_queries() {
         .await
         .unwrap();
     }
+
     // Same event twice: no duplicate.
     db.insert_batch(
         B256::repeat_byte(0xa2),
@@ -344,12 +350,14 @@ async fn index_and_frontier_queries() {
     .await;
     let pubs = db.publications(batch).await.unwrap();
     assert_eq!(pubs.len(), 2);
+
     // In L1 order.
     assert_eq!(pubs[0].tx_hash, vec![0xc1; 32]);
     assert_eq!((pubs[0].log_index, pubs[0].blob_offset), (3, 1));
     assert_eq!(pubs[0].versioned_hashes, vec![vec![8u8; 32], vec![9u8; 32]]);
     assert_eq!(pubs[1].versioned_hashes, vec![vec![7u8; 32]]);
     assert_eq!(pubs[1].l1_block_time, 1007);
+
     // Together they publish the three blobs of a Batch; the later completes it.
     let done = metis_prover::l1::published(3, &pubs).unwrap().unwrap();
     assert_eq!(done.completed_by, 1);
@@ -419,6 +427,7 @@ async fn signature_requests_are_per_batch() {
     assert_eq!(live[0].id, signature);
     assert_eq!(live[0].req_type, RequestType::Signature);
     assert_eq!(live[0].batch_ids(), vec![batch]);
+
     // The DA proof is started first at the same heights.
     assert_eq!(db.next_unrequested(&c).await.unwrap().unwrap().id, da);
 
@@ -435,6 +444,7 @@ async fn signature_requests_are_per_batch() {
             .unwrap()
             .is_empty()
     );
+
     // An unavailable input is not counted.
     let again = ask(RequestType::Signature).await.unwrap();
     db.fail_input(again, "node unreachable").await.unwrap();
@@ -521,6 +531,7 @@ async fn a_settlement_that_left_the_chain_is_sent_again() {
 
     // The cursor is past both: nothing is above it.
     assert!(db.relayed_above(78).await.unwrap().is_empty());
+
     // Back before the second: that one, with its transaction.
     assert_eq!(
         db.relayed_above(39).await.unwrap(),
@@ -537,6 +548,7 @@ async fn a_settlement_that_left_the_chain_is_sent_again() {
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].id, second);
     assert_eq!(live[0].status, RequestStatus::Complete);
+
     // A request that is not recorded as settled is not touched.
     db.unrelay(second).await.unwrap();
     assert_eq!(

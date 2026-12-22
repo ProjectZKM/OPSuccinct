@@ -62,6 +62,7 @@ impl Openings {
             openings.ys.push(scalar(*y));
             openings.proofs.push(point(proof.as_slice()));
         }
+
         openings
     }
 
@@ -127,6 +128,7 @@ fn verify_batch_decides_as_kzg_rs() {
         changed.ys[i] += Scalar::one();
         assert!(!changed.verify(), "claim {i}");
     }
+
     // Openings of one blob exchanged with another's.
     let mut changed = valid.clone();
     changed.proofs.swap(0, 3);
@@ -148,6 +150,7 @@ fn point_arithmetic_equals_bls12_381() {
     };
     assert_eq!(to_g1(&from_g1(&p)), p);
     assert_eq!(sum(&p, &q), G1Affine::from(g * Scalar::from(16)));
+
     // The same point, its negative and the identity on either side.
     assert_eq!(sum(&p, &p), G1Affine::from(g * Scalar::from(10)));
     assert_eq!(sum(&p, &-p), G1Affine::identity());
@@ -182,6 +185,7 @@ fn signed_digits_sum_to_the_value() {
             (state >> 32) as u32
         }));
     }
+
     for value in values {
         let digits = signed_digits(&value);
         // Σ digits[i]·2^i from the top, as nine 32-bit words (wrapping).
@@ -224,6 +228,7 @@ fn decoding_equals_bls12_381() {
         let on_curve: Option<G1Affine> = G1Affine::from_compressed_unchecked(&bytes).into();
         outside_subgroup += usize::from(on_curve.is_some() && theirs.is_none());
     };
+
     // Points of the subgroup, with every flag and a few coordinate bits changed.
     let mut points = vec![G1Affine::identity(), G1Affine::generator()];
     for k in 2..40u64 {
@@ -246,6 +251,7 @@ fn decoding_equals_bls12_381() {
             check(changed);
         }
     }
+
     // Small and pseudo-random x: about half are on the curve, and nearly none
     // of those in the subgroup. Then x = p - 1, p and p + 1.
     let mut state = 11u64;
@@ -267,6 +273,7 @@ fn decoding_equals_bls12_381() {
             check(bytes);
         }
     }
+
     let modulus: [u8; 48] = [
         0x1a, 0x01, 0x11, 0xea, 0x39, 0x7f, 0xe6, 0x9a, 0x4b, 0x1b, 0xa7, 0xb6, 0x43, 0x4b, 0xac,
         0xd7, 0x64, 0x77, 0x4b, 0x84, 0xf3, 0x85, 0x12, 0xbf, 0x67, 0x30, 0xd2, 0xa0, 0xf6, 0xb0,
@@ -279,6 +286,7 @@ fn decoding_equals_bls12_381() {
         bytes[0] |= 0x80;
         check(bytes);
     }
+
     assert!(
         accepted >= points.len() && outside_subgroup > 50,
         "{accepted} {outside_subgroup}"

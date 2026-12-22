@@ -107,6 +107,7 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -
         ..Default::default()
     };
     let l1 = SyntheticL1::with_state(l1_blocks, gloas, &[], state_root);
+
     // Every range starts from the source of slot 0 and switches to its own,
     // the sources spread over the L1 blocks below the checkpoint.
     let step = (l1_blocks - 2) / (batches * ranges);
@@ -189,6 +190,7 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -
         }
         input.da.push(da.encode());
     }
+
     input.history = l1.witness(l1_blocks - 1, &slots);
     input
 }
@@ -246,6 +248,7 @@ fn main() -> anyhow::Result<()> {
         "{batches} Batches x {ranges} range proofs, {l1_blocks} L1 blocks: public values match; cycles: {}",
         executor.state.global_clk
     );
+
     // Scopes the guest marks with `cycle-tracker-report-start/end: <name>`.
     let mut scopes: Vec<_> = executor.report.cycle_tracker.iter().collect();
     scopes.sort();

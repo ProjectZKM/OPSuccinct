@@ -260,6 +260,7 @@ impl MetisRpc {
                 .await?;
             witness.extend_from_slice(&bytes);
         }
+
         ensure!(
             witness.len() as u64 == input.witness_length,
             "height {height}: witness length mismatch"
@@ -346,6 +347,7 @@ mod tests {
         assert_eq!(p.state, B256::repeat_byte(8));
         assert_eq!(p.base_fee, U256::from(1_000_000_000u64));
         assert_eq!(p.blob_fee, U256::ZERO);
+
         // A History is cut down to what the replay reads.
         let history: Value = serde_json::from_str(input.history.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -382,6 +384,7 @@ mod tests {
         let mut wire = wire_input();
         wire["replay"] = Value::Null;
         assert!(decode_input(wire).is_err());
+
         // The previous protocol's shape had no `replay`.
         let mut wire = wire_input();
         wire.as_object_mut().unwrap().remove("replay");
@@ -413,6 +416,7 @@ mod tests {
             wire["originNodes"].as_array().unwrap().len()
         );
         assert!(!parent.origin_nodes[0].is_empty());
+
         // The SSZ result header is fixed-size; the execution header is RLP.
         assert_eq!(parent.header.len(), 177);
         assert_eq!(parent.execution_header[0], 0xf9);
@@ -433,6 +437,7 @@ mod tests {
             "commitments": hex("{}"),
         }))
         .unwrap();
+
         // The text as the node gives it: `inputs::rollup_config` parses it.
         assert_eq!(config.authority, "{ \"genesis\": 1 }\n");
         assert_eq!(config.manifest, r#"{"Instance": "0x01"}"#);

@@ -95,6 +95,7 @@ impl Rpn {
                 _ => unreachable!(),
             });
         }
+
         roots.iter().fold(E::ZERO, |a, &id| a * alpha + get(&v, id))
     }
 }
@@ -109,6 +110,7 @@ pub fn ensure_outside_repository(directory: &Path) -> anyhow::Result<()> {
         .unwrap()
         .parent()
         .unwrap();
+
     // A missing source tree cannot contain `directory`, so the guard is skipped.
     let repository = match repository.canonicalize() {
         Ok(path) => Some(path),
@@ -121,12 +123,14 @@ pub fn ensure_outside_repository(directory: &Path) -> anyhow::Result<()> {
             .parent()
             .ok_or_else(|| anyhow::anyhow!("export path has no existing ancestor"))?;
     }
+
     if let Some(repository) = &repository {
         anyhow::ensure!(
             !existing.canonicalize()?.starts_with(repository),
             "keep generated verifier data outside the repository"
         );
     }
+
     Ok(())
 }
 
@@ -146,6 +150,7 @@ pub fn export(
     prover.verify_shrink_with::<ShrinkSC>(shrink, app, trusted, public_values)?;
     std::fs::create_dir_all(parent)?;
     std::fs::create_dir_all(directory)?;
+
     // With derived sumchecks the wire omits every sumcheck polynomial's linear
     // coefficient and final evaluation, the zerocheck skip message's constant
     // coefficient (in place of its linear one), the zerocheck point's repeated
@@ -181,6 +186,7 @@ pub fn export(
             serde_json::to_vec(&json!({"proof":marker,"bundle":bundle}))?,
         )?;
     }
+
     let shrink_prover = zkm_prover::compact_shrink_prover::<Keccak256Suite>(&shrink.vk);
     let machine = shrink_prover.machine();
     let mut chips = Vec::new();

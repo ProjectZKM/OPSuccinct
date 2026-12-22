@@ -89,6 +89,7 @@ impl Beacon {
                 found.insert(metis_da::versioned_hash(commitment.as_slice()), bytes);
             }
         }
+
         let mut out = Vec::with_capacity(hashes.len() * metis_da_blob::BLOB_BYTES);
         for h in hashes {
             let blob = found
@@ -100,6 +101,7 @@ impl Beacon {
             );
             out.extend_from_slice(blob);
         }
+
         Ok(out)
     }
 }
