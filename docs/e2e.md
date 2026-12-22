@@ -336,7 +336,9 @@ keeps a 64th of the gas back.
 
 **The settlement was not sent.** The signed transaction is 204,850 bytes,
 and geth's transaction pool takes at most 131,072 bytes a transaction and
-refuses this one before it runs (`oversized data`).
+refuses this one before it runs (`oversized data`). The service has since
+been changed to send a shrink proof in
+[two transactions](prover.md#shrink-proofs); no run has sent them yet.
 
 These are the gas figures of the devnet's fork. On a local Osaka node the
 same verifier's `verify` uses 15,323,050 gas with the raw packet of an

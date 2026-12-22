@@ -22,9 +22,10 @@ commits. `KeccakWireReader` only checks transport decoding; it is not
 a proof verifier. See [design](#design) for the trust boundary.
 
 Deploy all approved immutable modules before approving the entry address.
-Deployment can span transactions. Each proof verification supplies the complete
-packet in one transaction; partial upload or intermediate verification state is
-not part of this design.
+Deployment can span transactions. A proof is verified in one transaction
+from its complete packet, or in two: a public node's transaction pool takes
+at most 131,072 bytes a transaction, which no packet of a whole proof fits.
+See [two transactions](#two-transactions).
 
 Measured on 2026-12-09 for a complete shrink proof (256,030-byte raw packet) on a
 local Osaka Anvil node that enforces the 16,777,216-gas transaction cap:
@@ -63,6 +64,54 @@ Deployment of all modules is 148,333,183 gas. Accepting mode 4 adds 706,073 of
 it (a 20,373-byte WHIR tail instead of 17,364) and 2,113 gas to the
 verification of a raw packet.
 
+### Two transactions
+
+`prepare(bytes32 programVKey, bytes firstPacket, bytes32 expectedOutputDigest)`
+takes the first packet (mode 5): the depth-first packet without the orders
+and siblings. It verifies everything but the Merkle walks and keeps, for its
+sender, one word in place of what that sender prepared before:
+`keccak256(abi.encode(programVKey, expectedOutputDigest, claims))`. The claims
+are what the walks have to check: of every round the query indices, and of
+every tree its root and the hashes of the queried leaves, hashed together.
+
+`verify` and `verifyProof` then take the second packet (mode 6): the header,
+the sender of the first, the claims, the orders and the siblings. The tail
+walks the multiproofs against the claims, and the entry compares their hash,
+with the program key and the output digest of this call, with the word kept
+for the named sender.
+
+- The proof is unchanged. Every check of the one-transaction verification is
+  made, by the same code, in one transaction or the other.
+- What is kept is of a proof that passed everything but the walks, and it is
+  bound to the statement. Anyone may call `prepare`; naming another sender
+  in the second packet gains nothing, and a kept word that is used again
+  gives the same answer. Replay protection stays with the caller's statement.
+- Nothing is cleared and nothing expires: one word for each address that
+  ever prepared. A sender's word cannot be replaced by another's, so a
+  settlement cannot be held up between its two transactions.
+- `verifyProof` stays a view, so the settlement and a gateway call it as
+  before.
+
+Measured on 2026-12-22 on a local Osaka node with the transaction cap, for
+the aggregation proof of a settlement (246,750-byte raw packet) and a build
+that accepts every mode:
+
+| Transaction | Packet | Calldata | Gas |
+| --- | --- | --- | --- |
+| `verify`, depth-first packet | 204,126 B | 204,260 B | 14,773,012 |
+| `prepare`, first packet | 90,654 B | 90,788 B | 12,364,158 |
+| `verify`, second packet | 121,342 B | 121,476 B | 4,857,450 |
+
+The two transactions use 2,448,596 gas more than the one. The second is
+charged at the calldata floor of EIP-7623, 40 gas for each nonzero byte: its
+walks and the comparison run in about 800,000 gas, so about 2,000,000 gas of
+execution would cost nothing more there. Deployment of all modules is
+141,159,240 gas; accepting the two modes adds 2,004 bytes to the tail
+(22,377) and 1,427 to the entry's creation code. `acceptRange` adds about
+600 bytes of calldata to the second packet, which leaves about 9,000 bytes
+below the pool's limit: a WHIR schedule with more queries or taller trees
+has to be checked against it.
+
 The measurements above call the entry's `verify`, which then took no program key.
 Metis settlement (`L1Settlement.acceptRange`) calls `verifyProof` of the
 verifier it was deployed with, and the same entry answers it: it implements
@@ -76,7 +125,7 @@ between holds the packet: every call that forwards a 247 KB proof pays about
 
 | `verifyProof` | Behaviour |
 | --- | --- |
-| `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH()`), then the shrink wire packet |
+| `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH()`), then the shrink wire packet: of a whole proof, or the second packet of one whose first its sender gave `prepare` |
 | `VERIFIER_HASH()` | `keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V2"), verifierProgramHash))`: it commits to the verification program, which holds the shrink key and the recursion root, and to no application |
 | Output digest | `sha256(publicValues)`, unmasked |
 | `programVKey` | The key of the program the proof is of (Ziren `vk.bytes32()`): its eight field elements must be the application key among the proof's public values, which the kernels bind to the proof. A proof of another program reverts with `WrongProgramVKey` |
@@ -175,10 +224,15 @@ increasing indices, each level the highest bit in which neighbouring indices
 differ, the last reaching the root, every query exactly once, a repeated index
 only with an equal leaf, and zero padding. It then hashes each tree up from its
 leaves and requires every stream word to be read exactly once.
-The prover service submits this packet. `ziren_shrink_export::depth_first`
+`ziren_shrink_export::depth_first`
 writes it from the query indices the Rust verifier sampled, and
 `export_fixture` leaves it as `depth-first.bin`; the two writers give the same
-bytes. `native/dfs_transport.py` writes the packet for the measurements: it runs the approved program in the
+bytes. The prover service submits the same proof in the two packets of
+[two transactions](#two-transactions), which `export_fixture` leaves as
+`first.bin` and `second.bin` and `native/dfs_transport.py --split` writes
+too. In the tail a mode-5 context takes the place of the walks by copying
+the claims, and `verifyQueries` expands the claims of a second packet to the
+same words before it walks. `native/dfs_transport.py` writes the packet for the measurements: it runs the approved program in the
 reference model, replays the tail's transcript to get the query indices and
 recomputes every root before writing. Full 256-bit hashes and proof equations
 are retained. The protocol domain `ziren-keccak-wire-profile-v1` is unchanged by

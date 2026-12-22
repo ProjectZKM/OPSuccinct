@@ -17,12 +17,42 @@
 //! (`zkm_pcs::whir::export::with_query_indices`). A packet written from other
 //! indices is refused on chain: the walk checks the order against the indices
 //! it samples.
+//!
+//! A depth-first packet is still too large for one transaction of a public
+//! node, so the verifier also takes a proof in two ([`split`]). The first
+//! packet, mode byte 5, is the depth-first packet without its orders and
+//! siblings: the verifier does everything but the Merkle walks, and keeps for
+//! its sender a hash of what they have to check, the claims. The second
+//! packet, mode byte 6, has the header, the sender of the first, the claims
+//! (for every queried oracle its indices, four bytes each, and under each of
+//! its roots the root and the leaf hashes), the orders and the siblings.
 
 use crate::wire::{ensure, LeafRange, Result, WireError, HEADER, MODE_AT};
+use p3_keccak::Keccak256Hash;
+use p3_symmetric::CryptographicHasher;
 
 /// Mode byte of a depth-first packet. It is a mode of the generated
 /// verifier's entry, which the modes of [`crate::wire::Mode`] are not.
 pub const MODE: u8 = 4;
+/// Mode byte of the first packet of a proof sent in two transactions.
+pub const FIRST_MODE: u8 = 5;
+/// Mode byte of the second.
+pub const SECOND_MODE: u8 = 6;
+/// Where the second packet names the sender of the first, in twenty bytes.
+pub const SENDER_AT: usize = HEADER;
+
+/// A proof for two transactions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    /// What `prepare` of the verifier takes.
+    pub first: Vec<u8>,
+    /// What `verifyProof` takes then, behind the verifier's selector and
+    /// once the sender of the first is written at [`SENDER_AT`].
+    pub second: Vec<u8>,
+    /// The hash of the claims. The verifier keeps it hashed with the program
+    /// key and the output digest.
+    pub claims: [u8; 32],
+}
 /// Level of a query whose index the next query repeats.
 const REPEATED: u8 = 0xff;
 
@@ -66,6 +96,52 @@ fn siblings_read(hint: &[(usize, u8)]) -> Vec<(usize, usize)> {
     read
 }
 
+/// The root the verifier's walk computes: `siblings_read` with the hashing.
+fn root(
+    hint: &[(usize, u8)],
+    indices: &[usize],
+    leaf_hashes: &[[u8; 32]],
+    sibling: impl Fn(usize, usize) -> [u8; 32],
+) -> [u8; 32] {
+    let pair = |left: &[u8; 32], right: &[u8; 32]| -> [u8; 32] {
+        Keccak256Hash.hash_iter(left.iter().chain(right).copied())
+    };
+    let mut finished: Vec<([u8; 32], usize)> = Vec::new();
+    for &(query, top) in hint {
+        if top == REPEATED {
+            continue;
+        }
+        let mut current = leaf_hashes[query];
+        for level in 0..top as usize {
+            current = match finished.last() {
+                Some(&(left, l)) if l == level => {
+                    finished.pop();
+                    pair(&left, &current)
+                }
+                _ if indices[query] >> level & 1 == 1 => pair(&sibling(query, level), &current),
+                _ => pair(&current, &sibling(query, level)),
+            };
+        }
+        finished.push((current, top as usize));
+    }
+    finished.last().map_or([0; 32], |&(hash, _)| hash)
+}
+
+/// What the packets are put together from.
+struct Parts {
+    /// Where the hash slots start in the raw packet.
+    hashes_at: usize,
+    /// The hash slots outside the paths.
+    kept: Vec<u8>,
+    /// The sorted orders, zero padded to whole words.
+    orders: Vec<u8>,
+    siblings: Vec<u8>,
+    /// The claims as the second packet carries them.
+    claims: Vec<u8>,
+    /// Their hash, over the indices as words.
+    claims_hash: [u8; 32],
+}
+
 /// The depth-first packet of the raw packet `raw`, whose leaves are `leaves`
 /// in the packet's order and whose oracles were queried at `indices`, one
 /// list per oracle in the proof's order. The first oracle's queries open
@@ -77,6 +153,48 @@ pub fn encode(
     leaves: &[LeafRange],
     indices: &[Vec<usize>],
 ) -> Result<Vec<u8>> {
+    let parts = parts(raw, field_count, hash_count, leaves, indices)?;
+    let mut packet = raw[..parts.hashes_at].to_vec();
+    packet[MODE_AT] = MODE;
+    packet.extend(parts.kept);
+    packet.extend(parts.orders);
+    packet.extend(parts.siblings);
+    Ok(packet)
+}
+
+/// The two packets of the same proof ([`Split`]), the second with a zero
+/// sender.
+pub fn split(
+    raw: &[u8],
+    field_count: usize,
+    hash_count: usize,
+    leaves: &[LeafRange],
+    indices: &[Vec<usize>],
+) -> Result<Split> {
+    let parts = parts(raw, field_count, hash_count, leaves, indices)?;
+    let mut first = raw[..parts.hashes_at].to_vec();
+    first[MODE_AT] = FIRST_MODE;
+    first.extend(parts.kept);
+    let mut second = raw[..HEADER].to_vec();
+    second[MODE_AT] = SECOND_MODE;
+    second.extend([0; 20]);
+    second.extend(parts.claims);
+    second.extend(parts.orders);
+    second.extend(parts.siblings);
+    Ok(Split {
+        first,
+        second,
+        claims: parts.claims_hash,
+    })
+}
+
+fn parts(
+    raw: &[u8],
+    field_count: usize,
+    hash_count: usize,
+    leaves: &[LeafRange],
+    indices: &[Vec<usize>],
+) -> Result<Parts> {
     let hashes_at = HEADER + 4 * field_count;
     ensure(
         raw.len() == hashes_at + 32 * hash_count && raw[MODE_AT] == 0,
@@ -112,8 +230,21 @@ pub fn encode(
     ensure(path_end <= hash_count, "path slots exceed the packet")?;
     let slot = |index: usize| &raw[hashes_at + 32 * index..hashes_at + 32 * (index + 1)];
 
+    ensure(
+        leaves
+            .iter()
+            .all(|leaf| leaf.field_start + leaf.field_count <= field_count),
+        "a leaf exceeds the packet's fields",
+    )?;
+    let leaf_hash = |leaf: &LeafRange| -> [u8; 32] {
+        let at = HEADER + 4 * leaf.field_start;
+        Keccak256Hash.hash_iter(raw[at..at + 4 * leaf.field_count].iter().copied())
+    };
+
     let mut hint_bytes: Vec<u8> = Vec::new();
     let mut siblings: Vec<u8> = Vec::new();
+    let mut claims: Vec<u8> = Vec::new();
+    let mut claim_words: Vec<u8> = Vec::new();
     let mut next_leaf = 0;
     for (round, list) in indices.iter().enumerate() {
         let trees = if round == 0 { roots } else { 1 };
@@ -132,10 +263,24 @@ pub fn encode(
         for &(query, level) in &hint {
             hint_bytes.extend([query as u8, level]);
         }
+        for &index in list {
+            claims.extend((index as u32).to_be_bytes());
+            claim_words.extend([0; 28]);
+            claim_words.extend((index as u32).to_be_bytes());
+        }
         let read = siblings_read(&hint);
         for tree in 0..trees {
+            let leaf = |query: usize| &group[query * trees + tree];
             for &(query, level) in &read {
-                siblings.extend(slot(group[query * trees + tree].path_start + level));
+                siblings.extend(slot(leaf(query).path_start + level));
+            }
+            let leaf_hashes: Vec<[u8; 32]> = (0..list.len()).map(|q| leaf_hash(leaf(q))).collect();
+            let root = root(&hint, list, &leaf_hashes, |query, level| {
+                slot(leaf(query).path_start + level).try_into().unwrap()
+            });
+            for part in [&mut claims, &mut claim_words] {
+                part.extend(root);
+                part.extend(leaf_hashes.iter().flatten());
             }
         }
     }
@@ -146,26 +291,32 @@ pub fn encode(
         "the depth-first stream does not fit the path region",
     )?;
 
-    let mut packet = raw[..hashes_at].to_vec();
-    packet[MODE_AT] = MODE;
-    packet.extend(&raw[hashes_at..hashes_at + 32 * path_first]);
-    packet.extend(&raw[hashes_at + 32 * path_end..]);
-    packet.extend(hint_bytes);
-    packet.extend(siblings);
-    Ok(packet)
+    let mut kept = raw[hashes_at..hashes_at + 32 * path_first].to_vec();
+    kept.extend(&raw[hashes_at + 32 * path_end..]);
+    Ok(Parts {
+        hashes_at,
+        kept,
+        orders: hint_bytes,
+        siblings,
+        claims,
+        claims_hash: Keccak256Hash.hash_iter(claim_words),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p3_keccak::Keccak256Hash;
-    use p3_symmetric::CryptographicHasher;
 
     type Digest = [u8; 32];
 
+    /// The one field of the leaf at `index` of the test's tree number `tree`.
+    fn leaf_field(tree: usize, index: usize) -> [u8; 4] {
+        [tree as u8, index as u8, (index >> 8) as u8, 0]
+    }
+
     /// The leaf at `index` of the test's tree number `tree`.
     fn leaf(tree: usize, index: usize) -> Digest {
-        Keccak256Hash.hash_iter([tree as u8, index as u8, (index >> 8) as u8])
+        Keccak256Hash.hash_iter(leaf_field(tree, index))
     }
 
     fn pair(left: &Digest, right: &Digest) -> Digest {
@@ -229,7 +380,8 @@ mod tests {
     }
 
     /// A raw packet of two oracles, the first under two roots, with the
-    /// queries at `indices`; and the three roots.
+    /// queries at `indices`; and the three roots. Its fields are one before
+    /// the leaves and one for each leaf.
     fn fixture(
         indices: &[Vec<usize>; 2],
         heights: [usize; 2],
@@ -241,13 +393,15 @@ mod tests {
         // Hash slots: one before the paths, the paths, one after.
         let mut hashes: Vec<Digest> = vec![[7; 32]];
         let mut leaves = Vec::new();
+        let mut fields = vec![1, 2, 3, 4];
         let mut path = |hashes: &mut Vec<Digest>, t: usize, index: usize, height: usize| {
             leaves.push(LeafRange {
-                field_start: 0,
-                field_count: 0,
+                field_start: fields.len() / 4,
+                field_count: 1,
                 path_start: hashes.len(),
                 path_len: height,
             });
+            fields.extend(leaf_field(t, index));
             for level in 0..height {
                 hashes.push(trees[t][level][(index >> level) ^ 1]);
             }
@@ -261,10 +415,16 @@ mod tests {
         }
         hashes.push([9; 32]);
         let mut raw = vec![0; HEADER];
-        raw.extend([1, 2, 3, 4]);
+        raw.extend(fields);
         raw.extend(hashes.iter().flatten());
         let roots = trees.iter().map(|t| t.last().unwrap()[0]).collect();
         (raw, leaves, roots)
+    }
+
+    /// The fields and hash slots of a fixture.
+    fn counts(raw: &[u8], leaves: &[LeafRange]) -> (usize, usize) {
+        let fields = 1 + leaves.len();
+        (fields, (raw.len() - HEADER - 4 * fields) / 32)
     }
 
     #[test]
@@ -287,15 +447,48 @@ mod tests {
                     .collect::<Vec<_>>(),
             ];
             let (raw, leaves, roots) = fixture(&indices, heights);
-            let hash_count = (raw.len() - HEADER - 4) / 32;
-            let packet = encode(&raw, 1, hash_count, &leaves, &indices).unwrap();
+            let (fields, hash_count) = counts(&raw, &leaves);
+            let hashes_at = HEADER + 4 * fields;
+            let packet = encode(&raw, fields, hash_count, &leaves, &indices).unwrap();
             assert_eq!(packet[MODE_AT], MODE);
-            assert_eq!(packet[HEADER..HEADER + 4], [1, 2, 3, 4]);
-            assert_eq!(packet[HEADER + 4..HEADER + 36], [7; 32]);
-            assert_eq!(packet[HEADER + 36..HEADER + 68], [9; 32]);
+            assert_eq!(packet[HEADER..hashes_at], raw[HEADER..hashes_at]);
+            assert_eq!(packet[hashes_at..hashes_at + 32], [7; 32]);
+            assert_eq!(packet[hashes_at + 32..hashes_at + 64], [9; 32]);
             assert!(packet.len() <= raw.len());
 
-            let stream = &packet[HEADER + 68..];
+            // The two packets: the same proof, and the claims the walks check.
+            let split = split(&raw, fields, hash_count, &leaves, &indices).unwrap();
+            let mut first = packet[..hashes_at + 64].to_vec();
+            first[MODE_AT] = FIRST_MODE;
+            assert_eq!(split.first, first);
+            let second = &split.second;
+            assert_eq!(second[MODE_AT], SECOND_MODE);
+            assert_eq!(second[SENDER_AT..SENDER_AT + 20], [0; 20]);
+            let mut at = SENDER_AT + 20;
+            let mut words = Vec::new();
+            for (round, list) in indices.iter().enumerate() {
+                for &index in list {
+                    assert_eq!(second[at..at + 4], (index as u32).to_be_bytes());
+                    words.extend([0; 28]);
+                    words.extend(&second[at..at + 4]);
+                    at += 4;
+                }
+                let trees: &[usize] = if round == 0 { &[0, 1] } else { &[2] };
+                for &t in trees {
+                    assert_eq!(second[at..at + 32], roots[t], "seed {seed}");
+                    for (q, &index) in list.iter().enumerate() {
+                        let hash = &second[at + 32 * (1 + q)..at + 32 * (2 + q)];
+                        assert_eq!(hash, leaf(t, index));
+                    }
+                    words.extend(&second[at..at + 32 * (1 + list.len())]);
+                    at += 32 * (1 + list.len());
+                }
+            }
+            assert_eq!(second[at..], packet[hashes_at + 64..]);
+            let claims: Digest = Keccak256Hash.hash_iter(words);
+            assert_eq!(split.claims, claims);
+
+            let stream = &packet[hashes_at + 64..];
             let pairs: usize = indices.iter().map(Vec::len).sum();
             let hint_len = (2 * pairs).div_ceil(32) * 32;
             assert!(stream[2 * pairs..hint_len].iter().all(|&b| b == 0));
@@ -332,12 +525,14 @@ mod tests {
     #[test]
     fn a_repeated_index_is_sent_once() {
         let (raw, leaves, _) = fixture(&[vec![5, 5, 5], vec![3]], [6, 4]);
-        let hash_count = (raw.len() - HEADER - 4) / 32;
-        let packet = encode(&raw, 1, hash_count, &leaves, &[vec![5, 5, 5], vec![3]]).unwrap();
+        let (fields, hash_count) = counts(&raw, &leaves);
+        let hashes_at = HEADER + 4 * fields;
+        let indices = [vec![5, 5, 5], vec![3]];
+        let packet = encode(&raw, fields, hash_count, &leaves, &indices).unwrap();
         // One path of six under each of two roots, and one of four.
-        assert_eq!(packet.len(), HEADER + 4 + 64 + 32 + 32 * (6 + 6 + 4));
+        assert_eq!(packet.len(), hashes_at + 64 + 32 + 32 * (6 + 6 + 4));
         assert_eq!(
-            packet[HEADER + 68..HEADER + 76],
+            packet[hashes_at + 64..hashes_at + 72],
             [0, 0xff, 1, 0xff, 2, 6, 0, 4]
         );
     }
@@ -346,9 +541,10 @@ mod tests {
     fn shapes_that_are_not_this_profile_are_refused() {
         let indices = [vec![1, 2], vec![3]];
         let (raw, leaves, _) = fixture(&indices, [6, 4]);
-        let hash_count = (raw.len() - HEADER - 4) / 32;
+        let (fields, hash_count) = counts(&raw, &leaves);
         let refused = |raw: &[u8], leaves: &[LeafRange], indices: &[Vec<usize>]| {
-            encode(raw, 1, hash_count, leaves, indices).is_err()
+            encode(raw, fields, hash_count, leaves, indices).is_err()
+                && split(raw, fields, hash_count, leaves, indices).is_err()
         };
         let mut other = raw.clone();
         other[MODE_AT] = 1;

@@ -14,15 +14,19 @@
 //! server of a cuda backend or of a cuda spool prover. A proving network makes
 //! a compressed proof of the aggregation, which this process shrinks on its
 //! CPUs. [`shrink_packet`] takes either.
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256, keccak256};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
-use ziren_shrink_export::wire::{Mode, Profile};
+use ziren_shrink_export::{
+    depth_first::SENDER_AT,
+    wire::{Mode, Profile},
+};
 use zkm_pcs::{ZKMProverOpts, shrink::ShrinkVerifierData};
 use zkm_prover::{CompactShrink, Keccak256Suite};
 use zkm_sdk::{
@@ -351,9 +355,15 @@ const DERIVED_SUMCHECKS: bool = true;
 pub struct ShrinkPacket {
     /// What the guest committed.
     pub public_values: Vec<u8>,
-    /// The proof in the raw encoding of its wire profile, as the Solidity
-    /// verifier reads it.
-    pub packet: Vec<u8>,
+    /// The proof as the Solidity verifier reads it, in the two packets of
+    /// its wire profile (`ziren_shrink_export::depth_first`): one transaction
+    /// of a public node does not hold it whole. The first packet is what
+    /// `prepare` of the verifier takes.
+    pub first: Vec<u8>,
+    /// The second packet, which `acceptRange` passes on, with a zero sender.
+    pub second: Vec<u8>,
+    /// The hash of the Merkle claims `prepare` keeps for the second packet.
+    pub claims: [u8; 32],
     /// Identifies the proof's shape and shrink key. A verifier is built for one.
     pub profile_id: [u8; 32],
 }
@@ -370,9 +380,19 @@ impl ShrinkPacket {
         );
         Ok(Self {
             public_values: proof.public_values.to_vec(),
-            packet: Vec::new(),
+            first: Vec::new(),
+            second: Vec::new(),
+            claims: [0; 32],
             profile_id: [0; 32],
         })
+    }
+
+    /// What `prepare` of the verifier keeps for the sender of the first
+    /// packet, when it is sent for the program `program_vkey` and the public
+    /// values `values`: the verifier hashes the same three words.
+    pub fn prepared(&self, program_vkey: B256, values: &[u8]) -> B256 {
+        let output: [u8; 32] = Sha256::digest(values).into();
+        keccak256([&program_vkey[..], &output, &self.claims].concat())
     }
 }
 
@@ -438,22 +458,25 @@ pub fn shrink_packet(
         Profile::from_trusted_proof(&proof.vk, &proof.proof, Mode::Raw, DERIVED_SUMCHECKS)
             .map_err(|e| anyhow::anyhow!("shrink wire profile: {}", e.0))?;
 
-    // The depth-first packet: the verifier takes it in place of the raw one,
-    // and a node that several queries' Merkle paths share is in it once,
-    // which makes it about a sixth smaller.
-    let packet = profile
-        .encode_depth_first(&proof.proof, &query_indices)
-        .map_err(|e| anyhow::anyhow!("shrink packet: {}", e.0))?;
+    // The proof in two packets. A node that several queries' Merkle paths
+    // share is in the second once, which makes the proof about a sixth
+    // smaller than its raw packet; each packet then fits a transaction.
+    let split = profile
+        .encode_split(&proof.proof, &query_indices)
+        .map_err(|e| anyhow::anyhow!("shrink packets: {}", e.0))?;
     let profile_id = profile.id();
     tracing::info!(
         ms = start.elapsed().as_millis() as u64,
-        packet_bytes = packet.len(),
+        first_bytes = split.first.len(),
+        second_bytes = split.second.len(),
         profile_id = %B256::from(profile_id),
         "shrunk"
     );
     Ok(ShrinkPacket {
         public_values: public_values.to_vec(),
-        packet,
+        first: split.first,
+        second: split.second,
+        claims: split.claims,
         profile_id,
     })
 }
@@ -637,19 +660,26 @@ fn answer(request: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The proof bytes `acceptRange` passes to its verifier. A shrink proof goes
-/// behind `selector`, the first four bytes of its verifier's
-/// `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by; the other
-/// modes take none.
+/// The proof bytes `acceptRange` passes to its verifier. Of a shrink proof
+/// they are the second packet, naming `sender` as the one whose `prepare`
+/// took the first. It goes behind `selector`, the first four bytes of its
+/// verifier's `VERIFIER_HASH()`, which a `ZKMVerifierGateway` routes by; the
+/// other modes take none.
 pub fn onchain_proof(
     stored: &[u8],
     mode: AggregationMode,
     selector: Option<[u8; 4]>,
+    sender: Address,
 ) -> Result<Vec<u8>> {
     if mode == AggregationMode::Shrink {
         let selector = selector.context("a shrink proof needs its verifier's selector")?;
         let proof: ShrinkPacket = bincode::deserialize(stored)?;
-        return Ok([&selector[..], &proof.packet].concat());
+        let mut second = proof.second;
+        second
+            .get_mut(SENDER_AT..SENDER_AT + 20)
+            .context("the stored shrink proof has no second packet")?
+            .copy_from_slice(sender.as_slice());
+        return Ok([&selector[..], &second].concat());
     }
     let proof: ZKMProofWithPublicValues = bincode::deserialize(stored)?;
     match (&proof.proof, mode) {
@@ -666,17 +696,37 @@ mod tests {
     #[test]
     fn shrink_proof_goes_on_chain_behind_its_selector() -> Result<()> {
         let selector = [0xf7, 0xf1, 0xa7, 0x2c];
-        let stored = bincode::serialize(&ShrinkPacket {
+        let sender = Address::repeat_byte(0xab);
+        let packet = ShrinkPacket {
             public_values: vec![1, 2],
-            packet: vec![3, 4, 5],
+            first: vec![3, 4, 5],
+            second: [vec![7; SENDER_AT], vec![0; 20], vec![8, 9]].concat(),
+            claims: [5; 32],
             profile_id: [6; 32],
-        })?;
-        let sent = onchain_proof(&stored, AggregationMode::Shrink, Some(selector))?;
-        assert!(onchain_proof(&stored, AggregationMode::Shrink, None).is_err());
+        };
+        let stored = bincode::serialize(&packet)?;
+        let sent = onchain_proof(&stored, AggregationMode::Shrink, Some(selector), sender)?;
+        assert!(onchain_proof(&stored, AggregationMode::Shrink, None, sender).is_err());
         assert_eq!(sent[..4], selector);
-        assert_eq!(sent[4..], [3, 4, 5]);
+        // The second packet, naming the sender of the first.
+        let second = [vec![7; SENDER_AT], vec![0xab; 20], vec![8, 9]].concat();
+        assert_eq!(sent[4..], second);
         // The stored form of another mode is not taken for a proof.
-        assert!(onchain_proof(&stored, AggregationMode::Groth16, None).is_err());
+        assert!(onchain_proof(&stored, AggregationMode::Groth16, None, sender).is_err());
+        // A proof with no second packet, as the mock backend's, is not sent.
+        let mock = bincode::serialize(&ShrinkPacket {
+            second: Vec::new(),
+            ..packet.clone()
+        })?;
+        assert!(onchain_proof(&mock, AggregationMode::Shrink, Some(selector), sender).is_err());
+
+        // What the verifier keeps: keccak256(abi.encode(key, sha256(values), claims)).
+        let key = B256::repeat_byte(1);
+        let output: [u8; 32] = Sha256::digest([1, 2]).into();
+        assert_eq!(
+            packet.prepared(key, &[1, 2]),
+            keccak256([[1; 32], output, [5; 32]].concat())
+        );
         Ok(())
     }
 

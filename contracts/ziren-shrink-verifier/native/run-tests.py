@@ -105,21 +105,14 @@ if manifest.get('closing_module_runtime_hash'):
         require(!accepted,"tail accepted unapproved closing module with a valid context");
     }
 '''.replace('CONTEXT_BYTES',str(CONTEXT_BYTES))
-    # verify() is not virtual in the generated entry, so the harness cannot override it.
-    # It copies the body of verify() up to `return _finish(context);` and returns the
-    # context instead. _finish sets the context length to the fixed packet size before
-    # use, and the harness sets the same length before returning.
-    generated=(a.build/'src'/'CompiledTerminalVerifier.sol').read_text()
-    verify_signature='function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {'
-    finish_call='return _finish(context);'
-    assert generated.count(verify_signature)==1 and generated.count(finish_call)==1, 'generated verify() layout changed'
-    verify_start=generated.index(verify_signature)
-    verify_stop=generated.index(finish_call,verify_start)
-    verify_body=generated[verify_start+len(verify_signature):verify_stop]
+    # The harness returns the context the kernels leave. _finish sets its length to
+    # the fixed packet size before use, and the harness sets the same length.
     closing_harness=f'''
 contract ClosingContextHarness is CompiledTerminalVerifier {{
     constructor(address[] memory modules,address whir,address closing) CompiledTerminalVerifier(modules,whir,closing) {{}}
-    function captureContext(bytes32 programVKey,bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{{verify_body}assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
+    function captureContext(bytes32 programVKey,bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{
+        bytes memory context=_execute(programVKey,wire,outputDigest);
+        assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
     }}
 }}
 '''
@@ -284,6 +277,93 @@ if manifest.get('dfs_merkle'):
         }
     }
 '''.replace('INVALID_COUNT',str(len(invalid))).replace('NONCANONICAL_COUNT',str(2*len(leaf_fields)))
+    end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
+if manifest.get('split_merkle'):
+    # The second packet names its sender, which only the test knows: it is
+    # written with a zero address and the test puts its own in.
+    first,second,claims=dfs_transport.split(generator,approved_program,compiler,raw,output,bytes(20))
+    assert first==dfs_packet[:5]+b'\x05'+dfs_packet[6:stream] and second[58+len(second)-58-(len(dfs_packet)-stream):]==dfs_packet[stream:]
+    (a.build/'split-1.bin').write_bytes(first);(a.build/'split-2.bin').write_bytes(second)
+    (a.build/'split.json').write_text(json.dumps({'claims':'0x'+claims.hex()}))
+    orders=len(second)-(len(dfs_packet)-stream);order_end=orders+dfs_shape['hint_bytes'];siblings_at=orders+(dfs_shape['hint_bytes']+31)//32*32
+    def changed(at,value):
+        b=bytearray(second);b[at]=value;return bytes(b)
+    swapped=bytearray(second);swapped[orders:orders+4]=second[orders+2:orders+4]+second[orders:orders+2]
+    # The header, then the claims: an index, a root and a leaf hash of every tree.
+    invalid=[changed(6,second[6]^1),changed(orders,second[orders+2]),changed(orders+1,top+1),changed(orders+1,0xff),
+             changed(order_end-1,second[order_end-1]-1),bytes(swapped),second+bytes(32),second[:-32],second[:-1],second+bytes(1)]
+    at=58;rounds_seen=set()
+    for tree in dfs_shape['trees']:
+        if tree['round'] not in rounds_seen:
+            rounds_seen.add(tree['round'])
+            invalid+=[changed(at+3,second[at+3]^1),changed(at+4*tree['queries']-1,second[at+4*tree['queries']-1]^1)]
+            at+=4*tree['queries']
+        invalid+=[changed(at,second[at]^1),changed(at+32,second[at+32]^1)]
+        at+=32*(1+tree['queries'])
+        invalid.append(changed(at-1,second[at-1]^1))
+    assert at==orders
+    at=siblings_at
+    for tree in dfs_shape['trees']:
+        invalid.append(changed(at,second[at]^1))
+        at+=32*tree['siblings']
+        invalid.append(changed(at-1,second[at-1]^1))
+    assert at==len(second) and all(bad!=second for bad in invalid)
+    for i,bad in enumerate(invalid):(a.build/f'split-invalid-{i}.bin').write_bytes(bad)
+    added='''
+    function mine(bytes memory second) private view returns(bytes memory){
+        bytes20 sender=bytes20(address(this));
+        for(uint256 i;i<20;++i)second[38+i]=sender[i];
+        return second;
+    }
+    /// A second packet is refused by a false result or by a revert.
+    function refused(bytes32 key,bytes memory wire,bytes32 output) private view returns(bool){
+        (bool ok,bytes memory result)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(key,wire,output)));
+        return !ok ? result.length>0 : !abi.decode(result,(bool));
+    }
+    function testTwoTransactionsCompleteProof() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1.bin"));
+        bytes memory second=mine(vm.readFileBinary(string.concat(build,"/split-2.bin")));
+        require(first.length<131072-1024 && second.length<131072-1024,"a packet does not fit a transaction");
+        require(refused(programVKey,second,digest),"accepted before the first transaction");
+        uint256 gas=gasleft();nativeVerifier.prepare(programVKey,first,digest);emit log_named_uint("prepare gas",gas-gasleft());
+        bytes32 claims=vm.parseJsonBytes32(vm.readFile(string.concat(build,"/split.json")),".claims");
+        require(nativeVerifier.prepared(address(this))==keccak256(abi.encode(programVKey,digest,claims)),"what the first transaction left");
+        gas=gasleft();require(nativeVerifier.verify(programVKey,second,digest),"second transaction");emit log_named_uint("second gas",gas-gasleft());
+        require(nativeVerifier.verify(programVKey,second,digest),"a result is not used up");
+        require(refused(programVKey,second,bytes32(uint256(digest)^1)),"another output accepted");
+        require(refused(bytes32(uint256(programVKey)^1),second,digest),"another program key accepted");
+        second[57]^=0x01;
+        require(refused(programVKey,second,digest),"the result of another sender accepted");
+    }
+    function testTwoTransactionsSecondPacketMutationsRejected() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        nativeVerifier.prepare(programVKey,vm.readFileBinary(string.concat(build,"/split-1.bin")),digest);
+        require(nativeVerifier.verify(programVKey,mine(vm.readFileBinary(string.concat(build,"/split-2.bin"))),digest),"second transaction");
+        for(uint256 i;i<INVALID_COUNT;++i)
+            require(refused(programVKey,mine(vm.readFileBinary(string.concat(build,"/split-invalid-",vm.toString(i),".bin"))),digest),vm.toString(i));
+    }
+    function testTwoTransactionsPacketsOnlyWhereTheyBelong() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1.bin"));
+        bytes memory second=mine(vm.readFileBinary(string.concat(build,"/split-2.bin")));
+        rejectNative(first,digest);
+        bytes[4] memory others=[packet,vm.readFileBinary(string.concat(build,"/dfs.bin")),second,bytes.concat(first,bytes32(0))];
+        bool ok;bytes memory error;
+        for(uint256 i;i<others.length;++i){
+            (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,others[i],digest)));
+            require(!ok && error.length>0,"prepare took another packet");
+        }
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,first,bytes32(uint256(digest)^1))));
+        require(!ok && error.length>0,"prepare took another output");
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(bytes32(uint256(programVKey)^1),first,digest)));
+        require(!ok && error.length>0,"prepare took another program key");
+        first[first.length-1]^=0x01;
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,first,digest)));
+        require(!ok && error.length>0,"prepare took a changed hash");
+        require(nativeVerifier.prepared(address(this))==bytes32(0),"a refused first transaction left a result");
+    }
+'''.replace('INVALID_COUNT',str(len(invalid)))
     end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
 (tests/'NativeTerminal.t.sol').write_text(native_test+extra_contracts)
 if manifest.get('packed_canonical'):

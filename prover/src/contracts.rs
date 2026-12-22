@@ -104,6 +104,11 @@ sol! {
     #[sol(rpc)]
     interface IShrinkVerifier {
         function VERIFIER_HASH() external view returns (bytes32);
+        /// The first of the two transactions of a proof: everything but the
+        /// Merkle walks, whose claims it keeps for its sender.
+        function prepare(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) external;
+        /// What the last `prepare` of `sender` kept.
+        function prepared(address sender) external view returns (bytes32);
     }
 
     /// Metis `contracts/dev/l1/DevelopmentProofFixtures.sol`: as a Ziren

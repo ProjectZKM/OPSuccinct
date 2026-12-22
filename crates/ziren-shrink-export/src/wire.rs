@@ -229,6 +229,26 @@ impl Profile {
         )
     }
 
+    /// The two packets of `proof` for two transactions
+    /// ([`crate::depth_first::split`]), from the same indices.
+    pub fn encode_split(
+        &self,
+        proof: &ShardProof<SC>,
+        indices: &[Vec<usize>],
+    ) -> Result<crate::depth_first::Split> {
+        ensure(
+            self.mode == Mode::Raw,
+            "the two packets are written from the raw one",
+        )?;
+        crate::depth_first::split(
+            &self.encode(proof)?,
+            self.field_count,
+            self.digest_references,
+            &self.leaves,
+            indices,
+        )
+    }
+
     /// Strict canonical decode. Bounds come exclusively from the trusted
     /// profile. Re-encoding rejects unused nodes, alternative dictionaries,
     /// aliases, trailing bytes and alternate DAG representations.

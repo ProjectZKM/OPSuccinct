@@ -27,7 +27,7 @@ use crate::{
     },
     l1::{Indexer, published},
     metis_rpc::{MetisRpc, ReplayConfig},
-    proving::{AggregationMode, Backend, Elfs, Prover, Sub, onchain_proof},
+    proving::{AggregationMode, Backend, Elfs, Prover, ShrinkPacket, Sub, onchain_proof},
 };
 use alloy::{
     network::EthereumWallet,
@@ -39,6 +39,7 @@ use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, bail, ensure};
 use metis_aggregation::aggregate;
 use metis_range::{RollupConfig, Schedule};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -98,12 +99,15 @@ pub struct Service {
     sender_address: Address,
     /// The `acceptRange` sent and not yet seen mined.
     sent: Option<Sent>,
+    /// Shrink mode: the `prepare` sent and not yet seen mined, the first of
+    /// the two transactions of a proof.
+    preparing: Option<Sent>,
     /// The Batch last reported as advancing more heights than one settlement
     /// may, so that it is reported once and not in every loop.
     oversized: Option<B256>,
 }
 
-/// An `acceptRange` sent and not yet seen mined.
+/// An `acceptRange`, or the `prepare` before it, sent and not yet seen mined.
 struct Sent {
     /// The aggregation request it settles.
     request: i64,
@@ -361,6 +365,7 @@ impl Service {
             unrecorded: Vec::new(),
             sender_address,
             sent: None,
+            preparing: None,
             oversized: None,
         })
     }
@@ -785,10 +790,7 @@ impl Service {
         if ctx.config.aggregation_mode != AggregationMode::Shrink {
             return Ok(None);
         }
-        let address = match ctx.config.shrink_verifier {
-            Some(address) => address,
-            None => range_verifier(ctx).await?,
-        };
+        let address = self.shrink_verifier().await?;
         let verifier = IShrinkVerifier::new(address, &ctx.l1);
         let hint =
             "no shrink verifier answers there: set SHRINK_VERIFIER when rangeVerifier is a gateway";
@@ -798,6 +800,123 @@ impl Service {
             .await
             .with_context(|| format!("VERIFIER_HASH() of {address}: {hint}"))?;
         Ok(Some(hash[..4].try_into().expect("four bytes")))
+    }
+
+    /// The shrink verifier: `SHRINK_VERIFIER`, or the settlement's verifier.
+    async fn shrink_verifier(&self) -> Result<Address> {
+        match self.ctx.config.shrink_verifier {
+            Some(address) => Ok(address),
+            None => range_verifier(&self.ctx).await,
+        }
+    }
+
+    /// The nonce and fees of a transaction sent now, and the transactions it
+    /// replaces. They are set once and kept: a transaction that is not mined
+    /// in time is replaced under its own nonce, at higher fees, so that two
+    /// of one purpose are never both mined.
+    async fn nonce_and_fees(
+        &self,
+        earlier: Option<Sent>,
+        what: &str,
+    ) -> Result<(u64, u128, u128, Vec<B256>)> {
+        let estimate = self.sender.estimate_eip1559_fees().await?;
+        Ok(match earlier {
+            Some(sent) => {
+                warn!(
+                    id = sent.request,
+                    nonce = sent.nonce,
+                    "{what} was not mined; replacing it at higher fees"
+                );
+                (
+                    sent.nonce,
+                    replacement_fee(sent.max_fee, estimate.max_fee_per_gas),
+                    replacement_fee(sent.priority_fee, estimate.max_priority_fee_per_gas),
+                    sent.transactions,
+                )
+            }
+            None => (
+                self.sender
+                    .get_transaction_count(self.sender_address)
+                    .pending()
+                    .await?,
+                estimate.max_fee_per_gas,
+                estimate.max_priority_fee_per_gas,
+                Vec::new(),
+            ),
+        })
+    }
+
+    /// Shrink mode: whether the verifier holds, for this sender, what the
+    /// first packet of the stored proof leaves, so that `acceptRange` can
+    /// pass on the second. One transaction of a public node does not hold
+    /// the proof, so the first packet goes to `prepare` of the verifier,
+    /// which is sent here and waited for, one look per loop.
+    async fn prepared(&mut self, request: i64, stored: &[u8], values: &[u8]) -> Result<bool> {
+        let ctx = self.ctx.clone();
+        let packet: ShrinkPacket = bincode::deserialize(stored)?;
+        let key = self.commitments.aggregation_vkey;
+        let expected = packet.prepared(key, values);
+        let verifier = IShrinkVerifier::new(self.shrink_verifier().await?, &self.sender);
+        if verifier.prepared(self.sender_address).call().await? == expected {
+            self.preparing = None;
+            return Ok(true);
+        }
+        match &self.preparing {
+            Some(sent) => {
+                for &tx in &sent.transactions {
+                    let Some(receipt) = ctx.l1.get_transaction_receipt(tx).await? else {
+                        continue;
+                    };
+                    self.preparing = None;
+                    ensure!(receipt.status(), "prepare reverted: {tx}");
+                    // Mined since the look above: the next loop sees it kept.
+                    return Ok(false);
+                }
+                if sent.at.elapsed() < SENT_TIMEOUT {
+                    return Ok(false);
+                }
+            }
+            // After a restart a `prepare` may still be on its way. It costs
+            // most of a block's gas, so it is not sent twice.
+            None => {
+                let count = |pending: bool| {
+                    let count = self.sender.get_transaction_count(self.sender_address);
+                    if pending { count.pending() } else { count }
+                };
+                if count(true).await? > count(false).await? {
+                    return Ok(false);
+                }
+            }
+        }
+        let output = <[u8; 32]>::from(Sha256::digest(values));
+        let call = verifier.prepare(key, Bytes::from(packet.first), output.into());
+        call.call().await.context("prepare would revert")?;
+        let earlier = self.preparing.take();
+        let (nonce, max_fee, priority_fee, mut transactions) =
+            self.nonce_and_fees(earlier, "prepare").await?;
+        let sent = call
+            .nonce(nonce)
+            .max_fee_per_gas(max_fee)
+            .max_priority_fee_per_gas(priority_fee)
+            .send()
+            .await
+            .context("send prepare");
+        // A replacement that was refused leaves the earlier ones waited for.
+        if let Ok(pending) = &sent {
+            info!(id = request, tx = %pending.tx_hash(), nonce, "prepare sent");
+            transactions.push(*pending.tx_hash());
+        }
+        if !transactions.is_empty() {
+            self.preparing = Some(Sent {
+                request,
+                transactions,
+                nonce,
+                max_fee,
+                priority_fee,
+                at: Instant::now(),
+            });
+        }
+        sent.map(|_| false)
     }
 
     /// Submit the finished aggregation that starts at the Accepted cursor.
@@ -891,8 +1010,19 @@ impl Service {
                     .as_deref()
                     .context("aggregation without proof")?;
                 let selector = self.shrink_selector().await?;
-                match onchain_proof(stored, ctx.config.aggregation_mode, selector) {
-                    Ok(proof) => Bytes::from(proof),
+                let mode = ctx.config.aggregation_mode;
+                match onchain_proof(stored, mode, selector, self.sender_address) {
+                    // A shrink proof goes in two transactions: these bytes
+                    // are its second packet, which the verifier takes once
+                    // it holds what the first leaves.
+                    Ok(proof) => {
+                        if mode == AggregationMode::Shrink
+                            && !self.prepared(request.id, stored, &values).await?
+                        {
+                            return Ok(());
+                        }
+                        Bytes::from(proof)
+                    }
                     // Proved before a restart in another mode: this verifier
                     // route cannot take it. Without the request the Batches
                     // are asked for again, in this mode.
@@ -916,34 +1046,9 @@ impl Service {
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
         let call = contract.acceptRange(claim, proof);
         call.call().await.context("acceptRange would revert")?;
-        // The nonce and fees are set here and kept: a transaction that is not
-        // mined in time is replaced under its own nonce, at higher fees, so
-        // that two settlements of one range are never both mined.
-        let estimate = self.sender.estimate_eip1559_fees().await?;
-        let (nonce, max_fee, priority_fee, mut transactions) = match self.sent.take() {
-            Some(sent) => {
-                warn!(
-                    id = sent.request,
-                    nonce = sent.nonce,
-                    "acceptRange was not mined; replacing it at higher fees"
-                );
-                (
-                    sent.nonce,
-                    replacement_fee(sent.max_fee, estimate.max_fee_per_gas),
-                    replacement_fee(sent.priority_fee, estimate.max_priority_fee_per_gas),
-                    sent.transactions,
-                )
-            }
-            None => (
-                self.sender
-                    .get_transaction_count(self.sender_address)
-                    .pending()
-                    .await?,
-                estimate.max_fee_per_gas,
-                estimate.max_priority_fee_per_gas,
-                Vec::new(),
-            ),
-        };
+        let earlier = self.sent.take();
+        let (nonce, max_fee, priority_fee, mut transactions) =
+            self.nonce_and_fees(earlier, "acceptRange").await?;
         let sent = call
             .nonce(nonce)
             .max_fee_per_gas(max_fee)

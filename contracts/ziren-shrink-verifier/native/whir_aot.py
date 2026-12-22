@@ -135,8 +135,24 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
         hint_words = (2 * sum(hint_counts) + 31) // 32
         hint_base = hashes_at + 32 * (first_path + 1)
         hint_at = [hint_base + 2 * sum(hint_counts[:r]) for r in range(len(hint_counts))]
+    # A mode-5 packet is the first of two transactions: it has no multiproofs.
+    # The tail then does everything but the walks, and returns the hash of
+    # what they would check, the claims: per round the query indices, and per
+    # tree its root and the leaf hashes. `verifyQueries` walks the multiproofs
+    # of the second transaction against the same words.
+    split = getattr(c, 'split_merkle', False)
+    assert dfs or not split, 'the second transaction carries depth-first multiproofs'
+    trees = []  # per tree: round, queries, height, memory offsets of its claims
+    if split:
+        claims_at = free_memory
+        claims_words = sum(hint_counts) + len(roots) * (1 + hint_counts[0]) + sum(1 + n for n in hint_counts[1:])
+        free_memory += 32 * claims_words
+        claims_cursor = claims_at
+        round_claims = {}  # round -> memory offset of its indices
 
     emit(f'mstore(0x40,memoryguard({free_memory}))')
+    if split:
+        emit(f'if eq(shr(224,calldataload(0)),{selector("verifyQueries(bytes)")}) {{ verifyQueries() }}')
     # ABI: verifyContext(bytes context,address closingModule)
     emit(f'if iszero(eq(shr(224,calldataload(0)),{selector("verifyContext(bytes,address)")})) {{ revert(0,0) }}')
     emit(f'if iszero(eq(calldataload(4),64)) {{ revert(0,0) }}')
@@ -216,12 +232,28 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
             return
         n = len(places)
         assert n < 256 and height < 32
-        emit(f'switch dfsMode case 0 {{ {paths} }} default {{')
+        if split:
+            nonlocal claims_cursor
+            claimed = []
+            if order:
+                round_claims[len(round_claims)] = claims_cursor
+                claimed.append(f'mcopy({claims_cursor},{indices_at},{32 * n})')
+                claims_cursor += 32 * n
+            claimed.append(f'mstore({claims_cursor},{root_expr})')
+            claimed.append(f'dfsLeaves({f0},{fs},{4 * rows * width},{n}) mcopy({claims_cursor + 32},{leaf_hashes_at},{32 * n})')
+            trees.append({'round': len(round_claims) - 1, 'queries': n, 'height': height, 'first': order,
+                          'indices': round_claims[len(round_claims) - 1], 'root': claims_cursor})
+            claims_cursor += 32 * (1 + n)
+            emit(f'switch byte(5,calldataload({packet})) case 4 {{')
+        else:
+            emit(f'switch dfsMode case 0 {{ {paths} }} default {{')
         if order:
             emit(f'dfsOrder({hint},{n},{height})')
         emit(f'dfsLeaves({f0},{fs},{4 * rows * width},{n})')
         emit(f'{{ let top:=0 dfsPtr, top := dfsWalk({n},dfsPtr) if iszero(eq(top,{root_expr})) {{ fail({whir_error}) }} }}')
         emit('}')
+        if split:
+            emit(f'case 5 {{ {" ".join(claimed)} }} default {{ {paths} }}')
 
     def call_domain_powers(log, count, src, dst):
         emit(f'''{{ let buffer:=mload(0x40)
@@ -422,6 +454,9 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
     emit(f'''if iszero(staticcall(gas(),closing,buffer,{size},0,32)) {{ returndatacopy(buffer,0,returndatasize()) revert(buffer,returndatasize()) }}
       if iszero(eq(returndatasize(),32)) {{ revert(0,0) }}
       if iszero(eq(mload(0),compress(claim))) {{ mstore(0,shl(224,{whir_error})) mstore(4,5) revert(0,36) }} }}''')
+    if split:
+        assert claims_cursor == claims_at + 32 * claims_words and len(round_claims) == len(hint_counts)
+        emit(f'if eq(byte(5,calldataload({packet})),5) {{ mstore(0,keccak256({claims_at},{32 * claims_words})) return(0,32) }}')
     emit('mstore(0,1) return(0,32)')
 
     def walker(height):
@@ -519,6 +554,42 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
             sp:=add(sp,64)
             pending:=top
         }}
+    }}'''
+    if split:
+        # verifyQueries(bytes): per round its indices, four bytes each, and
+        # per tree of the round its root and leaf hashes; then the sorted
+        # orders and the siblings of a mode-4 packet. The claims are expanded
+        # to the words the first transaction hashed.
+        lines = []
+        src = 68
+        for r, count in enumerate(hint_counts):
+            lines.append(f'for {{ let q:=0 }} lt(q,{count}) {{ q:=add(q,1) }} {{ mstore(add({round_claims[r]},shl(5,q)),shr(224,calldataload(add({src},shl(2,q))))) }}')
+            src += 4 * count
+            for tree in trees:
+                if tree['round'] == r:
+                    lines.append(f'calldatacopy({tree["root"]},{src},{32 * (1 + count)})')
+                    src += 32 * (1 + count)
+        orders = src
+        fixed = orders + 32 * hint_words - 68
+        if hint_pad:
+            lines.append(f'if and(calldataload({orders + 32 * hint_words - 32}),{(1 << (8 * hint_pad)) - 1}) {{ fail({whir_error}) }}')
+        lines.append(f'let ptr:={orders + 32 * hint_words} let top:=0')
+        for tree in trees:
+            count = tree['queries']
+            if tree['first']:
+                lines.append(f'mcopy({indices_at},{tree["indices"]},{32 * count})')
+                lines.append(f'dfsOrder({orders + 2 * sum(hint_counts[:tree["round"]])},{count},{tree["height"]})')
+            lines.append(f'mcopy({leaf_hashes_at},{tree["root"] + 32},{32 * count})')
+            lines.append(f'ptr, top := dfsWalk({count},ptr) if iszero(eq(top,mload({tree["root"]}))) {{ fail({whir_error}) }}')
+        merkle += f'''
+    function verifyQueries() {{
+        if iszero(eq(calldataload(4),32)) {{ revert(0,0) }}
+        let length:=calldataload(36)
+        if or(lt(length,{fixed}),and(sub(length,{fixed}),31)) {{ fail({whir_error}) }}
+        if iszero(eq(calldatasize(),add(68,length))) {{ revert(0,0) }}
+        {chr(10).join('        ' + line for line in lines).strip()}
+        if iszero(eq(ptr,calldatasize())) {{ fail({whir_error}) }}
+        mstore(0,keccak256({claims_at},{32 * claims_words})) return(0,32)
     }}'''
     body = '\n'.join(out)
     return f'''object "CompiledWhirVerifier" {{

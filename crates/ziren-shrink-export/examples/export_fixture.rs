@@ -1,7 +1,8 @@
 //! Prove a guest with the pinned Ziren (or replay a saved proof) and export a
 //! complete verifier fixture: `machine/` (trusted metadata and markers),
-//! `raw.bin` (profile-encoded proof), `depth-first.bin` (the packet the prover
-//! service submits) and `statement.json`.
+//! `raw.bin` (profile-encoded proof), `depth-first.bin` (the proof as one
+//! packet), `first.bin` and `second.bin` (the two packets the prover service
+//! submits, the second with a zero sender) and `statement.json`.
 //!
 //! The trusted verifier data is derived from the proof's own key, which is
 //! only acceptable for local reproduction. Production exports must use the
@@ -198,11 +199,20 @@ fn main() -> anyhow::Result<ExitCode> {
         write_variant(&out, name, &shrink, mode, variant_derived)?;
     }
 
-    // What the prover service submits: the raw packet with one Merkle
-    // multiproof per oracle.
+    // The raw packet with one Merkle multiproof per oracle, and what the
+    // prover service submits: the same in two packets.
     let depth_first = profile.encode_depth_first(&shrink.proof, &query_indices)?;
     std::fs::write(out.join("depth-first.bin"), &depth_first)?;
     eprintln!("depth-first packet: {} bytes", depth_first.len());
+    let split = profile.encode_split(&shrink.proof, &query_indices)?;
+    std::fs::write(out.join("first.bin"), &split.first)?;
+    std::fs::write(out.join("second.bin"), &split.second)?;
+    eprintln!(
+        "two packets: {} and {} bytes, claims 0x{}",
+        split.first.len(),
+        split.second.len(),
+        hex::encode(split.claims)
+    );
     eprintln!(
         "exported {} packet bytes ({} fields, {} hashes) to {} in {:?}",
         packet.len(),

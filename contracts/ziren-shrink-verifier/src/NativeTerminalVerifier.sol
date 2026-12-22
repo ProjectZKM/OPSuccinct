@@ -22,6 +22,10 @@ abstract contract NativeTerminalVerifier {
     /// recursion root: one per Ziren version and build. The application is
     /// not part of it: it is `programVKey` of each call.
     bytes32 public immutable VERIFIER_HASH;
+    /// What the last `prepare` of each sender left for the second
+    /// transaction: a hash of the program key, the output digest and the
+    /// Merkle claims of the proof it verified.
+    mapping(address => bytes32) public prepared;
     error InvalidKernel(uint256 index);
     error InvalidRegisterUpdate(uint256 offset);
     error InvalidPacket();
@@ -66,6 +70,25 @@ abstract contract NativeTerminalVerifier {
     function _maxReturnLength() internal pure virtual returns (uint256);
     function _finish(bytes memory context) internal view virtual returns (bool);
 
+    /// `_finish` of a first packet: everything but the Merkle walks. Returns
+    /// the hash of what the walks have to check.
+    function _finishFirstPart(bytes memory) internal view virtual returns (bytes32) {
+        revert InvalidPacket();
+    }
+
+    /// Walks the multiproofs of a second packet. Returns the sender it names
+    /// and the hash of the claims they were checked against.
+    function _verifyQueries(bytes calldata) internal view virtual returns (address, bytes32) {
+        revert InvalidPacket();
+    }
+
+    /// 1 for the first packet of a proof sent in two transactions (mode
+    /// byte 5), 2 for the second (mode byte 6), 0 for a whole proof.
+    function _part(bytes calldata wire) private pure returns (uint256) {
+        if (wire.length < 6) return 0;
+        return wire[5] == 0x05 ? 1 : wire[5] == 0x06 ? 2 : 0;
+    }
+
     /// Reverts with `WrongProgramVKey` unless the proof decoded into
     /// `context` is of the program `programVKey` (Ziren `vk.bytes32()`): the
     /// key's eight field elements are the application key among the proof's
@@ -94,14 +117,43 @@ abstract contract NativeTerminalVerifier {
     }
 
     /// Whether `wire` proves that the program `programVKey` committed the
-    /// public values of digest `outputDigest`.
+    /// public values of digest `outputDigest`. `wire` is a whole proof, or
+    /// the second packet of one whose first packet its sender gave `prepare`.
     function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest)
         public
         view
         virtual
         returns (bool)
     {
-        bytes memory context = _initialize(wire, outputDigest);
+        uint256 part = _part(wire);
+        if (part == 1) revert InvalidPacket();
+        if (part == 2) {
+            (address sender, bytes32 claims) = _verifyQueries(wire);
+            return prepared[sender] == keccak256(abi.encode(programVKey, outputDigest, claims));
+        }
+        return _finish(_execute(programVKey, wire, outputDigest));
+    }
+
+    /// The first of two transactions for a proof too large for one. `wire`
+    /// holds every field element and the hashes outside the Merkle paths.
+    /// Everything is verified here but the Merkle walks; what they have to
+    /// check is kept for the sender, in place of what it prepared before.
+    /// The second packet then goes to `verifyProof`. Anyone may call this: a
+    /// result is of a proof that passed, and it is bound to the statement.
+    function prepare(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) external {
+        if (_part(wire) != 1) revert InvalidPacket();
+        bytes32 claims = _finishFirstPart(_execute(programVKey, wire, outputDigest));
+        prepared[msg.sender] = keccak256(abi.encode(programVKey, outputDigest, claims));
+    }
+
+    /// Runs every kernel over the proof decoded from `wire`.
+    function _execute(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest)
+        internal
+        view
+        virtual
+        returns (bytes memory context)
+    {
+        context = _initialize(wire, outputDigest);
         _bindProgram(context, programVKey);
         uint256 registers = _prefixLength() - 320;
         bytes memory updates = new bytes(_maxReturnLength());
@@ -145,6 +197,5 @@ abstract contract NativeTerminalVerifier {
                 }
             }
         }
-        return _finish(context);
     }
 }

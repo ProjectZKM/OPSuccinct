@@ -506,6 +506,39 @@ class NativeCompilerTests(unittest.TestCase):
         bad=bytearray(raw);bad[at]^=1
         with self.assertRaisesRegex(ValueError,'root differs'):dfs_transport.encode(m,self.manifest,c,bytes(bad),output)
 
+    def test_two_packets_are_the_depth_first_packet_and_its_claims(self):
+        import dfs_transport
+        from reference import kh
+        c=self.compiler;nf=c.meta['field_count'];hashes_at=38+4*nf
+        raw=(FIXTURE/'raw.bin').read_bytes()
+        output=bytes.fromhex(json.loads((FIXTURE/'compiled/statement.json').read_text())['output_digest'][2:])
+        cfg,roots,_,_,proof=parse(c.tail)
+        packet,shape=dfs_transport.encode(m,self.manifest,c,raw,output)
+        sender=bytes(range(1,21))
+        first,second,claims=dfs_transport.split(m,self.manifest,c,raw,output,sender)
+        _,_,kept=m.dfs_path_layout(c)
+        stream=hashes_at+32*sum(n for _,n in kept)
+        self.assertEqual(first,packet[:5]+b'\x05'+packet[6:stream])
+        self.assertEqual(second[:58],packet[:5]+b'\x06'+packet[6:38]+sender)
+        self.assertLess(max(len(first),len(second)),131072-1024)
+        # The claims: per round the indices, and per tree its root and leaf hashes.
+        indices=dfs_transport.query_indices(c,self.manifest,raw,output)
+        at=58;words=b''
+        for r,leaves in enumerate(proof['openings']):
+            self.assertEqual([int.from_bytes(second[at+4*q:at+4*q+4],'big') for q in range(len(indices[r]))],indices[r])
+            words+=b''.join(i.to_bytes(32,'big') for i in indices[r]);at+=4*len(indices[r])
+            trees=[(leaves[k::len(roots)],roots[k]) for k in range(len(roots))] if r==0 else [(leaves,proof['roots'][r-1])]
+            for group,root in trees:
+                slot=hashes_at+32*(root&0x0fffffff)
+                self.assertEqual(second[at:at+32],raw[slot:slot+32])
+                for q,leaf in enumerate(group):
+                    refs=[v for row in leaf['values'] for v in row];start=38+4*(refs[0]&0x0fffffff)
+                    self.assertEqual(second[at+32*(1+q):at+32*(2+q)],kh(raw[start:start+4*len(refs)]))
+                words+=second[at:at+32*(1+len(group))];at+=32*(1+len(group))
+        self.assertEqual(second[at:],packet[stream:])
+        self.assertEqual(claims,kh(words))
+        with self.assertRaisesRegex(ValueError,'address'):dfs_transport.split(m,self.manifest,c,raw,output,sender[:19])
+
     def test_hash_transport_reconstructs_every_original_byte(self):
         c=self.compiler
         raw=(FIXTURE/'raw.bin').read_bytes()

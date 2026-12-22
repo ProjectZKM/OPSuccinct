@@ -334,16 +334,24 @@ Groth16 or PLONK:
    a compressed proof, which the service shrinks in its own process, on its
    CPUs. Every way makes the same proof.
 2. The service verifies the shrink proof natively.
-3. It encodes the proof as a depth-first packet of its wire profile, with
-   derived sumchecks, and stores it. That is the raw packet with one Merkle
-   multiproof for each queried oracle in place of a path for each query,
-   written from the query indices the native verification sampled.
-4. `acceptRange` gets the four selector bytes of the shrink verifier
-   followed by the packet. The selector is the start of the verifier's
+3. It encodes the proof as the two packets of its wire profile, with
+   derived sumchecks, and stores them. Together they are the raw packet
+   with one Merkle multiproof for each queried oracle in place of a path
+   for each query, written from the query indices the native verification
+   sampled. One transaction of a public node does not hold the proof: its
+   pool takes 131,072 bytes, and the proof in one packet is 204,126.
+4. The first packet (about 91 KB) goes to `prepare` of the shrink verifier,
+   from the address that sends `acceptRange`. The verifier checks
+   everything but the Merkle walks and keeps a hash for that address. The
+   service sends it when the verifier does not hold that hash, and goes on
+   when it does.
+5. `acceptRange` gets the four selector bytes of the shrink verifier
+   followed by the second packet (about 121 KB), which names the sender of
+   the first. The selector is the start of the verifier's
    `VERIFIER_HASH()`, which differs with the Ziren version and the build,
    so the service reads it from the verifier when it sends: from
    `rangeVerifier`, or from `SHRINK_VERIFIER` when `rangeVerifier` is a
-   gateway.
+   gateway. `prepare` goes to the same address.
 
 The settlement's `rangeVerifier` must reach a shrink verifier built for
 the service's Ziren version: directly, or through a `ZKMVerifierGateway`
@@ -366,6 +374,15 @@ verifier is deployed and reached, the service finds no verifier to read the
 selector from, or `acceptRange` would revert, and it sends nothing; the proof
 stays stored and the service tries again on every pass of its loop.
 
+- The verifier must be built to take a proof in two transactions
+  (`split-merkle`, which `scripts/build-native.py` sets). An older one
+  refuses `prepare`, and the service sends nothing.
+- A `prepare` that is not mined in ten minutes is replaced at higher fees,
+  as `acceptRange` is. After a restart the service does not send one while
+  a transaction of its address is pending: it uses most of a block's gas.
+- The two transactions were measured on a local node
+  ([figures](../contracts/ziren-shrink-verifier/README.md#two-transactions)).
+  The service has not yet sent them in a run.
 - A GPU server with the device compact shrink made an aggregation proof and
   shrank it in 14 s, and the packet is 204,126 bytes
   ([run](e2e.md#the-shrink-mode-of-the-service)). An older server proves the

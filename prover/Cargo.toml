@@ -41,6 +41,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { workspace = true, features = ["std"] }
 alloy-rlp = "0.3"
 serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono", "runtime-tokio", "tls-rustls", "migrate", "macros", "json"] }
 ssz = { package = "ethereum_ssz", version = "0.10" }
 tokio = { version = "1", features = ["full"] }

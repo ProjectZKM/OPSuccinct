@@ -26,6 +26,7 @@ def main():
     ap.add_argument('--skip-checkpoints',action='store_true')
     ap.add_argument('--profile-whir',action='store_true',help='also measure the auxiliary PCS using the checked intermediate context')
     ap.add_argument('--dfs-merkle',action='store_true',help='measure mode-4 packets: one depth-first Merkle multiproof per WHIR tree')
+    ap.add_argument('--split-merkle',action='store_true',help='also send the proof in two transactions: a mode-5 packet to prepare, then a mode-6 packet with the multiproofs')
     ap.add_argument('--hash-dictionary',action='store_true',help='measure lossless full-hash dictionary transport; checkpoints still use the original raw packet')
     ap.add_argument('--zero-runs',action='store_true',help='measure lossless mode-3 field zero runs plus the full-hash dictionary')
     ap.add_argument('--zero-run-minimum',type=int,default=8,help='encoder-only minimum zero fields per run (default 8)')
@@ -82,6 +83,7 @@ def main():
     manifest=json.loads((a.build/'native.json').read_text())
     if a.zero_runs and not manifest.get('zero_run_fields'):ap.error('selected build does not accept mode-3 field runs')
     if a.dfs_merkle and not manifest.get('dfs_merkle'):ap.error('selected build does not accept mode-4 packets')
+    if a.split_merkle and not manifest.get('split_merkle'):ap.error('selected build does not accept a proof in two transactions')
     assert manifest['context_abi'] in ('sparse-register-updates-v1','dense-register-results-v2'),'unknown native context ABI'
     old_program=(a.fixtures/'compiled/program.bin').read_bytes()
     assert manifest['source_program_hash']=='0x'+kh(old_program).hex()
@@ -276,6 +278,27 @@ def main():
         'local_eth_call_seconds':seconds,'eip7825_cap':cap,'receipt_gas_below_cap':gas<=cap,
         'fits_mainnet_transaction':a.capped_osaka and gas<=cap,
         'times_transaction_cap':gas/16777216,'entry_address':root,'whir_address':tail,'transaction_hash':receipt['transactionHash']}
+    if a.split_merkle:
+        import dfs_transport
+        module,approved,approved_compiler=dfs_transport.load(a.fixtures)
+        first,second,claims=dfs_transport.split(module,approved,approved_compiler,packet,output,bytes.fromhex(account[2:]))
+        def entry(signature,wire):
+            return kh(signature)[:4]+program_vkey+word(96)+output+word(len(wire))+wire+bytes((-len(wire))%32)
+        prepare=entry(b'prepare(bytes32,bytes,bytes32)',first)
+        verify=entry(b'verify(bytes32,bytes,bytes32)',second)
+        assert call(root,verify)==word(0),'the second packet was accepted before the first'
+        first_receipt=send(prepare,root,verification_gas)
+        kept=call(root,kh(b'prepared(address)')[:4]+word(int(account,16)))
+        assert kept==kh(program_vkey+output+claims),'what the first transaction left'
+        assert call(root,verify)==word(1),'the second packet was refused'
+        second_receipt=send(verify,root,verification_gas)
+        def transaction(wire,data,receipt):
+            tokens=data.count(0)+4*(len(data)-data.count(0));used=int(receipt['gasUsed'],16)
+            return {'packet_bytes':len(wire),'abi_calldata_bytes':len(data),'transaction_gas':used,
+                'ordinary_calldata_gas':4*tokens,'eip7623_floor':21000+10*tokens,'execution_gas':used-21000-4*tokens,
+                'transaction_hash':receipt['transactionHash']}
+        report['two_transactions']={'scope':'prepare, then verify of the second packet sent as a transaction; a settlement calls verifyProof inside acceptRange',
+            'first':transaction(first,prepare,first_receipt),'second':transaction(second,verify,second_receipt),'claims':'0x'+claims.hex()}
     report['external_creation_transactions']=len(addresses)+2+int(bool(closing))
     report['total_contracts']=report['external_creation_transactions']+int(table_runtime_bytes is not None)
     if manifest.get('proof_cache_module'):

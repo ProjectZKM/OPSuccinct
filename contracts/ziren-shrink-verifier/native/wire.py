@@ -137,8 +137,8 @@ def dense_driver_source(layouts, registers):
             if iszero(eq(returned,{288+32*len(writes)})) {{ invalidFrame(i) }}
             {copies}
         }}''')
-    return f'''function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) public view override returns (bool) {{
-        bytes memory context = _initialize(wire, outputDigest);
+    return f'''function _execute(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) internal view override returns (bytes memory context) {{
+        context = _initialize(wire, outputDigest);
         _bindProgram(context, programVKey);
         bytes memory addresses = new bytes(20*kernelCount);
         address table = kernelTable;
@@ -161,7 +161,6 @@ def dense_driver_source(layouts, registers):
                 returndatacopy(add(state,{32*registers}),0,288)
             }}
         }}
-        return _finish(context);
     }}'''
 
 

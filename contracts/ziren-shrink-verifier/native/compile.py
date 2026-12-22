@@ -890,6 +890,62 @@ def dfs_entry(source,c):
     return source.replace(before,after,1)
 
 
+def split_entry(source,c):
+    """Also accept a proof in two transactions: `prepare`, then `verifyProof`.
+
+    A mode-5 packet is a mode-4 packet without its stream. The tail returns
+    the hash of the Merkle claims in place of walking them. A mode-6 packet
+    names the sender of the first and carries the claims and the stream; the
+    tail walks it and returns the same hash.
+    """
+    nf=c.meta['field_count'];first,count,runs=dfs_path_layout(c)
+    fixed=38+4*nf+32*sum(n for _,n in runs)
+    modes=[line for line in source.splitlines() if line.strip().startswith('if(wire[5]!=0x00 && wire[5]!=0x02')]
+    assert len(modes)==1 and modes[0].endswith(') revert InvalidPacket();')
+    source=source.replace(modes[0],modes[0].removesuffix(') revert InvalidPacket();')+' && wire[5]!=0x05) revert InvalidPacket();',1)
+    before=f'if(wire[5]==0x00 && wire.length!={c.wire_bytes}) revert InvalidPacket();'
+    assert source.count(before)==1
+    source=source.replace(before,before+f'\n   if(wire[5]==0x05 && wire.length!={fixed}) revert InvalidPacket();',1)
+    before=f'if iszero(byte(5,calldataload(wire.offset))) {{ calldatacopy(add(at,{c.packet}),wire.offset,wire.length) }}'
+    assert source.count(before)==1
+    hashes=c.packet+38+4*nf
+    copies=[f'calldatacopy(add(at,{c.packet}),wire.offset,{38+4*nf})']
+    w=0
+    for slot,n in runs:
+        copies.append(f'calldatacopy(add(at,{hashes+32*slot}),add(wire.offset,{38+4*nf+32*w}),{32*n})');w+=n
+    source=source.replace(before,before+'\n     if eq(byte(5,calldataload(wire.offset)),5) { '+' '.join(copies)+' }',1)
+    start=source.index(' function _finish(bytes memory context) internal view override returns(bool){')
+    finish=source[start:source.index('\n}',start)]
+    assert finish.count('function ')==1,'the entry finishes in the tail'
+    first_part=finish
+    for before,after in [('function _finish(bytes memory context) internal view override returns(bool){','function _finishFirstPart(bytes memory context) internal view override returns(bytes32){'),
+                         ('bool result;','bytes32 result;'),
+                         ('if or(lt(returndatasize(),32),gt(mload(0),1)){revert(0,0)}','if iszero(eq(returndatasize(),32)){revert(0,0)}')]:
+        assert first_part.count(before)==1,before
+        first_part=first_part.replace(before,after,1)
+    from Crypto.Hash import keccak
+    selector=keccak.new(digest_bits=256,data=b'verifyQueries(bytes)').hexdigest()[:8]
+    queries=f''' function _verifyQueries(bytes calldata wire) internal view override returns(address sender,bytes32 claims){{
+   if(wire.length<58 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={c.meta["profile_id"]}) revert InvalidPacket();
+   sender=address(bytes20(wire[38:58]));
+   address target=address(tail);
+   assembly("memory-safe"){{
+     let at:=mload(0x40)
+     let size:=sub(wire.length,58)
+     mstore(at,shl(224,0x{selector}))
+     mstore(add(at,4),32)
+     mstore(add(at,36),size)
+     calldatacopy(add(at,68),add(wire.offset,58),size)
+     let ok:=staticcall(gas(),target,at,add(68,size),0,32)
+     if iszero(ok){{returndatacopy(at,0,returndatasize()) revert(at,returndatasize())}}
+     if iszero(eq(returndatasize(),32)){{revert(0,0)}}
+     claims:=mload(0)
+   }}
+ }}
+'''
+    return source[:start]+first_part+'\n'+queries+source[start:]
+
+
 def direct_register_updates(source):
     """Apply bounded return frames using only the EVM's owned 64-byte scratch.
 
@@ -2327,6 +2383,7 @@ def main():
     ap.add_argument('--base-power-window',type=int,choices=(0,4,6),default=0,help='batch exact fixed-generator exponentiation in the pinned math module (default disabled)')
     ap.add_argument('--shared-power-table',action='store_true',help='reuse the largest approved domain table with bounded exponent shifts for all smaller domains')
     ap.add_argument('--dfs-merkle',action='store_true',help='also accept mode-4 packets: one depth-first Merkle multiproof per WHIR tree')
+    ap.add_argument('--split-merkle',action='store_true',help='also accept a proof in two transactions: a mode-5 packet to prepare, then a mode-6 packet with the multiproofs')
     ap.add_argument('--zero-run-fields',action='store_true',help='accept lossless mode-3 field zero runs followed by the unchanged full-hash dictionary')
     ap.add_argument('--lazy-linear-spans',type=Path,help='trusted JSON operation intervals eligible for bounded linear deferral; inherited from a plan when omitted')
     ap.add_argument('--lazy-linear-products',action='store_true',help='keep one bounded unreduced linear layer in private registers and canonicalize strict uses/returns')
@@ -2429,6 +2486,8 @@ def main():
     c.lazy_linear_spans=lazy_spans
     c.zero_run_fields=a.zero_run_fields
     c.dfs_merkle=a.dfs_merkle
+    c.split_merkle=a.split_merkle
+    if a.split_merkle:assert a.dfs_merkle and a.inplace_tail,'a proof in two transactions ends in depth-first multiproofs'
     if a.dfs_merkle:assert a.aot_whir_tail,'depth-first multiproofs are verified in the AOT tail'
     identity_spans=None
     if a.identity_branch_spans:identity_spans=json.loads(a.identity_branch_spans.read_text())
@@ -2618,6 +2677,8 @@ def main():
         entry=offload_cache_entry(entry,c,cache_module)
     if a.dfs_merkle:
         entry=dfs_entry(entry,c)
+    if a.split_merkle:
+        entry=split_entry(entry,c)
     (src/'CompiledWhirVerifier.sol').write_text(tail)
     # The generated Yul tail below replaces this Solidity tail when selected;
     # it is then compiled only as a check of the generated sources.
@@ -2699,6 +2760,7 @@ def main():
             'shared_power_table':a.shared_power_table,
             'zero_run_fields':a.zero_run_fields,
             'dfs_merkle':a.dfs_merkle,
+            'split_merkle':a.split_merkle,
             'calldata_closing':a.calldata_closing,
             'native_closing_driver':a.native_closing_driver,
             'direct_updates':a.direct_updates,
@@ -2723,6 +2785,7 @@ def main():
     if not a.shared_power_table:report.pop('shared_power_table')
     if not a.zero_run_fields:report.pop('zero_run_fields')
     if not a.dfs_merkle:report.pop('dfs_merkle')
+    if not a.split_merkle:report.pop('split_merkle')
     if not a.calldata_closing:report.pop('calldata_closing')
     if not a.native_closing_driver:report.pop('native_closing_driver')
     if not a.direct_updates:report.pop('direct_updates')

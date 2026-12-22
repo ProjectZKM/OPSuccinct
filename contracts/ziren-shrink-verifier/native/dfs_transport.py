@@ -11,6 +11,13 @@ The query indices are the verifier's own: the reference model runs the
 approved program, then the WHIR tail's transcript (whir_aot.py) is replayed up
 to each round's queries. Every tree's root is recomputed with the verifier's
 checks before the packet is returned.
+
+A proof too large for one transaction goes in two (`split`). The mode-5 packet
+is the mode-4 packet without its stream: the verifier does everything but the
+walks and keeps a hash of the claims they have to check. The mode-6 packet
+has the header, the sender of the first, the claims (per round the query
+indices, four bytes each, and per tree its root and leaf hashes) and the
+stream.
 """
 import argparse
 import importlib.util
@@ -134,6 +141,37 @@ def walk(hint, indices, leaf_hashes, paths, height):
 
 def encode(module, manifest, c, raw, output):
     """The mode-4 packet of a raw packet, and its shape."""
+    kept, stream, trees = parts(module, manifest, c, raw, output)
+    hashes_at = 38 + 4 * c.meta['field_count']
+    packet = raw[:5] + b'\x04' + raw[6:hashes_at] + kept + stream
+    hint_bytes = 2 * sum(tree['queries'] for tree in trees if tree['first'])
+    shape = {'raw_bytes': len(raw), 'packet_bytes': len(packet), 'raw_path_slots': module.dfs_path_layout(c)[1],
+             'hint_bytes': hint_bytes, 'siblings': sum(tree['siblings'] for tree in trees),
+             'trees': [{k: tree[k] for k in ('round', 'height', 'queries', 'distinct', 'siblings')} for tree in trees]}
+    return packet, shape
+
+
+def split(module, manifest, c, raw, output, sender):
+    """The two packets of a proof sent in two transactions, and the hash of the claims."""
+    if len(sender) != 20:
+        raise ValueError('the sender is an address')
+    kept, stream, trees = parts(module, manifest, c, raw, output)
+    hashes_at = 38 + 4 * c.meta['field_count']
+    first = raw[:5] + b'\x05' + raw[6:hashes_at] + kept
+    packed, words = b'', b''
+    for tree in trees:
+        if tree['first']:
+            packed += b''.join(index.to_bytes(4, 'big') for index in tree['indices'])
+            words += b''.join(index.to_bytes(32, 'big') for index in tree['indices'])
+        claims = tree['root'] + b''.join(tree['leaf_hashes'])
+        packed += claims
+        words += claims
+    second = raw[:5] + b'\x06' + raw[6:38] + sender + packed + stream
+    return first, second, kh(words)
+
+
+def parts(module, manifest, c, raw, output):
+    """The hash slots outside the paths, the depth-first stream, and every tree."""
     cfg, roots, _, _, p = parse(c.tail)
     nf, nh = c.meta['field_count'], c.meta['hash_count']
     if len(raw) != 38 + 4 * nf + 32 * nh or raw[5] != 0:
@@ -167,27 +205,31 @@ def encode(module, manifest, c, raw, output):
             root, read = walk(hint, indices, leaf_hashes, paths, height)
             if root != slot(root_ref):
                 raise ValueError(f'round {r}: recomputed root differs')
-            trees.append({'round': r, 'height': height, 'queries': len(indices),
-                          'distinct': len(set(indices)), 'siblings': len(read), 'read': read})
+            trees.append({'round': r, 'height': height, 'queries': len(indices), 'first': root_ref == groups[0][1],
+                          'distinct': len(set(indices)), 'siblings': len(read), 'read': read,
+                          'indices': indices, 'leaf_hashes': leaf_hashes, 'root': root})
     first, count, runs = module.dfs_path_layout(c)
     kept = b''.join(raw[hashes_at + 32 * start:hashes_at + 32 * (start + n)] for start, n in runs)
     stream = hint_bytes + bytes(-len(hint_bytes) % 32) + b''.join(s for tree in trees for s in tree['read'])
     assert len(stream) // 32 <= count - 1
-    packet = raw[:5] + b'\x04' + raw[6:hashes_at] + kept + stream
-    shape = {'raw_bytes': len(raw), 'packet_bytes': len(packet), 'raw_path_slots': count,
-             'hint_bytes': len(hint_bytes), 'siblings': sum(tree['siblings'] for tree in trees),
-             'trees': [{k: v for k, v in tree.items() if k != 'read'} for tree in trees]}
-    return packet, shape
+    return kept, stream, trees
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--fixtures', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--split', metavar='SENDER', help='write the two packets of a proof sent from this address, as OUT.1 and OUT.2')
     a = ap.parse_args()
     module, manifest, c = load(a.fixtures)
     raw = (a.fixtures / 'raw.bin').read_bytes()
     output = bytes.fromhex(json.loads((a.fixtures / 'compiled/statement.json').read_text())['output_digest'][2:])
+    if a.split:
+        first, second, claims = split(module, manifest, c, raw, output, bytes.fromhex(a.split.removeprefix('0x')))
+        a.out.with_name(a.out.name + '.1').write_bytes(first)
+        a.out.with_name(a.out.name + '.2').write_bytes(second)
+        print(json.dumps({'raw_bytes': len(raw), 'first_bytes': len(first), 'second_bytes': len(second), 'claims': '0x' + claims.hex()}))
+        return
     packet, shape = encode(module, manifest, c, raw, output)
     a.out.write_bytes(packet)
     print(json.dumps(shape))
