@@ -12,6 +12,10 @@ pub struct Db {
     settlement: Vec<u8>,
     /// This connection's name on the chain lock.
     owner: String,
+    /// Whether this service proves or mocks. Requests are asked, read and
+    /// counted in this mode only: on one database and settlement, a mock
+    /// proof is no proof for a service that proves.
+    mode: i16,
 }
 
 const REQUEST_COLUMNS: &str = "id, req_type, status, mode, start_height, end_height, batch_ids, \
@@ -45,7 +49,12 @@ impl std::fmt::Display for LockLost {
 impl std::error::Error for LockLost {}
 
 impl Db {
-    pub async fn connect(url: &str, chain_id: u64, settlement: Address) -> Result<Self> {
+    pub async fn connect(
+        url: &str,
+        chain_id: u64,
+        settlement: Address,
+        mode: RequestMode,
+    ) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         let started = std::time::SystemTime::now()
@@ -56,6 +65,7 @@ impl Db {
             pool,
             chain_id: chain_id as i64,
             settlement: settlement.to_vec(),
+            mode: mode as i16,
         })
     }
 
@@ -317,7 +327,6 @@ impl Db {
     pub async fn insert_request(
         &self,
         req_type: RequestType,
-        mode: RequestMode,
         start: u64,
         end: u64,
         batch_ids: &[B256],
@@ -333,7 +342,7 @@ impl Db {
         )
         .bind(req_type)
         .bind(RequestStatus::Unrequested)
-        .bind(mode)
+        .bind(self.mode)
         .bind(start as i64)
         .bind(end as i64)
         .bind(ids)
@@ -358,12 +367,13 @@ impl Db {
         after: u64,
         c: &Commitments,
     ) -> Result<Vec<Request>> {
+        let mode = self.mode;
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3 AND end_height > $4
                  AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE}, {RELAYED})
                  AND da_vkey = $5 AND range_vkey = $6 AND aggregation_vkey = $7 AND rollup_config_hash = $8
-                 AND signature_vkey = $9
+                 AND signature_vkey = $9 AND mode = {mode}
              ORDER BY start_height, id"
         ))
         .bind(self.chain_id)
@@ -391,6 +401,7 @@ impl Db {
         checkpoint: Option<B256>,
         c: &Commitments,
     ) -> Result<i64> {
+        let mode = self.mode;
         let ids: Vec<Vec<u8>> = batch_ids.iter().map(|b| b.to_vec()).collect();
         let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
@@ -398,7 +409,7 @@ impl Db {
                  AND start_height = $4 AND end_height = $5 AND batch_ids = $6 AND status = {FAILED}
                  AND attempts > 0 AND history_checkpoint_id IS NOT DISTINCT FROM $7
                  AND da_vkey = $8 AND range_vkey = $9 AND aggregation_vkey = $10
-                 AND rollup_config_hash = $11 AND signature_vkey = $12"
+                 AND rollup_config_hash = $11 AND signature_vkey = $12 AND mode = {mode}"
         ))
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -422,12 +433,13 @@ impl Db {
     /// proof that failed while proving, nor an input the nodes did not serve,
     /// nor a rejection by other programs than the current ones.
     pub async fn batch_rejections(&self, batch_id: B256, c: &Commitments) -> Result<i64> {
+        let mode = self.mode;
         let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND batch_ids = $3
                  AND status = {FAILED} AND batch_rejected
                  AND da_vkey = $4 AND range_vkey = $5 AND aggregation_vkey = $6
-                 AND rollup_config_hash = $7 AND signature_vkey = $8"
+                 AND rollup_config_hash = $7 AND signature_vkey = $8 AND mode = {mode}"
         ))
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -444,11 +456,12 @@ impl Db {
 
     /// The next request to prove: aggregations first, then the lowest heights.
     pub async fn next_unrequested(&self, c: &Commitments) -> Result<Option<Request>> {
+        let mode = self.mode;
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND status = {UNREQUESTED}
                  AND da_vkey = $3 AND range_vkey = $4 AND aggregation_vkey = $5 AND rollup_config_hash = $6
-                 AND signature_vkey = $7
+                 AND signature_vkey = $7 AND mode = {mode}
              ORDER BY req_type = {AGGREGATION} DESC, start_height, req_type, id LIMIT 1"
         ))
         .bind(self.chain_id)

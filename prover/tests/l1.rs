@@ -704,9 +704,14 @@ async fn settlement_on_anvil() {
         eprintln!("index not checked: TEST_DATABASE_URL is not set");
         return;
     };
-    let db = Db::connect(&url, l1.get_chain_id().await.unwrap(), settlement)
-        .await
-        .unwrap();
+    let db = Db::connect(
+        &url,
+        l1.get_chain_id().await.unwrap(),
+        settlement,
+        metis_prover::db::RequestMode::Mock,
+    )
+    .await
+    .unwrap();
     let indexer = Indexer {
         provider: l1.clone(),
         settlement,

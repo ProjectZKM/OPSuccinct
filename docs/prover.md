@@ -210,7 +210,7 @@ cargo run --release -p metis-prover --bin prover
 
 | Backend | Proofs |
 | --- | --- |
-| `mock` | None: every guest is only executed, and the proofs are placeholders |
+| `mock` | None: every guest is only executed, and the proofs are placeholders. A service with another backend does not see them, nor their failures, on the same database |
 | `cpu`, `cuda` | Ziren SDK, in this process |
 | `network` | A Ziren proving network. The service sets the programs up locally for their keys, sends each program with its input, and polls for the proof |
 | `spool` | Another process, through a directory: the service writes each request under `SPOOL_DIR` and reads the proof back from there |

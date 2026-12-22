@@ -5,9 +5,17 @@ use alloy_primitives::{Address, B256};
 use metis_prover::db::{Commitments, Db, RequestMode, RequestStatus, RequestType};
 
 async fn db(tag: u8) -> Option<Db> {
+    db_in(tag, RequestMode::Mock).await
+}
+
+async fn db_in(tag: u8, mode: RequestMode) -> Option<Db> {
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let settlement = Address::repeat_byte(tag).create(std::process::id() as u64);
-    Some(Db::connect(&url, 31337, settlement).await.expect("connect"))
+    Some(
+        Db::connect(&url, 31337, settlement, mode)
+            .await
+            .expect("connect"),
+    )
 }
 
 fn commitments(x: u8) -> Commitments {
@@ -36,33 +44,16 @@ async fn request_lifecycle() {
     let c = commitments(0x10);
     let batch = B256::repeat_byte(0xba);
     let da = db
-        .insert_request(
-            RequestType::Da,
-            RequestMode::Mock,
-            1,
-            39,
-            &[batch],
-            None,
-            &c,
-        )
+        .insert_request(RequestType::Da, 1, 39, &[batch], None, &c)
         .await
         .unwrap();
     let range = db
-        .insert_request(
-            RequestType::Range,
-            RequestMode::Mock,
-            1,
-            10,
-            &[batch],
-            None,
-            &c,
-        )
+        .insert_request(RequestType::Range, 1, 10, &[batch], None, &c)
         .await
         .unwrap();
     let agg = db
         .insert_request(
             RequestType::Aggregation,
-            RequestMode::Mock,
             1,
             39,
             &[batch],
@@ -173,15 +164,7 @@ async fn request_lifecycle() {
 
     // Settled heights are cancelled; a restart cancels in-flight work.
     let again = db
-        .insert_request(
-            RequestType::Range,
-            RequestMode::Mock,
-            1,
-            10,
-            &[batch],
-            None,
-            &c,
-        )
+        .insert_request(RequestType::Range, 1, 10, &[batch], None, &c)
         .await
         .unwrap();
     assert!(
@@ -210,7 +193,6 @@ async fn failures_count_proofs_under_one_checkpoint() {
     let ask = |checkpoint| {
         db.insert_request(
             RequestType::Aggregation,
-            RequestMode::Mock,
             1,
             39,
             &batches,
@@ -246,7 +228,7 @@ async fn only_rejections_count_against_a_batch() {
     let ask = |t, batch: B256| {
         let (db, c) = (&db, &c);
         async move {
-            db.insert_request(t, RequestMode::Mock, 1, 39, &[batch], None, c)
+            db.insert_request(t, 1, 39, &[batch], None, c)
                 .await
                 .unwrap()
         }
@@ -424,17 +406,7 @@ async fn signature_requests_are_per_batch() {
     let Some(db) = db(5).await else { return };
     let c = commitments(0x40);
     let batch = B256::repeat_byte(0xbb);
-    let ask = |t| {
-        db.insert_request(
-            t,
-            RequestMode::Real,
-            1,
-            39,
-            std::slice::from_ref(&batch),
-            None,
-            &c,
-        )
-    };
+    let ask = |t| db.insert_request(t, 1, 39, std::slice::from_ref(&batch), None, &c);
     let da = ask(RequestType::Da).await.unwrap();
     let signature = ask(RequestType::Signature).await.unwrap();
     assert_ne!(da, signature);
@@ -467,4 +439,61 @@ async fn signature_requests_are_per_batch() {
     let again = ask(RequestType::Signature).await.unwrap();
     db.fail_input(again, "node unreachable").await.unwrap();
     assert_eq!(failures(RequestType::Signature).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_service_sees_the_requests_of_its_mode_only() {
+    let (Some(mock), Some(real)) = (
+        db_in(0x77, RequestMode::Mock).await,
+        db_in(0x77, RequestMode::Real).await,
+    ) else {
+        return;
+    };
+    let c = commitments(0x70);
+    let batch = B256::repeat_byte(0x71);
+    let ask = |db: &Db| {
+        let db = db.clone();
+        async move {
+            db.insert_request(RequestType::Da, 1, 39, &[batch], None, &c)
+                .await
+                .unwrap()
+        }
+    };
+
+    // A mock proof that is complete, and a mock request not yet started.
+    let proven = ask(&mock).await;
+    mock.transition(proven, RequestStatus::Unrequested, RequestStatus::Complete)
+        .await
+        .unwrap();
+    let waiting = ask(&mock).await;
+    let live = |db: &Db| {
+        let db = db.clone();
+        async move {
+            let live = db.live_requests(RequestType::Da, 0, &c).await.unwrap();
+            live.iter().map(|r| r.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(live(&mock).await, [proven, waiting]);
+    assert!(live(&real).await.is_empty());
+    assert!(real.next_unrequested(&c).await.unwrap().is_none());
+
+    // Nor do the failures of one mode count against the other.
+    mock.reject(waiting, "bad publication").await.unwrap();
+    let failures = |db: &Db| {
+        let db = db.clone();
+        async move {
+            (
+                db.failures(RequestType::Da, 1, 39, &[batch], None, &c)
+                    .await
+                    .unwrap(),
+                db.batch_rejections(batch, &c).await.unwrap(),
+            )
+        }
+    };
+    assert_eq!(failures(&mock).await, (1, 1));
+    assert_eq!(failures(&real).await, (0, 0));
+
+    let asked = ask(&real).await;
+    assert_eq!(live(&real).await, [asked]);
+    assert_eq!(real.next_unrequested(&c).await.unwrap().unwrap().id, asked);
 }

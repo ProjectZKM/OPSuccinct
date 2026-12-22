@@ -91,7 +91,6 @@ pub struct Service {
     sender: DynProvider,
     pinner: Option<DynProvider>,
     commitments: Commitments,
-    mode: RequestMode,
     tasks: HashMap<i64, JoinHandle<Result<()>>>,
     /// Failures of ended tasks the database has not taken yet.
     unrecorded: Vec<(i64, anyhow::Error)>,
@@ -295,7 +294,18 @@ impl Service {
             config.backend != Backend::Mock,
         )?;
 
-        let db = Db::connect(&config.database_url, chain_id, config.settlement_address).await?;
+        let mode = if config.backend == Backend::Mock {
+            RequestMode::Mock
+        } else {
+            RequestMode::Real
+        };
+        let db = Db::connect(
+            &config.database_url,
+            chain_id,
+            config.settlement_address,
+            mode,
+        )
+        .await?;
         db.lock().await?;
         let cancelled = db.cancel_interrupted().await?;
         if cancelled > 0 {
@@ -328,11 +338,6 @@ impl Service {
             }
             _ => None,
         };
-        let mode = if config.backend == Backend::Mock {
-            RequestMode::Mock
-        } else {
-            RequestMode::Real
-        };
 
         Ok(Self {
             indexer: Indexer {
@@ -360,7 +365,6 @@ impl Service {
             sender,
             pinner,
             commitments,
-            mode,
             tasks: HashMap::new(),
             unrecorded: Vec::new(),
             sender_address,
@@ -518,16 +522,8 @@ impl Service {
             warn!(?t, start, end, "request failed too often; not retrying");
             return Ok(());
         }
-        db.insert_request(
-            t,
-            self.mode,
-            start,
-            end,
-            batches,
-            checkpoint,
-            &self.commitments,
-        )
-        .await?;
+        db.insert_request(t, start, end, batches, checkpoint, &self.commitments)
+            .await?;
         info!(?t, start, end, "request added");
         Ok(())
     }
