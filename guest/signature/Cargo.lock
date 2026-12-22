@@ -1927,7 +1927,6 @@ dependencies = [
  "alloy-primitives",
  "blst",
  "metis-signature",
- "sha3",
  "zkm-zkvm",
 ]
 

@@ -2444,7 +2444,6 @@ dependencies = [
  "blst",
  "evm2",
  "metis-range",
- "sha3",
  "zkm-zkvm",
 ]
 

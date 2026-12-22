@@ -163,16 +163,9 @@ In the Ziren executor, on `source-history.tar.gz`:
 
 | Range | Record bytes | Cycles |
 | --- | --- | --- |
-| 1..=5 from Genesis | 1.99M | 0.74B |
-| 4..=5 resumed after 3 | 0.94M | 0.17B |
-
-A height costs 0.04 to 0.27B cycles. The most expensive is height 3, whose
-1 MB record is hashed in software (see below).
+| 1..=5 from Genesis | 1.99M | 0.36B |
+| 4..=5 resumed after 3 | 0.94M | 0.23B |
 
 With Metis's L1 light client these ranges cost 13.5B and 4.41B: about 4.24B
 per authentication, for the Genesis evidence and every height with a History.
 The replay no longer runs it.
-
-Ziren's keccak sponge precompile returns wrong digests for inputs of more than
-2^18 sponge words (990216 bytes or more). The `native_keccak256` hook of every
-guest hashes those inputs in software.
