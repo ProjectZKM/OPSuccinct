@@ -35,6 +35,9 @@ jobs:
         with:
           toolchain: nightly-2026-09-17
           components: rustfmt, clippy
+      # zkm-cuda (under zkm-sdk) generates its client with protoc.
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -62,6 +65,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-17
+      # zkm-cuda (under zkm-sdk) generates its client with protoc.
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: DA verification against the Metis test vector
         run: cargo test --locked -p metis-da
       - name: Aggregation checks
