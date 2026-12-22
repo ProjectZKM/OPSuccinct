@@ -333,7 +333,7 @@ dependencies = [
 [[package]]
 name = "ark-bls12-381"
 version = "0.6.0"
-source = "git+https://github.com/ziren-patches/algebra?branch=patch-ark-bls12-381-0.6.0-ziren-v2.0.0#d4e2aa5af4875662c8b549c8a47eb7cad9530d7f"
+source = "git+https://github.com/ziren-patches/algebra?branch=patch-ark-bls12-381-0.6.0-ziren-v2.0.0#4d38af7eeb205496787f1456746436f6c3a1b4c0"
 dependencies = [
  "ark-ec",
  "ark-ff 0.6.0",
@@ -436,8 +436,7 @@ dependencies = [
 [[package]]
 name = "ark-ff"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7a806ac6c8307b929df4645776290a50ee2aac754ad09d8bdf73391309e43af"
+source = "git+https://github.com/ziren-patches/algebra?branch=patch-ark-ff-0.6.0-ziren-v2.0.0#d0a6a44ad75078d448093f99f2cc2f5e7dd3a4c8"
 dependencies = [
  "ark-ff-asm 0.6.0",
  "ark-ff-macros 0.6.0",
