@@ -47,17 +47,20 @@ for group in proof['openings']:
 (a.build/'leaf-field-mutations.json').write_text(json.dumps({'count':len(leaf_fields),'fields':leaf_fields}))
 approved=approved_program['schema']
 shard=approved['proof']['jagged_shard_proof'];bundle=approved['bundle']
-def first_field(extension):return extension['value'][0]['f']
+def lane_field(extension,lane=0):return extension['value'][lane]['f']
+# The leading zerocheck coefficient is derived by the verifier, not sent.
+sent_coefficient=next(x for x in shard['zerocheck_proof']['univariate_polys'][0]['coefficients'] if 'value' in x)
+# Alternate between the first and the fifth lane of the mutated elements.
 mutations=[
-    first_field(shard['zerocheck_proof']['univariate_polys'][0]['coefficients'][0]),
-    first_field(shard['opened_values']['chips'][1]['main']['local'][0]),
-    first_field(shard['opened_values']['chips'][4]['main']['local'][0]),
-    first_field(bundle['reduction']['q_at_z']),
-    first_field(bundle['reduction']['rounds'][0]['evals'][0]),
-    first_field(shard['opened_values']['chips'][0]['quotient'][0][0]),
+    lane_field(sent_coefficient),
+    lane_field(shard['opened_values']['chips'][1]['main']['local'][0],4),
+    lane_field(shard['opened_values']['chips'][4]['main']['local'][0]),
+    lane_field(bundle['reduction']['q_at_z'],4),
+    lane_field(bundle['reduction']['rounds'][0]['evals'][0]),
+    lane_field(shard['opened_values']['chips'][0]['quotient'][0][0],4),
 ]
 denominator=shard['logup_gkr_proof']['circuit_output']['denominator'][0]['value']
-assert [x['f'] for x in denominator]==list(range(denominator[0]['f'],denominator[0]['f']+4))
+assert [x['f'] for x in denominator]==list(range(denominator[0]['f'],denominator[0]['f']+5))
 direct_fields=[next(op[2]&0x0fffffff for op in approved_program['ops'] if op[0]==opcode and op[2]&0xf0000000==tag)
                for opcode,tag in [(10,0x40000000),(11,0x20000000)]]
 fact_fields=[]
@@ -95,28 +98,21 @@ if manifest.get('closing_module_runtime_hash'):
         try new CompiledTerminalVerifier(modules,address(tail),modules[0]) returns(CompiledTerminalVerifier){revert("wrong closing module accepted");}
         catch(bytes memory error){require(keccak256(error)==keccak256(abi.encodeWithSignature("Error(string)","closing code hash")),"wrong constructor failure");}
         ClosingContextHarness harness=new ClosingContextHarness(modules,address(tail),address(closing));
-        bytes memory context=harness.captureContext(packet,digest);
+        bytes memory context=harness.captureContext(programVKey,packet,digest);
         require(context.length==CONTEXT_BYTES,"closing context length");
         require(tail.verifyContext(context,address(closing)),"approved closing module rejected a valid context");
         (bool accepted,)=address(tail).staticcall(abi.encodeCall(tail.verifyContext,(context,modules[0])));
         require(!accepted,"tail accepted unapproved closing module with a valid context");
     }
 '''.replace('CONTEXT_BYTES',str(CONTEXT_BYTES))
-    # verify() is not virtual in the generated entry, so the harness cannot override it.
-    # It copies the body of verify() up to `return _finish(context);` and returns the
-    # context instead. _finish sets the context length to the fixed packet size before
-    # use, and the harness sets the same length before returning.
-    generated=(a.build/'src'/'CompiledTerminalVerifier.sol').read_text()
-    verify_signature='function verify(bytes calldata wire, bytes32 outputDigest) external view override returns (bool) {'
-    finish_call='return _finish(context);'
-    assert generated.count(verify_signature)==1 and generated.count(finish_call)==1, 'generated verify() layout changed'
-    verify_start=generated.index(verify_signature)
-    verify_stop=generated.index(finish_call,verify_start)
-    verify_body=generated[verify_start+len(verify_signature):verify_stop]
+    # The harness returns the context the kernels leave. _finish sets its length to
+    # the fixed packet size before use, and the harness sets the same length.
     closing_harness=f'''
 contract ClosingContextHarness is CompiledTerminalVerifier {{
     constructor(address[] memory modules,address whir,address closing) CompiledTerminalVerifier(modules,whir,closing) {{}}
-    function captureContext(bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{{verify_body}assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
+    function captureContext(bytes32 programVKey,bytes calldata wire,bytes32 outputDigest) external view returns(bytes memory) {{
+        bytes memory context=_execute(programVKey,wire,outputDigest);
+        assembly("memory-safe"){{mstore(context,{CONTEXT_BYTES})}}return context;
     }}
 }}
 '''
@@ -189,7 +185,7 @@ if manifest.get('proof_cache_module'):
         (ok,)=cache.staticcall("");require(!ok,"cache accepted invalid input length");
     }
 '''
-    for before,after in [('CACHE_HASH',manifest['proof_cache_module']['runtime_hash']),('CACHE_CODE_BYTES',str(manifest['proof_cache_module']['runtime_bytes'])),('CACHE_BYTES',str(16*len(compiler.proof_cache_indices)+16)),('FIELD_COUNT',str(compiler.meta['field_count'])),('CACHE_RANGES',compiler.proof_cache_ranges.hex())]:cache_test=cache_test.replace(before,after)
+    for before,after in [('CACHE_HASH',manifest['proof_cache_module']['runtime_hash']),('CACHE_CODE_BYTES',str(manifest['proof_cache_module']['runtime_bytes'])),('CACHE_BYTES',str(32*len(compiler.proof_cache_indices))),('FIELD_COUNT',str(compiler.meta['field_count'])),('CACHE_RANGES',compiler.proof_cache_ranges.hex())]:cache_test=cache_test.replace(before,after)
     end=native_test.rfind('}');native_test=native_test[:end]+cache_test+native_test[end:]
 if manifest.get('zero_run_fields'):
     zero_packet=encode_zero_runs(raw,meta['field_count'],meta['hash_count'])
@@ -212,7 +208,7 @@ if manifest.get('zero_run_fields'):
     function testZeroRunCompleteProofAndMalformedFrames() public {
         string memory build=vm.envString("NATIVE_BUILD");
         bytes memory packed=vm.readFileBinary(string.concat(build,"/zero-runs.bin"));
-        require(nativeVerifier.verify(packed,digest),"zero-run full proof");
+        require(nativeVerifier.verify(programVKey,packed,digest),"zero-run full proof");
         rejectNative(packed,bytes32(uint256(digest)^1));
         rejectNative(bytes.concat(packed,hex"00"),digest);
         bytes memory bad=bytes.concat(packed);assembly("memory-safe"){mstore(bad,sub(mload(bad),1))}rejectNative(bad,digest);
@@ -223,7 +219,7 @@ if manifest.get('zero_run_fields'):
         string memory build=vm.envString("NATIVE_BUILD");
         for(uint256 i;i<INVALID_COUNT;++i){
             bytes memory bad=vm.readFileBinary(string.concat(build,"/zero-run-invalid-",vm.toString(i),".bin"));
-            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(bad,digest)));
+            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(programVKey,bad,digest)));
             require(!ok && error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldBuffer()")),"zero-run canonicality was not checked before kernels");
         }
     }
@@ -235,6 +231,140 @@ if manifest.get('zero_run_fields'):
     }
 '''.replace('INVALID_COUNT',str(count))
     end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
+if manifest.get('dfs_merkle'):
+    import dfs_transport
+    output=bytes.fromhex(json.loads((a.fixtures/'compiled/statement.json').read_text())['output_digest'][2:])
+    dfs_packet,dfs_shape=dfs_transport.encode(generator,approved_program,compiler,raw,output)
+    (a.build/'dfs.bin').write_bytes(dfs_packet)
+    _,_,kept_runs=generator.dfs_path_layout(compiler)
+    stream=38+4*meta['field_count']+32*sum(n for _,n in kept_runs)
+    hint_end=stream+dfs_shape['hint_bytes'];siblings_at=stream+(dfs_shape['hint_bytes']+31)//32*32
+    def changed(at,value):
+        b=bytearray(dfs_packet);b[at]=value;return bytes(b)
+    swapped=bytearray(dfs_packet);swapped[stream:stream+4]=dfs_packet[stream+2:stream+4]+dfs_packet[stream:stream+2]
+    top=dfs_packet[stream+1];assert top<0xff
+    invalid=[changed(5,0),changed(stream,dfs_packet[stream+2]),changed(stream+1,top+1),changed(stream+1,0xff),
+             changed(hint_end-1,dfs_packet[hint_end-1]-1),bytes(swapped),dfs_packet+bytes(32),dfs_packet[:-32]]
+    if top:invalid.append(changed(stream+1,top-1))
+    if hint_end<siblings_at:invalid.append(changed(hint_end,1))
+    at=siblings_at
+    for tree in dfs_shape['trees']:
+        invalid.append(changed(at,dfs_packet[at]^1))
+        at+=32*tree['siblings']
+        invalid.append(changed(at-1,dfs_packet[at-1]^1))
+    assert at==len(dfs_packet) and all(bad!=dfs_packet for bad in invalid)
+    for i,bad in enumerate(invalid):(a.build/f'dfs-invalid-{i}.bin').write_bytes(bad)
+    for i,(field,value) in enumerate((field,value) for field in leaf_fields for value in (0x7f000001,0xffffffff)):
+        bad=bytearray(dfs_packet);bad[38+4*field:42+4*field]=value.to_bytes(4,'little')
+        (a.build/f'dfs-noncanonical-{i}.bin').write_bytes(bytes(bad))
+    added='''
+    function testDepthFirstCompleteProof() public {
+        bytes memory dfs=vm.readFileBinary(string.concat(vm.envString("NATIVE_BUILD"),"/dfs.bin"));
+        require(dfs.length<packet.length,"mode-4 packet is not shorter");
+        require(nativeVerifier.verify(programVKey,dfs,digest),"mode-4 full proof");
+        rejectNative(dfs,bytes32(uint256(digest)^1));
+    }
+    function testDepthFirstOrderAndSiblingMutationsRejected() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        for(uint256 i;i<INVALID_COUNT;++i)rejectNative(vm.readFileBinary(string.concat(build,"/dfs-invalid-",vm.toString(i),".bin")),digest);
+    }
+    function testDepthFirstFieldsCheckedBeforeKernelCalls() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        for(uint256 i;i<NONCANONICAL_COUNT;++i){
+            bytes memory bad=vm.readFileBinary(string.concat(build,"/dfs-noncanonical-",vm.toString(i),".bin"));
+            (bool ok,bytes memory error)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(programVKey,bad,digest)));
+            require(!ok && error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldBuffer()")),"mode-4 canonicality was not checked before kernels");
+        }
+    }
+'''.replace('INVALID_COUNT',str(len(invalid))).replace('NONCANONICAL_COUNT',str(2*len(leaf_fields)))
+    end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
+if manifest.get('split_merkle'):
+    # The second packet names its sender, which only the test knows: it is
+    # written with a zero address and the test puts its own in.
+    first,second,claims=dfs_transport.split(generator,approved_program,compiler,raw,output,bytes(20))
+    assert first==dfs_packet[:5]+b'\x05'+dfs_packet[6:stream] and second[58+len(second)-58-(len(dfs_packet)-stream):]==dfs_packet[stream:]
+    (a.build/'split-1.bin').write_bytes(first);(a.build/'split-2.bin').write_bytes(second)
+    (a.build/'split.json').write_text(json.dumps({'claims':'0x'+claims.hex()}))
+    orders=len(second)-(len(dfs_packet)-stream);order_end=orders+dfs_shape['hint_bytes'];siblings_at=orders+(dfs_shape['hint_bytes']+31)//32*32
+    def changed(at,value):
+        b=bytearray(second);b[at]=value;return bytes(b)
+    swapped=bytearray(second);swapped[orders:orders+4]=second[orders+2:orders+4]+second[orders:orders+2]
+    # The header, then the claims: an index, a root and a leaf hash of every tree.
+    invalid=[changed(6,second[6]^1),changed(orders,second[orders+2]),changed(orders+1,top+1),changed(orders+1,0xff),
+             changed(order_end-1,second[order_end-1]-1),bytes(swapped),second+bytes(32),second[:-32],second[:-1],second+bytes(1)]
+    at=58;rounds_seen=set()
+    for tree in dfs_shape['trees']:
+        if tree['round'] not in rounds_seen:
+            rounds_seen.add(tree['round'])
+            invalid+=[changed(at+3,second[at+3]^1),changed(at+4*tree['queries']-1,second[at+4*tree['queries']-1]^1)]
+            at+=4*tree['queries']
+        invalid+=[changed(at,second[at]^1),changed(at+32,second[at+32]^1)]
+        at+=32*(1+tree['queries'])
+        invalid.append(changed(at-1,second[at-1]^1))
+    assert at==orders
+    at=siblings_at
+    for tree in dfs_shape['trees']:
+        invalid.append(changed(at,second[at]^1))
+        at+=32*tree['siblings']
+        invalid.append(changed(at-1,second[at-1]^1))
+    assert at==len(second) and all(bad!=second for bad in invalid)
+    for i,bad in enumerate(invalid):(a.build/f'split-invalid-{i}.bin').write_bytes(bad)
+    added='''
+    function mine(bytes memory second) private view returns(bytes memory){
+        bytes20 sender=bytes20(address(this));
+        for(uint256 i;i<20;++i)second[38+i]=sender[i];
+        return second;
+    }
+    /// A second packet is refused by a false result or by a revert.
+    function refused(bytes32 key,bytes memory wire,bytes32 output) private view returns(bool){
+        (bool ok,bytes memory result)=address(nativeVerifier).staticcall(abi.encodeCall(nativeVerifier.verify,(key,wire,output)));
+        return !ok ? result.length>0 : !abi.decode(result,(bool));
+    }
+    function testTwoTransactionsCompleteProof() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1.bin"));
+        bytes memory second=mine(vm.readFileBinary(string.concat(build,"/split-2.bin")));
+        require(first.length<131072-1024 && second.length<131072-1024,"a packet does not fit a transaction");
+        require(refused(programVKey,second,digest),"accepted before the first transaction");
+        uint256 gas=gasleft();nativeVerifier.prepare(programVKey,first,digest);emit log_named_uint("prepare gas",gas-gasleft());
+        bytes32 claims=vm.parseJsonBytes32(vm.readFile(string.concat(build,"/split.json")),".claims");
+        require(nativeVerifier.prepared(address(this))==keccak256(abi.encode(programVKey,digest,claims)),"what the first transaction left");
+        gas=gasleft();require(nativeVerifier.verify(programVKey,second,digest),"second transaction");emit log_named_uint("second gas",gas-gasleft());
+        require(nativeVerifier.verify(programVKey,second,digest),"a result is not used up");
+        require(refused(programVKey,second,bytes32(uint256(digest)^1)),"another output accepted");
+        require(refused(bytes32(uint256(programVKey)^1),second,digest),"another program key accepted");
+        second[57]^=0x01;
+        require(refused(programVKey,second,digest),"the result of another sender accepted");
+    }
+    function testTwoTransactionsSecondPacketMutationsRejected() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        nativeVerifier.prepare(programVKey,vm.readFileBinary(string.concat(build,"/split-1.bin")),digest);
+        require(nativeVerifier.verify(programVKey,mine(vm.readFileBinary(string.concat(build,"/split-2.bin"))),digest),"second transaction");
+        for(uint256 i;i<INVALID_COUNT;++i)
+            require(refused(programVKey,mine(vm.readFileBinary(string.concat(build,"/split-invalid-",vm.toString(i),".bin"))),digest),vm.toString(i));
+    }
+    function testTwoTransactionsPacketsOnlyWhereTheyBelong() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1.bin"));
+        bytes memory second=mine(vm.readFileBinary(string.concat(build,"/split-2.bin")));
+        rejectNative(first,digest);
+        bytes[4] memory others=[packet,vm.readFileBinary(string.concat(build,"/dfs.bin")),second,bytes.concat(first,bytes32(0))];
+        bool ok;bytes memory error;
+        for(uint256 i;i<others.length;++i){
+            (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,others[i],digest)));
+            require(!ok && error.length>0,"prepare took another packet");
+        }
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,first,bytes32(uint256(digest)^1))));
+        require(!ok && error.length>0,"prepare took another output");
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(bytes32(uint256(programVKey)^1),first,digest)));
+        require(!ok && error.length>0,"prepare took another program key");
+        first[first.length-1]^=0x01;
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,first,digest)));
+        require(!ok && error.length>0,"prepare took a changed hash");
+        require(nativeVerifier.prepared(address(this))==bytes32(0),"a refused first transaction left a result");
+    }
+'''.replace('INVALID_COUNT',str(len(invalid)))
+    end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
 (tests/'NativeTerminal.t.sol').write_text(native_test+extra_contracts)
 if manifest.get('packed_canonical'):
     (tests/'NativeCanonical.t.sol').write_text('''// SPDX-License-Identifier: MIT
@@ -244,26 +374,27 @@ import {ReferenceKoalaBear as R} from "../src/ReferenceKoalaBear.sol";
 contract NativeCanonicalTest {
     function testFuzzPackedCanonicalMatchesOriginal(uint256 value,bytes32 seed) public pure {
         require(F.canonical(value)==R.canonical(value),"full word");
-        uint256 low=uint128(value);
+        uint256 low=uint160(value);
         require(F.canonical(low)==R.canonical(low),"arbitrary lanes");
         uint256 valid;
-        for(uint256 i;i<4;++i)valid|=uint256(uint32(uint256(keccak256(abi.encode(seed,i))))%F.P)<<(32*i);
+        for(uint256 i;i<5;++i)valid|=uint256(uint32(uint256(keccak256(abi.encode(seed,i))))%F.P)<<(32*i);
         require(F.canonical(valid) && R.canonical(valid),"canonical vector");
-        for(uint256 i;i<4;++i){
+        for(uint256 i;i<5;++i){
             uint256 bad=(valid&~(uint256(type(uint32).max)<<(32*i)))|(uint256(F.P)<<(32*i));
             require(!F.canonical(bad) && !R.canonical(bad),"single invalid lane");
         }
     }
     function testPackedCanonicalAllLaneBoundaries() public pure {
         uint256[8] memory edges=[uint256(0),1,F.P-1,F.P,F.P+1,0x7fffffff,0x80000000,0xffffffff];
-        for(uint256 lane;lane<4;++lane)for(uint256 i;i<8;++i){
+        for(uint256 lane;lane<5;++lane)for(uint256 i;i<8;++i){
             uint256 a=edges[i]<<(32*lane);
             require(F.canonical(a)==R.canonical(a),"isolated boundary");
-            uint256 allMax=uint256(0xffffffff)|(uint256(0xffffffff)<<32)|(uint256(0xffffffff)<<64)|(uint256(0xffffffff)<<96);
+            uint256 allMax=type(uint160).max;
             a|=allMax&~(uint256(0xffffffff)<<(32*lane));
             require(F.canonical(a)==R.canonical(a),"neighbor carry");
         }
-        require(!F.canonical(uint256(1)<<128) && !F.canonical(uint256(1)<<255),"upper half");
+        require(!F.canonical(uint256(1)<<160) && !F.canonical(uint256(1)<<255),"upper bits");
+        require(F.canonical((F.P-1)*0x100000001000000010000000100000001),"all lanes maximal");
         require(F.canonical(0),"zero");
     }
 }
@@ -271,13 +402,13 @@ contract NativeCanonicalTest {
 if manifest.get('calldata_tail'):
     calldata_test=(root/'NativeCalldata.t.sol.in').read_text()
     if manifest.get('transpose_initial_fold'):
-        calldata_test=calldata_test.replace('uint256[] memory weights=new uint256[](2*n);','uint256[] memory weights=new uint256[](1+4*((n+3)/4));weights[0]=n;')
+        calldata_test=calldata_test.replace('uint256[] memory weights=new uint256[](2*n);','uint256[] memory weights=new uint256[](1+5*((n+3)/4));weights[0]=n;')
         before='''weights[2*i]=uint256(uint32(w))|(uint256(uint32(w>>32))<<80)|(uint256(uint32(w>>64))<<160);
-            weights[2*i+1]=w>>96;'''
-        after='''for(uint256 lane;lane<4;++lane)weights[1+4*(i/4)+lane]|=uint256(uint32(w>>(32*lane)))<<(64*(3-i%4));'''
+            weights[2*i+1]=uint256(uint32(w>>96))|((w>>128)<<80);'''
+        after='''for(uint256 lane;lane<5;++lane)weights[1+5*(i/4)+lane]|=uint256(uint32(w>>(32*lane)))<<(64*(3-i%4));'''
         assert calldata_test.count(before)==1
         calldata_test=calldata_test.replace(before,after,1)
-        calldata_test=calldata_test.replace('uint256[] memory weights=new uint256[](2);','uint256[] memory weights=new uint256[](5);weights[0]=1;',1)
+        calldata_test=calldata_test.replace('uint256[] memory weights=new uint256[](2);','uint256[] memory weights=new uint256[](6);weights[0]=1;',1)
     (tests/'NativeCalldata.t.sol').write_text(calldata_test)
 if manifest.get('assembly_closing'):
     (tests/'NativeMle.t.sol').write_text((root/'NativeMle.t.sol.in').read_text())
@@ -285,18 +416,6 @@ if manifest.get('native_closing_driver'):
     text=(root/'NativeClosingDriver.t.sol.in').read_text()
     assert text.count('DRIVER_HASH')==1
     (tests/'NativeClosingDriver.t.sol').write_text(text.replace('DRIVER_HASH',manifest['native_closing_module']['runtime_hash']))
-if manifest.get('vector_proof_cache'):
-    artifact=json.loads((a.build/'proof-cache-artifact.json').read_text())
-    assert '0x'+kh(bytes.fromhex(artifact['runtime'])).hex()==manifest['proof_cache_module']['runtime_hash']
-    (a.build/'proof-cache-creation.bin').write_bytes(bytes.fromhex(artifact['bytecode']))
-    compiler.prepare_proof_cache()
-    text=(root/'NativeVectorCache.t.sol.in').read_text()
-    for before,after in [('CACHE_HASH',manifest['proof_cache_module']['runtime_hash']),
-                         ('FIELD_COUNT',str(compiler.meta['field_count'])),
-                         ('CACHE_BYTES',str(16*len(compiler.proof_cache_indices)+16)),
-                         ('CACHE_RANGES',compiler.proof_cache_ranges.hex())]:
-        text=text.replace(before,after)
-    (tests/'NativeVectorCache.t.sol').write_text(text)
 # Exercise the unchanged arithmetic, transcript and PCS regression tests against
 # the native build's copies (whose diagnostic shape errors are compacted).
 for original in (root.parent/'test').glob('*.sol'):
@@ -336,7 +455,7 @@ for original in (root.parent/'test').glob('*.sol'):
         rejected(abi.encodeCall(evaluator.foldRowsCanonical,(new bytes(15),new uint256[](0))));
         rejected(abi.encodeCall(evaluator.foldRowsCanonical,(new bytes(0),new uint256[](25))));
         uint256[] memory point=new uint256[](1);point[0]=F.P;
-        rejected(abi.encodeCall(evaluator.foldRowsCanonical,(new bytes(32),point)));
+        rejected(abi.encodeCall(evaluator.foldRowsCanonical,(new bytes(40),point)));
     }
 '''
             if manifest.get('derived_query_inputs'):
@@ -347,7 +466,7 @@ for original in (root.parent/'test').glob('*.sol'):
                 for before,after in [
                     ('evaluator.foldInitialCanonical,(new bytes(8),powers,F.P)','evaluator.foldInitial,(new bytes(8),powers,F.P)'),
                     ('powers[0][0]=F.P;rejected(abi.encodeCall(evaluator.foldInitialCanonical,','powers[0][0]=F.P;rejected(abi.encodeCall(evaluator.foldInitial,'),
-                    ('evaluator.foldRowsCanonical,(new bytes(32),point)','evaluator.foldRows,(new bytes(32),point)')]:
+                    ('evaluator.foldRowsCanonical,(new bytes(40),point)','evaluator.foldRows,(new bytes(40),point)')]:
                     assert canonical_helpers.count(before)==1
                     canonical_helpers=canonical_helpers.replace(before,after,1)
             end=text.rfind('}');text=text[:end]+canonical_helpers+text[end:]
@@ -412,7 +531,7 @@ for original in (root.parent/'test').glob('*.sol'):
         require(actualFactor==expectedFactor && actualPolynomial==F.hornerBase(poly,power),"prepared endpoint mismatch");
     }
     function testPreparedEndpointEdgesAndShapeRejections() public view {
-        uint256[] memory r=new uint256[](24);uint256 maximum=(F.P-1)*0x1000000010000000100000001;
+        uint256[] memory r=new uint256[](24);uint256 maximum=(F.P-1)*0x100000001000000010000000100000001;
         for(uint256 i;i<r.length;++i)r[i]=maximum;
         uint256[5] memory dims=[uint256(0),1,2,15,24];uint256[4] memory lengths=[uint256(1),2,6,32];
         for(uint256 d;d<dims.length;++d)for(uint256 l;l<lengths.length;++l){

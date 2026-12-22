@@ -12,61 +12,163 @@ trusted machine exporter and Python/Yul generator.
 | `parameters/` | WHIR model inputs; not runtime Ziren configuration |
 
 The complete generated entry exposes
-`verify(bytes proofPacket, bytes32 expectedOutputDigest)`. It checks the approved
-profile, canonical fields, application/output binding, AIR/GKR reductions and
-complete WHIR proof. The shrink AIR constrains only the Poseidon2 digest of its
+`verify(bytes32 programVKey, bytes proofPacket, bytes32 expectedOutputDigest)`.
+It checks the approved profile, canonical fields, application/output binding,
+AIR/GKR reductions and complete WHIR proof. The application is the caller's
+`programVKey`; the shrink key and the recursion root are compiled in. The shrink AIR constrains only the Poseidon2 digest of its
 public values, so the verifier recomputes the root digest (application key,
 committed-value digest, exit code and recursion root) that the compact shrink
 commits. `KeccakWireReader` only checks transport decoding; it is not
 a proof verifier. See [design](#design) for the trust boundary.
 
 Deploy all approved immutable modules before approving the entry address.
-Deployment can span transactions. Each proof verification supplies the complete
-packet in one transaction; partial upload or intermediate verification state is
-not part of this design.
+Deployment can span transactions. A proof is verified in one transaction
+from its complete packet, or in two: a public node's transaction pool takes
+at most 131,072 bytes a transaction, which no packet of a whole proof fits.
+See [two transactions](#two-transactions).
 
-Measured on 2026-11-05 for a complete shrink proof (206,726-byte raw packet) on a
+Measured on 2026-12-09 for a complete shrink proof (256,030-byte raw packet) on a
 local Osaka Anvil node that enforces the 16,777,216-gas transaction cap:
 
 | Cost | Gas |
 | --- | --- |
-| Verification transaction | 13,751,027 |
-| of which calldata (207 KB packet) | 3,173,300 |
-| Deployment, all modules | 144,547,906 |
+| Verification transaction | 16,018,083 |
+| of which calldata (256 KB packet) | 3,938,140 |
+| Deployment, all modules | 147,627,122 |
 
-The same build and proof forked from Sepolia (block 12066266, public RPC) give
-identical gas figures.
+The transaction leaves 759,133 gas below the cap. These figures have not been
+repeated on a public-network fork.
 
 With the lossless field zero-run and full-hash dictionary transport
-(`measure.py --zero-runs`, same build and proof), the packet shrinks to 182,190
+(`measure.py --zero-runs`, same build and proof), the packet shrinks to 219,286
 bytes and the verification transaction is cheaper; deployment is unchanged:
 
 | Cost | Gas |
 | --- | --- |
-| Verification transaction | 13,628,720 |
-| of which calldata (182 KB packet) | 2,845,696 |
-| Deployment, all modules | 144,547,906 |
+| Verification transaction | 15,817,400 |
+| of which calldata (219 KB packet) | 3,433,032 |
+| Deployment, all modules | 147,627,122 |
 
-The Groth16 terminal is served by `ZirenGroth16ProofVerifier`
-(`contracts/ziren-groth16-verifier`), which calls the Ziren Groth16
-verifier compiled with solc 0.8.30 and the optimizer enabled. Measured on
-2026-11-05 for a Groth16 proof of the fibonacci guest (input 10) on a local Osaka
-Anvil node (`--gas-limit 60000000`):
+Depth-first packets (mode 4, `measure.py --dfs-merkle`) replace the per-query
+Merkle paths with one multiproof per WHIR tree, so a sibling shared by several
+queries is sent once. Measured with a build that accepts every mode, on a proof
+from Ziren 2.2.0 whose raw packet also has 256,030 bytes:
 
-| Cost | Gas |
+| Packet | Bytes | Verification transaction | of which calldata |
+| --- | --- | --- | --- |
+| Raw | 256,030 | 16,006,550 | 3,938,020 |
+| Zero runs and hash dictionary | 221,926 | 15,826,818 | 3,474,892 |
+| Depth-first | 213,374 | 15,461,091 | 3,257,396 |
+
+Deployment of all modules is 148,333,183 gas. Accepting mode 4 adds 706,073 of
+it (a 20,373-byte WHIR tail instead of 17,364) and 2,113 gas to the
+verification of a raw packet.
+
+### Two transactions
+
+`prepare(bytes32 programVKey, bytes firstPacket, bytes32 expectedOutputDigest)`
+takes the first packet (mode 5): the depth-first packet without the orders
+and siblings. It verifies everything but the Merkle walks and keeps, for its
+sender, one word in place of what that sender prepared before:
+`keccak256(abi.encode(programVKey, expectedOutputDigest, claims))`. The claims
+are what the walks have to check: of every round the query indices, and of
+every tree its root and the hashes of the queried leaves, hashed together.
+
+`verify` and `verifyProof` then take the second packet (mode 6): the header,
+the sender of the first, the claims, the orders and the siblings. The tail
+walks the multiproofs against the claims, and the entry compares their hash,
+with the program key and the output digest of this call, with the word kept
+for the named sender.
+
+- The proof is unchanged. Every check of the one-transaction verification is
+  made, by the same code, in one transaction or the other.
+- What is kept is of a proof that passed everything but the walks, and it is
+  bound to the statement. Anyone may call `prepare`; naming another sender
+  in the second packet gains nothing, and a kept word that is used again
+  gives the same answer. Replay protection stays with the caller's statement.
+- Nothing is cleared and nothing expires: one word for each address that
+  ever prepared. A sender's word cannot be replaced by another's, so a
+  settlement cannot be held up between its two transactions.
+- `verifyProof` stays a view, so the settlement and a gateway call it as
+  before.
+
+Measured on 2026-12-22 on a local Osaka node with the transaction cap, for
+the aggregation proof of a settlement (246,750-byte raw packet) and a build
+that accepts every mode:
+
+| Transaction | Packet | Calldata | Gas |
+| --- | --- | --- | --- |
+| `verify`, depth-first packet | 204,126 B | 204,260 B | 14,773,012 |
+| `prepare`, first packet | 90,654 B | 90,788 B | 12,364,158 |
+| `verify`, second packet | 121,342 B | 121,476 B | 4,857,450 |
+
+The two transactions use 2,448,596 gas more than the one. The second is
+charged at the calldata floor of EIP-7623, 40 gas for each nonzero byte: its
+walks and the comparison run in about 800,000 gas, so about 2,000,000 gas of
+execution would cost nothing more there. Deployment of all modules is
+141,159,240 gas; accepting the two modes adds 2,004 bytes to the tail
+(22,377) and 1,427 to the entry's creation code. `acceptRange` adds about
+600 bytes of calldata to the second packet, which leaves about 9,000 bytes
+below the pool's limit: a WHIR schedule with more queries or taller trees
+has to be checked against it.
+
+The measurements above call the entry's `verify`, which then took no program key.
+Metis settlement (`L1Settlement.acceptRange`) calls `verifyProof` of the
+verifier it was deployed with, and the same entry answers it: it implements
+`IZKMVerifierWithHash` of
+[zkm-contracts](https://github.com/ProjectZKM/zkm-contracts)
+([`NativeTerminalVerifier.sol`](src/NativeTerminalVerifier.sol)). So the
+settlement can hold the entry as its verifier, or a `ZKMVerifierGateway` that
+routes to it next to the released Groth16 and PLONK verifiers. No contract in
+between holds the packet: every call that forwards a 247 KB proof pays about
+170,000 gas to copy it.
+
+| `verifyProof` | Behaviour |
 | --- | --- |
-| Verification transaction | 233,450 |
-| of which calldata (388-byte `verify` call, 260-byte packet) | 5,092 |
-| Deployment, Groth16Verifier | 1,135,523 |
-| Deployment, ZirenGroth16ProofVerifier | 326,771 |
+| `proofBytes` | 4-byte selector (first 4 bytes of `VERIFIER_HASH()`), then the shrink wire packet: of a whole proof, or the second packet of one whose first its sender gave `prepare` |
+| `VERIFIER_HASH()` | `keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V2"), verifierProgramHash))`: it commits to the verification program, which holds the shrink key and the recursion root, and to no application |
+| Output digest | `sha256(publicValues)`, unmasked |
+| `programVKey` | The key of the program the proof is of (Ziren `vk.bytes32()`): its eight field elements must be the application key among the proof's public values, which the kernels bind to the proof. A proof of another program reverts with `WrongProgramVKey` |
+| Failure | Reverts (`WrongVerifierSelector`, `WrongProgramVKey`, `InvalidProof`, or the error of the failed check) |
 
-The verification transaction leaves 207,358 gas for execution.
+With the aggregation proof of a settlement (246,750-byte raw packet, 992 bytes
+of public values) on a local Osaka node with the transaction cap:
+
+| Call | Calldata | Gas used | Smallest gas limit that succeeds |
+| --- | --- | --- | --- |
+| `verify` | 246,852 B | 15,311,997 | |
+| `verifyProof` | 247,940 B | 15,324,521 | about 15,446,500 |
+| `verifyProof` through a `ZKMVerifierGateway` | 247,940 B | 15,494,537 | about 15,800,200 |
+
+A verifier is built for a Ziren version and a hash, and serves every program
+of that version: the shrink key and the recursion root do not depend on the
+program, and the application key is an argument. A gateway holds one route per
+selector and never replaces one. Verifiers of two Ziren versions, or two builds
+for one version, have two selectors, so they stand
+behind one gateway side by side, and a verifier is replaced by freezing its
+route and adding the next.
+
+Measured on 2026-12-17 on a local Osaka node with the transaction cap, with one
+proof (246,750-byte raw packet) and a fresh build each way:
+
+| Build | `verify` transaction | Deployment, all modules |
+| --- | --- | --- |
+| Application key compiled in | 15,312,888 | 140,460,790 |
+| Application key as an argument | 15,313,397 | 140,426,867 |
+
+Two guests gave the same `machine.json` and `program.bin`. The entry built from
+the first guest's proof accepted the second guest's proof under the second key,
+and reverted with `WrongProgramVKey` for either proof under the other key.
+
+Groth16 and PLONK proofs use the
+released Ziren verifiers in zkm-contracts; this repository no longer
+carries its own Groth16 verifier.
 
 For a fixed approved profile, proof geometry does not grow with the guest
 workload. Exact gas still depends on the build and encoded packet; the Ethereum
-fixture above is not a complete Metis oracle measurement. Rerun for each approved
-build and representative proof. See the [cost model](../../docs/bridge.md#cost-model) for
-publication costs and explicitly estimated proof-submission budgets.
+fixture above is not a complete Metis settlement measurement. Rerun for each approved
+build and representative proof. See [verification cost](../../docs/settlement.md#verification-cost) for
+the figures measured on a settlement.
 
 Follow [reproduction](../../docs/development.md) to produce a shrink proof with
 Ziren, export it with OPSuccinct, compile the Solidity verifier and run verification
@@ -103,12 +205,36 @@ fixed metadata and AIR while retaining proof values as runtime inputs. Unsupport
 AIR or suites reject. Marker values identify inputs; they are not proof witnesses.
 The metadata lists the root-digest input positions (`digest_inputs`); the
 Poseidon2 program operation carries that explicit field list rather than a
-contiguous range.
+contiguous range. It also holds the shrink machine's row variables
+(`log_row_count`), which the shrink key fixes; the compiler reads them there.
 
 The separate `wire::Profile` codec pins shape and canonical field/hash traversal.
 Its Raw/Shared/Dag modes preserve the full proof. The generated entry also supports
-lossless hash dictionaries and zero-field runs before full verification. Those
-transport mode namespaces are different. Full 256-bit hashes and proof equations
+lossless hash dictionaries, zero-field runs and depth-first Merkle multiproofs
+before full verification. Those transport mode namespaces are different.
+
+A depth-first packet keeps the raw header, every field and the hash slots
+outside the Merkle paths. Then come, per round, the sorted order of its queries
+(two bytes each: the query number and the level where its path meets the next
+one's) and the siblings in the order the walk reads them. The entry copies this
+stream into the path region of the unchanged context, with its word count in
+the first path slot, and keeps mode byte 4, which selects the depth-first walk
+in the tail. The tail checks the order against the indices it samples: strictly
+increasing indices, each level the highest bit in which neighbouring indices
+differ, the last reaching the root, every query exactly once, a repeated index
+only with an equal leaf, and zero padding. It then hashes each tree up from its
+leaves and requires every stream word to be read exactly once.
+`ziren_shrink_export::depth_first`
+writes it from the query indices the Rust verifier sampled, and
+`export_fixture` leaves it as `depth-first.bin`; the two writers give the same
+bytes. The prover service submits the same proof in the two packets of
+[two transactions](#two-transactions), which `export_fixture` leaves as
+`first.bin` and `second.bin` and `native/dfs_transport.py --split` writes
+too. In the tail a mode-5 context takes the place of the walks by copying
+the claims, and `verifyQueries` expands the claims of a second packet to the
+same words before it walks. `native/dfs_transport.py` writes the packet for the measurements: it runs the approved program in the
+reference model, replays the tail's transcript to get the query indices and
+recomputes every root before writing. Full 256-bit hashes and proof equations
 are retained. The protocol domain `ziren-keccak-wire-profile-v1` is unchanged by
 the directory rename; approved profiles still depend on the key descriptor.
 
@@ -151,8 +277,8 @@ opening already on the wire, or zero for a padding column. The decoder
 restores them and the encoder rejects a proof where they differ, so the
 on-chain verifier checks exactly the native proof that decoding produces.
 
-Transport is not canonical on chain. The native entry accepts raw and
-dictionary-encoded packets under one profile and never reads some schema
+Transport is not canonical on chain. The native entry accepts raw,
+dictionary-encoded and depth-first packets under one profile and never reads some schema
 slots, while the Rust decoder accepts exactly one packet per proof.
 Verification is over decoded values; key replay protection on the statement,
 never on a packet hash.
@@ -171,8 +297,8 @@ neither the on-chain verifier nor Ziren's native verifier.
 Kernel, WHIR, math and constructor-created helper code is pinned. Calls use
 `STATICCALL`; frame bounds restrict register updates and prevent replacing proof
 bytes or the expected statement. Partial installation does not authorize proof
-acceptance. The bridge's output oracle computes the expected digest from its authenticated
-statement and accepted predecessor before calling the approved entry.
+acceptance. Metis `L1Settlement` builds the public values from its authenticated
+state and accepted predecessor; the digest is `sha256` of those exact bytes.
 
 ### Compiler tuning
 
@@ -181,6 +307,13 @@ build choices recorded in the external build plan. Optional tuning applies to
 one symbolic program. Lazy linear lanes remain bounded below `2*p`, and strict
 uses/exported results reduce canonically. Identity-branch intervals cannot select
 a lazy-linear kernel. The compiler checks range order, bounds and prerequisites.
+
+Kernels and the generated tail hold a quintic extension element with coefficient
+`i` at bit `51*i` of one word and multiply two of them with two `MULMOD`s modulo
+`2^255 + 2^102 - 1`, which folds `X^5 = 1 - X^2` into the integer product.
+Registers cross kernel boundaries in the packed 32-bit form, and the proof
+cache holds one 32-byte word per operand. The first factor may have coefficients
+up to `2^32`; the second must be below `1.25*p`.
 
 A frozen external `native.json` records kernel boundaries, options and tuning.
 Reconstruction must match the approved sources/bytecode. Approving a new build

@@ -1,0 +1,57 @@
+[package]
+name = "metis-prover"
+description = "Prover service for Metis settlement: proves Batches with the DA, signature, range and aggregation guests and calls L1Settlement.acceptRange"
+version = { workspace = true }
+edition = "2024"
+license = { workspace = true }
+repository = { workspace = true }
+publish = false
+
+[[bin]]
+name = "prover"
+path = "bin/prover.rs"
+
+[[bin]]
+name = "spool-prove"
+path = "bin/spool_prove.rs"
+
+[[bin]]
+name = "proof-config"
+path = "bin/proof_config.rs"
+
+[dependencies]
+metis-da = { path = "../crates/da", features = ["prove"] }
+metis-range = { path = "../crates/range" }
+metis-signature = { path = "../crates/signature" }
+metis-aggregation = { path = "../crates/aggregation", features = ["witness"] }
+metis-da-blob = { workspace = true }
+metis-protocol = { workspace = true }
+metis-execution-stf = { workspace = true }
+alloy = { version = "2", default-features = false, features = ["std", "providers", "provider-http", "rpc-types", "signer-local", "contract", "sol-types", "network", "reqwest-rustls-tls"] }
+alloy-primitives = { version = "1", features = ["serde"] }
+alloy-sol-types = { version = "1" }
+anyhow = { workspace = true }
+async-trait = "0.1"
+bincode = "1.3.3"
+c-kzg = "2"
+chrono = "0.4"
+clap = { version = "4", features = ["derive", "env"] }
+dotenv = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { workspace = true, features = ["std"] }
+alloy-rlp = "0.3"
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "chrono", "runtime-tokio", "tls-rustls", "migrate", "macros", "json"] }
+ssz = { package = "ethereum_ssz", version = "0.10" }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ziren-shrink-export = { path = "../crates/ziren-shrink-export" }
+zkm-pcs = { workspace = true }
+zkm-prover = { workspace = true }
+zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
+
+[dev-dependencies]
+# The Metis history archives the mock node of `tests/node.rs` serves.
+metis-range = { path = "../crates/range", features = ["archive"] }

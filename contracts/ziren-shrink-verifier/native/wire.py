@@ -21,7 +21,8 @@ class Reader:
             return [self.n(4) for _ in range(length)]
         assert kind in (1,2)
         first = self.n(4)
-        tag,stride = (0x40000000,1) if kind == 1 else (0x20000000,4)
+        # An extension reference names five consecutive packet fields.
+        tag,stride = (0x40000000,1) if kind == 1 else (0x20000000,5)
         return [tag+first+i*stride for i in range(length)]
 
     def polys(self):
@@ -96,6 +97,32 @@ def register_result_runs(registers, count):
     return runs
 
 
+def bind_program_source(c):
+    """`_bindProgram`: the application key of the call against the packet.
+
+    Ziren `vk.bytes32()` is the key's eight KoalaBear elements, 31 bits each,
+    most significant first. The proof's public values hold the same elements
+    in the packet fields the program names (op 19), which the kernels bind to
+    the proof's committed digest. Packet fields are canonical, so a key with
+    an element past the modulus equals none of them.
+    """
+    fields=c.application_fields
+    assert len(fields)==8 and len(set(fields))==8
+    checks='\n'.join(
+        f'     difference:=or(difference,xor(le32(mload(add(fields,{4*f}))),and(shr({31*(7-i)},programVKey),0x7fffffff)))'
+        for i,f in enumerate(fields))
+    return f''' function _bindProgram(bytes memory context,bytes32 programVKey) internal pure override {{
+   uint256 difference=uint256(programVKey)>>248;
+   assembly("memory-safe"){{
+     function le32(w)->v{{v:=or(or(byte(0,w),shl(8,byte(1,w))),or(shl(16,byte(2,w)),shl(24,byte(3,w))))}}
+     let fields:=add(context,{32+c.packet+38})
+{checks}
+   }}
+   if(difference!=0) revert WrongProgramVKey(programVKey);
+ }}
+'''
+
+
 def dense_driver_source(layouts, registers):
     """Emit an exact-length decoder whose destinations are approved code."""
     from Crypto.Hash import keccak
@@ -110,8 +137,9 @@ def dense_driver_source(layouts, registers):
             if iszero(eq(returned,{288+32*len(writes)})) {{ invalidFrame(i) }}
             {copies}
         }}''')
-    return f'''function verify(bytes calldata wire, bytes32 outputDigest) external view override returns (bool) {{
-        bytes memory context = _initialize(wire, outputDigest);
+    return f'''function _execute(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) internal view override returns (bytes memory context) {{
+        context = _initialize(wire, outputDigest);
+        _bindProgram(context, programVKey);
         bytes memory addresses = new bytes(20*kernelCount);
         address table = kernelTable;
         assembly("memory-safe") {{ extcodecopy(table,add(addresses,32),1,mload(addresses)) }}
@@ -133,7 +161,6 @@ def dense_driver_source(layouts, registers):
                 returndatacopy(add(state,{32*registers}),0,288)
             }}
         }}
-        return _finish(context);
     }}'''
 
 
@@ -169,7 +196,7 @@ def entry_source(compiler, hashes, max_writes, path_views=False,fused_base=False
             for i,ref in enumerate(refs):body.append(f'{target}[{i}]=bytes32({scalar(ref)});')
             return
         assert all(c.field_kind(ref) in ('F','E') for ref in refs),'noncanonical WHIR field reference'
-        for tag,stride,helper in [(0x20000000,4,'_es'),(0x40000000,1,'_fs')]:
+        for tag,stride,helper in [(0x20000000,5,'_es'),(0x40000000,1,'_fs')]:
             if refs and refs[0]&0xf0000000==tag and refs==list(range(refs[0],refs[0]+n*stride,stride)):
                 body.append(f'{target}={helper}(packet,{refs[0]&0x0fffffff},{n});');return
         body.append(f'{target}=new uint256[]({n});')
@@ -266,7 +293,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
  constructor(address[] memory modules) NativeTerminalVerifier(modules,hex"{hashes}",0x{c.program_hash.hex()}) {{}}
  function _prefixLength() internal pure override returns(uint256){{return {c.prefix};}}
  function _initialize(bytes calldata wire,bytes32 outputDigest) internal pure override returns(bytes memory context){{
-   if(wire.length<38 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x01 || bytes32(wire[6:38])!={profile}) revert InvalidPacket();
+   if(wire.length<38 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={profile}) revert InvalidPacket();
    if(wire[5]!=0x00 && wire[5]!=0x02) revert InvalidPacket();
    if(wire[5]==0x00 && wire.length!={c.wire_bytes}) revert InvalidPacket();
    Wire.validateFields(wire,38,{nf});
@@ -282,7 +309,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
    }}
    {cache_call}
  }}
- function _word(bytes memory data,uint256 at) private pure returns(uint256 value){{
+{bind_program_source(c)} function _word(bytes memory data,uint256 at) private pure returns(uint256 value){{
    assembly("memory-safe"){{value:=mload(add(add(data,32),at))}}
  }}
  function _f(bytes memory packet,uint256 index) private pure returns(uint256 value){{
@@ -290,11 +317,13 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
  }}
  function _e(bytes memory packet,uint256 index) private pure returns(uint256 value){{
    assembly("memory-safe"){{
-     let w:=shr(128,mload(add(add(packet,70),mul(index,4))))
-     value:=or(shl(8,and(w,0x00ff00ff00ff00ff00ff00ff00ff00ff)),and(shr(8,w),0x00ff00ff00ff00ff00ff00ff00ff00ff))
-     value:=or(shl(16,and(value,0x0000ffff0000ffff0000ffff0000ffff)),and(shr(16,value),0x0000ffff0000ffff0000ffff0000ffff))
-     value:=or(shl(32,and(value,0x00000000ffffffff00000000ffffffff)),and(shr(32,value),0x00000000ffffffff00000000ffffffff))
-     value:=or(shl(64,and(value,0x0000000000000000ffffffffffffffff)),shr(64,value))
+     // Five LE32 limbs: reverse the whole word, keep the low 160 bits.
+     let w:=mload(add(add(packet,70),mul(index,4)))
+     value:=or(shl(8,and(w,0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff)),and(shr(8,w),0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff))
+     value:=or(shl(16,and(value,0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff)),and(shr(16,value),0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff))
+     value:=or(shl(32,and(value,0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff)),and(shr(32,value),0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff))
+     value:=or(shl(64,and(value,0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff)),and(shr(64,value),0x0000000000000000ffffffffffffffff0000000000000000ffffffffffffffff))
+     value:=and(or(shl(128,value),shr(128,value)),0xffffffffffffffffffffffffffffffffffffffff)
    }}
  }}
  function _h(bytes memory packet,uint256 index) private pure returns(bytes32 value){{
@@ -304,7 +333,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
    a=new uint256[](count);for(uint256 i;i<count;++i)a[i]=_f(packet,first+i);
  }}
  function _es(bytes memory packet,uint256 first,uint256 count) private pure returns(uint256[] memory a){{
-   a=new uint256[](count);for(uint256 i;i<count;++i)a[i]=_e(packet,first+4*i);
+   a=new uint256[](count);for(uint256 i;i<count;++i)a[i]=_e(packet,first+5*i);
  }}
  function _hs(bytes memory packet,uint256 first,uint256 count) private pure returns(bytes32[] memory a){{
    a=new bytes32[](count);for(uint256 i;i<count;++i)a[i]=_h(packet,first+i);
@@ -345,6 +374,7 @@ contract CompiledTerminalVerifier is NativeTerminalVerifier {{
         assert result_registers is not None and len(result_registers)==count, 'missing approved result layouts'
         dense_driver=dense_driver_source(result_registers,c.registers)
     commitment=keccak.new(digest_bits=256,data=count.to_bytes(32,'big')+bytes.fromhex(hashes)).hexdigest()
+    # `_initialize` and `_bindProgram`.
     init=generated[generated.index(' function _initialize('):generated.index(' function _word(')]
     helpers=generated[generated.index(' function _word('):generated.rfind('}')]
     helpers=helpers.replace('internal pure override returns(bool)','private pure returns(bool)')

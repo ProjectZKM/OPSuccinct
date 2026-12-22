@@ -29,6 +29,7 @@ fn fibonacci_compact_shrink() -> anyhow::Result<()> {
     let public_values = core.public_values.clone();
     let compressed = prover.compress(&vk, core, vec![], opts)?;
     let shrink = prover.shrink_with::<CompactShrink<Keccak256Suite>>(compressed, opts)?;
+
     // This test just generated its own setup key. Production callers must
     // obtain this ID independently, before accepting any submitted proof.
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
@@ -98,7 +99,10 @@ fn fibonacci_compact_shrink() -> anyhow::Result<()> {
     let profile = Profile::from_trusted_proof(&shrink.vk, &shrink.proof, Mode::Raw, false)?;
     let packet = profile.encode(&shrink.proof)?;
     let decoded = profile.decode(&packet)?;
-    assert_eq!(profile.encode(&decoded)?, packet);
+    assert_eq!(
+        bincode::serialize(&decoded)?,
+        bincode::serialize(&shrink.proof)?
+    );
     let rejected = |label: &str, edit: &dyn Fn(&mut Vec<u8>)| {
         let mut bad = packet.clone();
         edit(&mut bad);

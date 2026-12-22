@@ -30,7 +30,8 @@ def main():
     account=rpc('eth_accounts',[])[0]
     program=(a.fixtures/'compiled/program.bin').read_bytes()
     proof=(a.fixtures/'raw.bin').read_bytes()
-    output=bytes.fromhex(json.loads((a.fixtures/'compiled/statement.json').read_text())['output_digest'][2:])
+    statement=json.loads((a.fixtures/'compiled/statement.json').read_text())
+    output=bytes.fromhex(statement['output_digest'][2:]);program_vkey=bytes.fromhex(statement['program_vkey'][2:])
     artifact=json.loads(a.artifact.read_text())
     word=lambda x:x.to_bytes(32,'big')
     program_hash=rpc('web3_sha3',['0x'+program.hex()])
@@ -48,9 +49,9 @@ def main():
     creation=bytes.fromhex(artifact['bytecode']['object'].removeprefix('0x'))+bytes.fromhex(program_hash[2:])
     deployed=send(creation)
     dynamic=lambda b:word(len(b))+b+bytes((-len(b))%32)
-    selector=bytes.fromhex(artifact['methodIdentifiers']['verify(bytes,bytes,bytes32)'])
+    selector=bytes.fromhex(artifact['methodIdentifiers']['verify(bytes,bytes32,bytes,bytes32)'])
     program_tail=dynamic(program)
-    call=selector+word(96)+word(96+len(program_tail))+output+program_tail+dynamic(proof)
+    call=selector+word(128)+program_vkey+word(128+len(program_tail))+output+program_tail+dynamic(proof)
     start=time.perf_counter()
     result=rpc('eth_call',[{'from':account,'to':deployed['contractAddress'],'data':'0x'+call.hex(),'gas':hex(5_000_000_000)},'latest'])
     seconds=time.perf_counter()-start

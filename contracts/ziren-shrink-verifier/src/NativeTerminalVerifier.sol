@@ -16,9 +16,24 @@ abstract contract NativeTerminalVerifier {
     address public immutable kernelTable;
     uint256 public immutable kernelCount;
     bytes32 public immutable verifierProgramHash;
+    /// `IZKMVerifierWithHash`: its first four bytes are the route selector of
+    /// a `ZKMVerifierGateway` and the prefix of `proofBytes`. It commits to
+    /// the verification program, which holds the shrink key and the
+    /// recursion root: one per Ziren version and build. The application is
+    /// not part of it: it is `programVKey` of each call.
+    bytes32 public immutable VERIFIER_HASH;
+    /// What the last `prepare` of each sender left for the second
+    /// transaction: a hash of the program key, the output digest and the
+    /// Merkle claims of the proof it verified.
+    mapping(address => bytes32) public prepared;
     error InvalidKernel(uint256 index);
     error InvalidRegisterUpdate(uint256 offset);
     error InvalidPacket();
+    error WrongVerifierSelector(bytes4 received, bytes4 expected);
+    /// The proof is of another program than `programVKey`, or `programVKey`
+    /// is not a key Ziren writes (`vk.bytes32()`).
+    error WrongProgramVKey(bytes32 programVKey);
+    error InvalidProof();
 
     constructor(address[] memory modules, bytes32 approvedCommitment, uint256 expectedCount, bytes32 sourceProgramHash) {
         require(modules.length != 0 && modules.length == expectedCount && modules.length <= 1228, "kernel count");
@@ -41,6 +56,7 @@ abstract contract NativeTerminalVerifier {
         kernelTable=address(new NativeKernelTable(runtime));
         kernelCount=modules.length;
         verifierProgramHash = sourceProgramHash;
+        VERIFIER_HASH = keccak256(abi.encode(keccak256("ZIREN_COMPACT_SHRINK_KECCAK256_V2"), sourceProgramHash));
     }
 
     function kernels(uint256 index) external view returns(address module) {
@@ -54,8 +70,94 @@ abstract contract NativeTerminalVerifier {
     function _maxReturnLength() internal pure virtual returns (uint256);
     function _finish(bytes memory context) internal view virtual returns (bool);
 
-    function verify(bytes calldata wire, bytes32 outputDigest) external view virtual returns (bool) {
-        bytes memory context = _initialize(wire, outputDigest);
+    /// `_finish` of a first packet: everything but the Merkle walks. Returns
+    /// the hash of what the walks have to check.
+    function _finishFirstPart(bytes memory) internal view virtual returns (bytes32) {
+        revert InvalidPacket();
+    }
+
+    /// Walks the multiproofs of a second packet. Returns the sender it names
+    /// and the hash of the claims they were checked against.
+    function _verifyQueries(bytes calldata) internal view virtual returns (address, bytes32) {
+        revert InvalidPacket();
+    }
+
+    /// Mode bytes of the two packets of a proof sent in two transactions.
+    /// Every other mode is of a whole proof.
+    bytes1 private constant FIRST_PACKET = 0x05;
+    bytes1 private constant SECOND_PACKET = 0x06;
+
+    /// The mode byte of `wire`; zero, a whole proof's, when it has none.
+    function _mode(bytes calldata wire) private pure returns (bytes1) {
+        return wire.length < 6 ? bytes1(0) : wire[5];
+    }
+
+    /// Reverts with `WrongProgramVKey` unless the proof decoded into
+    /// `context` is of the program `programVKey` (Ziren `vk.bytes32()`): the
+    /// key's eight field elements are the application key among the proof's
+    /// public values, which the kernels bind to the proof.
+    function _bindProgram(bytes memory context, bytes32 programVKey) internal pure virtual;
+
+    function VERSION() external pure returns (string memory) {
+        return "compact-shrink-keccak256-v1";
+    }
+
+    /// `IZKMVerifier`: `proofBytes` is the selector followed by the wire
+    /// packet, and the output digest is `sha256(publicValues)` (Ziren
+    /// `PublicValues::hash`). The verifier is built for a Ziren version and
+    /// not for a program: `programVKey` names the program, and a proof of
+    /// another one is refused. The packet is read where the caller put it:
+    /// no call copies it on the way.
+    function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
+        external
+        view
+    {
+        if (proofBytes.length < 4) revert InvalidProof();
+        bytes4 received = bytes4(proofBytes[:4]);
+        bytes4 expected = bytes4(VERIFIER_HASH);
+        if (received != expected) revert WrongVerifierSelector(received, expected);
+        if (!verify(programVKey, proofBytes[4:], sha256(publicValues))) revert InvalidProof();
+    }
+
+    /// Whether `wire` proves that the program `programVKey` committed the
+    /// public values of digest `outputDigest`. `wire` is a whole proof, or
+    /// the second packet of one whose first packet its sender gave `prepare`.
+    function verify(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest)
+        public
+        view
+        virtual
+        returns (bool)
+    {
+        bytes1 mode = _mode(wire);
+        if (mode == FIRST_PACKET) revert InvalidPacket();
+        if (mode == SECOND_PACKET) {
+            (address sender, bytes32 claims) = _verifyQueries(wire);
+            return prepared[sender] == keccak256(abi.encode(programVKey, outputDigest, claims));
+        }
+        return _finish(_execute(programVKey, wire, outputDigest));
+    }
+
+    /// The first of two transactions for a proof too large for one. `wire`
+    /// holds every field element and the hashes outside the Merkle paths.
+    /// Everything is verified here but the Merkle walks; what they have to
+    /// check is kept for the sender, in place of what it prepared before.
+    /// The second packet then goes to `verifyProof`. Anyone may call this: a
+    /// result is of a proof that passed, and it is bound to the statement.
+    function prepare(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) external {
+        if (_mode(wire) != FIRST_PACKET) revert InvalidPacket();
+        bytes32 claims = _finishFirstPart(_execute(programVKey, wire, outputDigest));
+        prepared[msg.sender] = keccak256(abi.encode(programVKey, outputDigest, claims));
+    }
+
+    /// Runs every kernel over the proof decoded from `wire`.
+    function _execute(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest)
+        internal
+        view
+        virtual
+        returns (bytes memory context)
+    {
+        context = _initialize(wire, outputDigest);
+        _bindProgram(context, programVKey);
         uint256 registers = _prefixLength() - 320;
         bytes memory updates = new bytes(_maxReturnLength());
         bytes memory addresses=new bytes(20*kernelCount);
@@ -98,6 +200,5 @@ abstract contract NativeTerminalVerifier {
                 }
             }
         }
-        return _finish(context);
     }
 }

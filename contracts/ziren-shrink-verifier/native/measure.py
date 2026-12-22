@@ -25,6 +25,8 @@ def main():
     ap.add_argument('--out',type=Path,required=True)
     ap.add_argument('--skip-checkpoints',action='store_true')
     ap.add_argument('--profile-whir',action='store_true',help='also measure the auxiliary PCS using the checked intermediate context')
+    ap.add_argument('--dfs-merkle',action='store_true',help='measure mode-4 packets: one depth-first Merkle multiproof per WHIR tree')
+    ap.add_argument('--split-merkle',action='store_true',help='also send the proof in two transactions: a mode-5 packet to prepare, then a mode-6 packet with the multiproofs')
     ap.add_argument('--hash-dictionary',action='store_true',help='measure lossless full-hash dictionary transport; checkpoints still use the original raw packet')
     ap.add_argument('--zero-runs',action='store_true',help='measure lossless mode-3 field zero runs plus the full-hash dictionary')
     ap.add_argument('--zero-run-minimum',type=int,default=8,help='encoder-only minimum zero fields per run (default 8)')
@@ -34,6 +36,7 @@ def main():
     a=ap.parse_args()
     if a.profile_whir and a.skip_checkpoints:ap.error('--profile-whir requires checked intermediate state')
     if a.zero_run_minimum<1:ap.error('zero-run-minimum must be positive')
+    if a.dfs_merkle and (a.zero_runs or a.hash_dictionary):ap.error('--dfs-merkle is its own transport')
     cap=16_777_216
     verification_gas=a.verification_gas_limit if a.verification_gas_limit is not None else cap if a.capped_osaka else 5_000_000_000
     if not 0<verification_gas<1<<64:ap.error('verification-gas-limit must be positive and fit uint64')
@@ -79,11 +82,16 @@ def main():
         return bytes.fromhex(rpc('eth_call',[{'to':address,'data':'0x'+data.hex(),'gas':hex(budget)},'latest'])[2:])
     manifest=json.loads((a.build/'native.json').read_text())
     if a.zero_runs and not manifest.get('zero_run_fields'):ap.error('selected build does not accept mode-3 field runs')
+    if a.dfs_merkle and not manifest.get('dfs_merkle'):ap.error('selected build does not accept mode-4 packets')
+    if a.split_merkle and not manifest.get('split_merkle'):ap.error('selected build does not accept a proof in two transactions')
     assert manifest['context_abi'] in ('sparse-register-updates-v1','dense-register-results-v2'),'unknown native context ABI'
     old_program=(a.fixtures/'compiled/program.bin').read_bytes()
     assert manifest['source_program_hash']=='0x'+kh(old_program).hex()
     packet=(a.fixtures/'raw.bin').read_bytes()
-    output=bytes.fromhex(json.loads((a.fixtures/'compiled/statement.json').read_text())['output_digest'][2:])
+    statement=json.loads((a.fixtures/'compiled/statement.json').read_text())
+    output=bytes.fromhex(statement['output_digest'][2:])
+    assert 'program_vkey' in statement,'statement.json has no program_vkey: export the fixture again'
+    program_vkey=bytes.fromhex(statement['program_vkey'][2:]);assert len(program_vkey)==32
     deployed=[]
     deployments=a.deployments or a.build/'deployments.json'
     deployments.parent.mkdir(parents=True,exist_ok=True)
@@ -95,15 +103,18 @@ def main():
         cached=deployed[i] if i<len(deployed) else None
         code=rpc('eth_getCode',[cached['address'],'latest']) if cached else '0x'
         if not cached or kh(bytes.fromhex(code[2:]))!=bytes.fromhex(k['code_hash'][2:]):
-            receipt=send(creation);cached={'address':receipt['contractAddress'],'gas':int(receipt['gasUsed'],16),'code_hash':k['code_hash']}
+            receipt=send(creation);cached={'index':i,'name':k['name'],'address':receipt['contractAddress'],'gas':int(receipt['gasUsed'],16),'code_hash':k['code_hash']}
             if i<len(deployed):deployed[i]=cached
             else:deployed.append(cached)
+            deployments.write_text(json.dumps(deployed,indent=2)+'\n')
+        elif cached.get('name')!=k['name'] or cached.get('index')!=i:
+            cached={**cached,'index':i,'name':k['name']};deployed[i]=cached
             deployments.write_text(json.dumps(deployed,indent=2)+'\n')
         addresses.append(cached['address']);deploy_gas+=cached['gas']
     print(f'deployed {len(addresses)} native kernels; total deployment gas {deploy_gas}',flush=True)
     if not a.skip_checkpoints:
         approved=json.loads((a.fixtures/'compiled/program.json').read_text())
-        ref=Reference(approved,packet,output)
+        ref=Reference(approved,packet,output,program_vkey)
         prefix=manifest['context_prefix_bytes'];reg_bytes=manifest['registers']*32
         original_context_bytes=prefix+32+len(packet)
         context=bytearray(manifest.get('context_bytes',original_context_bytes))
@@ -111,8 +122,9 @@ def main():
         context[reg_bytes+288:reg_bytes+320]=output
         context[prefix:prefix+32]=word(len(packet));context[prefix+32:original_context_bytes]=packet
         for i,index in enumerate(manifest.get('proof_cache_indices') or []):
-            value=int.from_bytes(packet[38+4*index:54+4*index],'little')
-            at=original_context_bytes+16*i;context[at:at+16]=value.to_bytes(16,'big')
+            # One word per operand: lane j of the five LE32 fields at bit 51*j.
+            value=sum(int.from_bytes(packet[38+4*(index+j):42+4*(index+j)],'little')<<(51*j) for j in range(5))
+            at=original_context_bytes+32*i;context[at:at+32]=value.to_bytes(32,'big')
         for address,k in zip(addresses,manifest['kernels']):
             ref.run(k['start'],k['end'])
             result=call(address,context)
@@ -141,7 +153,7 @@ def main():
         _,root_refs,stripes,point_refs,_=parse(approved_compiler.tail)
         def actual_value(value):
             return int.from_bytes(context[32*value:32*value+32],'big') if value<0x10000000 else ref.get(value)
-        assert [actual_value(value) for value in point_refs]==[int(value,16) for value in rust_vector['point']]
+        assert [actual_value(value) for value in point_refs]==[value if isinstance(value,int) else int(value,16) for value in rust_vector['point']]
         assert [actual_value(value) for value in root_refs]==[int(value,16) for value in rust_vector['roots']]
         assert stripes==rust_vector['stripes']
         (a.build/'checkpoint-validation.json').write_text(json.dumps({
@@ -217,8 +229,12 @@ def main():
         meta=json.loads((a.fixtures/'compiled/program.json').read_text())['metadata']
         submitted=encode_zero_runs(packet,meta['field_count'],meta['hash_count'],a.zero_run_minimum) if a.zero_runs else encode(packet,meta['field_count'],meta['hash_count'])
         assert decode(submitted,meta['field_count'],meta['hash_count'])==packet
+    if a.dfs_merkle:
+        import dfs_transport
+        module,approved,approved_compiler=dfs_transport.load(a.fixtures)
+        submitted,_=dfs_transport.encode(module,approved,approved_compiler,packet,output)
     dynamic=word(len(submitted))+submitted+bytes((-len(submitted))%32)
-    calldata=kh(b'verify(bytes,bytes32)')[:4]+word(64)+output+dynamic
+    calldata=kh(b'verify(bytes32,bytes,bytes32)')[:4]+program_vkey+word(96)+output+dynamic
     receipt=send(calldata,root,verification_gas,require_success=False)
     if int(receipt['status'],16)!=1:
         failure={'scope':'complete proof verification attempt; failed receipt is not a successful gas benchmark',
@@ -254,7 +270,7 @@ def main():
         'closing_module_address':closing,'closing_module_runtime_bytes':closing_runtime_bytes,'closing_module_deployment_gas':closing_gas,
         'total_deployment_gas':deploy_gas+root_deploy_gas+tail_gas+closing_gas,
         'proof_packet_bytes':len(submitted),'expanded_proof_packet_bytes':len(packet),
-        'transport':'field-zero-runs-hash-dictionary-v1' if a.zero_runs else 'full-hash-dictionary-v1' if a.hash_dictionary else 'raw',
+        'transport':'depth-first-merkle-v1' if a.dfs_merkle else 'field-zero-runs-hash-dictionary-v1' if a.zero_runs else 'full-hash-dictionary-v1' if a.hash_dictionary else 'raw',
         'zero_run_minimum':a.zero_run_minimum if a.zero_runs else None,
         'abi_calldata_bytes':len(calldata),'submitted_program_bytes':0,
         'ordinary_calldata_gas':4*tokens,'eip7623_floor':21000+10*tokens,
@@ -262,6 +278,27 @@ def main():
         'local_eth_call_seconds':seconds,'eip7825_cap':cap,'receipt_gas_below_cap':gas<=cap,
         'fits_mainnet_transaction':a.capped_osaka and gas<=cap,
         'times_transaction_cap':gas/16777216,'entry_address':root,'whir_address':tail,'transaction_hash':receipt['transactionHash']}
+    if a.split_merkle:
+        import dfs_transport
+        module,approved,approved_compiler=dfs_transport.load(a.fixtures)
+        first,second,claims=dfs_transport.split(module,approved,approved_compiler,packet,output,bytes.fromhex(account[2:]))
+        def entry(signature,wire):
+            return kh(signature)[:4]+program_vkey+word(96)+output+word(len(wire))+wire+bytes((-len(wire))%32)
+        prepare=entry(b'prepare(bytes32,bytes,bytes32)',first)
+        verify=entry(b'verify(bytes32,bytes,bytes32)',second)
+        assert call(root,verify)==word(0),'the second packet was accepted before the first'
+        first_receipt=send(prepare,root,verification_gas)
+        kept=call(root,kh(b'prepared(address)')[:4]+word(int(account,16)))
+        assert kept==kh(program_vkey+output+claims),'what the first transaction left'
+        assert call(root,verify)==word(1),'the second packet was refused'
+        second_receipt=send(verify,root,verification_gas)
+        def transaction(wire,data,receipt):
+            tokens=data.count(0)+4*(len(data)-data.count(0));used=int(receipt['gasUsed'],16)
+            return {'packet_bytes':len(wire),'abi_calldata_bytes':len(data),'transaction_gas':used,
+                'ordinary_calldata_gas':4*tokens,'eip7623_floor':21000+10*tokens,'execution_gas':used-21000-4*tokens,
+                'transaction_hash':receipt['transactionHash']}
+        report['two_transactions']={'scope':'prepare, then verify of the second packet sent as a transaction; a settlement calls verifyProof inside acceptRange',
+            'first':transaction(first,prepare,first_receipt),'second':transaction(second,verify,second_receipt),'claims':'0x'+claims.hex()}
     report['external_creation_transactions']=len(addresses)+2+int(bool(closing))
     report['total_contracts']=report['external_creation_transactions']+int(table_runtime_bytes is not None)
     if manifest.get('proof_cache_module'):
