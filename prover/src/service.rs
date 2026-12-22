@@ -250,6 +250,15 @@ impl Service {
         );
         let beacon = Beacon::connect(&config.l1_beacon_rpc).await?;
 
+        // A spool's requests are named after the settlement, as the lock is:
+        // the service that holds the lock is the only asker of that name.
+        let spool = match (config.backend, &config.spool_dir) {
+            (Backend::Spool, Some(dir)) => Some(crate::proving::Spool::open(
+                dir,
+                &format!("{chain_id}-{:x}", config.settlement_address),
+            )?),
+            _ => None,
+        };
         let prover = {
             let c = config.clone();
             tokio::task::spawn_blocking(move || {
@@ -257,7 +266,7 @@ impl Service {
                     c.backend,
                     c.aggregation_mode,
                     &network,
-                    c.spool_dir.as_deref(),
+                    spool,
                     c.shrink_export_dir.as_deref(),
                     Elfs {
                         da: &c.da_elf,
@@ -313,6 +322,13 @@ impl Service {
                 cancelled,
                 "requests interrupted by the last shutdown; they will be asked again"
             );
+        }
+        // What that shutdown left in the spool goes with them, under the lock.
+        if let Some(spool) = &prover.spool {
+            let withdrawn = spool.withdraw_all()?;
+            if withdrawn > 0 {
+                warn!(withdrawn, "spooled requests of the last shutdown withdrawn");
+            }
         }
 
         let signer = |key: &str| -> Result<EthereumWallet> {

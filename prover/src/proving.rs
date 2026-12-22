@@ -160,16 +160,14 @@ impl Prover {
         backend: Backend,
         aggregation_mode: AggregationMode,
         network: &Network,
-        spool_dir: Option<&Path>,
+        spool: Option<Spool>,
         shrink_export: Option<&Path>,
         elfs: Elfs<'_>,
     ) -> Result<Self> {
-        let spool = match backend {
-            Backend::Spool => Some(Spool::open(
-                spool_dir.context("the spool backend needs SPOOL_DIR")?,
-            )?),
-            _ => None,
-        };
+        anyhow::ensure!(
+            spool.is_some() == (backend == Backend::Spool),
+            "the spool backend, and no other, needs a spool directory"
+        );
         let client = match backend {
             Backend::Mock => ProverClient::mock(),
             // Spool: this process only sets the programs up, for their keys.
@@ -519,9 +517,14 @@ impl ProofKind {
 /// `ready`, written last. The other side ([`prove_spooled`]) answers with
 /// `proof.bin`, bincode of the `ZKMProofWithPublicValues`, or `error.txt`;
 /// both appear by rename, so a file that exists is whole.
+///
+/// A request's name starts with its kind and the asker's `owner`, so that
+/// several askers can share a directory and each can tell its own requests
+/// ([`withdraw_all`](Self::withdraw_all)).
 #[derive(Debug, Clone)]
 pub struct Spool {
     dir: PathBuf,
+    owner: String,
 }
 
 const READY: &str = "ready";
@@ -543,11 +546,43 @@ fn holds(request: &Path, name: &str) -> bool {
 }
 
 impl Spool {
-    pub fn open(dir: &Path) -> Result<Self> {
+    /// `owner` names the asker: letters, digits and `-`.
+    pub fn open(dir: &Path, owner: &str) -> Result<Self> {
+        anyhow::ensure!(
+            !owner.is_empty()
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "spool owner {owner:?} is not a name"
+        );
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            owner: owner.to_string(),
         })
+    }
+
+    /// Remove every request of this owner, answered or not, and return how
+    /// many there were. For an asker that starts and is the only one of its
+    /// name: a request it finds was left by one that died while waiting.
+    /// Nobody reads its answer, and a prover would still spend a proof on it.
+    pub fn withdraw_all(&self) -> Result<usize> {
+        let mine = format!("{}-", self.owner);
+        let mut withdrawn = 0;
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            // `<kind>-<owner>-...`; no kind holds a `-`.
+            let owned = name
+                .to_str()
+                .and_then(|n| n.split_once('-'))
+                .is_some_and(|(_, rest)| rest.starts_with(&mine));
+            if owned && entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+                withdrawn += 1;
+            }
+        }
+        Ok(withdrawn)
     }
 
     /// Write a request and wait for its answer.
@@ -563,8 +598,9 @@ impl Spool {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis();
         let request = self.dir.join(format!(
-            "{}-{stamp}-{}-{}",
+            "{}-{}-{stamp}-{}-{}",
             kind.as_str(),
+            self.owner,
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -741,10 +777,41 @@ mod tests {
     }
 
     #[test]
+    fn a_spool_withdraws_the_requests_of_its_owner_only() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("metis-spool-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spool = Spool::open(&dir, "1-aa")?;
+        assert!(Spool::open(&dir, "../1").is_err());
+        // Left by an asker that died: one waiting, one answered. Another
+        // asker's, whose name starts the same, and a file are not touched.
+        let left = |name: &str, answered: bool| -> Result<PathBuf> {
+            let request = dir.join(name);
+            std::fs::create_dir(&request)?;
+            std::fs::write(request.join(READY), b"")?;
+            if answered {
+                std::fs::write(request.join(PROOF), b"")?;
+            }
+            Ok(request)
+        };
+        left("shrink-1-aa-1700000000000-7-0", false)?;
+        left("compressed-1-aa-1700000000000-7-1", true)?;
+        let other = left("shrink-1-aab-1700000000000-7-0", false)?;
+        std::fs::write(dir.join("shrink-1-aa-note"), b"")?;
+        assert_eq!(spooled_requests(&dir)?.len(), 2);
+
+        assert_eq!(spool.withdraw_all()?, 2);
+        assert_eq!(spooled_requests(&dir)?, [other]);
+        assert!(dir.join("shrink-1-aa-note").exists());
+        assert_eq!(spool.withdraw_all()?, 0);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn spool_round_trip() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("metis-spool-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let spool = Spool::open(&dir)?;
+        let spool = Spool::open(&dir, "1-aa")?;
         assert!(spooled_requests(&dir)?.is_empty());
 
         // The other side: answer the first request with a mock proof.

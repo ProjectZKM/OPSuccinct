@@ -310,7 +310,12 @@ spool-prove --backend cuda --watch /shared/spool
   `PROVER_BACKEND` of the job's environment).
 - A request is a directory holding `program.elf`, `stdin.bin`, `kind`
   (`compressed`, `groth16`, `plonk` or `shrink`) and, written last, `ready`. The
-  answer is `proof.bin` or `error.txt`.
+  answer is `proof.bin` or `error.txt`. Its name starts with the kind, the
+  L1 chain ID and the settlement address.
+- A service that starts removes the requests of its settlement that an
+  earlier one left, once it holds the lock, so that no proof is spent on a
+  request nobody waits for. A request that was being proven then fails on
+  the prover's side.
 - `spool-prove` proves each request in a child process, and answers with
   an error for a child that died, so a crash of the SDK's prover fails the
   request instead of leaving the service waiting.

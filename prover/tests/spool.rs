@@ -18,7 +18,7 @@ fn a_prover_that_dies_answers_with_an_error() {
     let service = std::thread::spawn({
         let dir = dir.clone();
         move || {
-            Spool::open(&dir)
+            Spool::open(&dir, "test")
                 .unwrap()
                 .prove(
                     ProofKind::Compressed,
