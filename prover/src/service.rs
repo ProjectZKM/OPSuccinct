@@ -27,7 +27,10 @@ use crate::{
     },
     l1::{Indexer, published},
     metis_rpc::{MetisRpc, ReplayConfig},
-    proving::{AggregationMode, Backend, Elfs, Prover, ShrinkPacket, Sub, onchain_proof},
+    proving::{
+        AggregationMode, Backend, Elfs, Prover, ShrinkPacket, Spool, Sub, onchain_proof,
+        output_digest,
+    },
 };
 use alloy::{
     network::EthereumWallet,
@@ -39,7 +42,6 @@ use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, bail, ensure};
 use metis_aggregation::aggregate;
 use metis_range::{RollupConfig, Schedule};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -101,9 +103,8 @@ pub struct Service {
     /// Shrink mode: the `prepare` sent and not yet seen mined, the first of
     /// the two transactions of a proof.
     preparing: Option<Sent>,
-    /// The aggregation request whose settlement the node last refused in a
-    /// simulation, and how often in a row ([`refusals`]).
-    refused: Option<(i64, u32)>,
+    /// The aggregation request whose settlement is being refused.
+    refused: Option<Refused>,
     /// The Batch last reported as advancing more heights than one settlement
     /// may, so that it is reported once and not in every loop.
     oversized: Option<B256>,
@@ -123,29 +124,61 @@ struct Sent {
     at: Instant,
 }
 
-/// Simulations in a row that must refuse a proof's settlement before the
-/// proof is given up. One refusal can pass: the anchor moves between the read
-/// of it and the simulation, and a proof takes hours to make again.
-const REFUSALS: u32 = 3;
+/// How long a proof's settlement must be refused, in every pass that tries
+/// it, before the proof is given up. A refusal can pass: the anchor moves
+/// between the read of it and the simulation, nodes behind one address are
+/// at different heights, a block is replaced. None of that outlasts the two
+/// epochs L1 takes to finalize, and a proof takes hours to make again.
+const REFUSED_FOR: Duration = Duration::from_secs(15 * 60);
 
-/// How often in a row the settlement of `request` was refused, this time
-/// included, when `last` is the count kept so far.
-fn refusals(last: Option<(i64, u32)>, request: i64) -> u32 {
-    match last {
-        Some((id, n)) if id == request => n + 1,
-        _ => 1,
+/// How often a settlement that stays refused is reported.
+const REFUSAL_REPORTED_EVERY: Duration = Duration::from_secs(60);
+
+/// A settlement refused in every pass that tried it since `since`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Refused {
+    /// The aggregation request.
+    request: i64,
+    since: Instant,
+    /// When it was last reported.
+    reported: Instant,
+}
+
+impl Refused {
+    /// The refusal of `request` at `now`, after `last`: it goes on from
+    /// `last` when that is of the same request, and starts otherwise.
+    fn at(last: Option<Self>, request: i64, now: Instant) -> Self {
+        match last {
+            Some(last) if last.request == request => last,
+            _ => Self {
+                request,
+                since: now,
+                reported: now,
+            },
+        }
+    }
+
+    /// Whether the proof is given up at `now`.
+    fn given_up(&self, now: Instant) -> bool {
+        now.duration_since(self.since) >= REFUSED_FOR
     }
 }
 
 /// Whether the node ran the call and it reverted. A node that was not
 /// reached, or that did not run the call, says nothing about the proof.
 fn reverted(e: &alloy::contract::Error) -> bool {
-    match e {
-        alloy::contract::Error::TransportError(e) => e
-            .as_error_resp()
-            .is_some_and(|answer| answer.message.contains("revert")),
-        _ => false,
-    }
+    let alloy::contract::Error::TransportError(e) = e else {
+        return false;
+    };
+    // Nodes word a revert differently; one that names none in its message
+    // still returns the revert's data, a string of hex.
+    e.as_error_resp().is_some_and(|answer| {
+        answer.message.contains("revert")
+            || answer
+                .data
+                .as_ref()
+                .is_some_and(|data| serde_json::from_str::<Bytes>(data.get()).is_ok())
+    })
 }
 
 /// The fee a transaction must offer to replace one that offered `fee`: an
@@ -281,7 +314,7 @@ impl Service {
         // A spool's requests are named after the settlement, as the lock is:
         // the service that holds the lock is the only asker of that name.
         let spool = match (config.backend, &config.spool_dir) {
-            (Backend::Spool, Some(dir)) => Some(crate::proving::Spool::open(
+            (Backend::Spool, Some(dir)) => Some(Spool::open(
                 dir,
                 &format!("{chain_id}-{:x}", config.settlement_address),
             )?),
@@ -888,22 +921,28 @@ impl Service {
     }
 
     /// The node refused to settle `request` with its proof: `why`. A proof
-    /// refused [`REFUSALS`] times in a row is failed, which counts as an
+    /// that stays refused for [`REFUSED_FOR`] is failed, which counts as an
     /// attempt, so that the Batches are proven again and not offered forever;
     /// after `MAX_ATTEMPTS` they are not asked for again.
     async fn refuse(&mut self, request: i64, why: String) -> Result<()> {
-        let times = refusals(self.refused, request);
-        if times < REFUSALS {
-            warn!(id = request, times, "settlement refused: {why}");
-            self.refused = Some((request, times));
-            return Ok(());
+        let now = Instant::now();
+        let started = self.refused.is_none_or(|last| last.request != request);
+        let mut refused = Refused::at(self.refused, request, now);
+        if refused.given_up(now) {
+            error!(
+                id = request,
+                "settlement refused for {:?}; the proof is given up: {why}",
+                now.duration_since(refused.since)
+            );
+            self.refused = None;
+            return self.ctx.db.fail(request, &why).await;
         }
-        error!(
-            id = request,
-            "settlement refused {times} times; the proof is given up: {why}"
-        );
-        self.refused = None;
-        self.ctx.db.fail(request, &why).await
+        if started || now.duration_since(refused.reported) >= REFUSAL_REPORTED_EVERY {
+            warn!(id = request, "settlement refused: {why}");
+            refused.reported = now;
+        }
+        self.refused = Some(refused);
+        Ok(())
     }
 
     /// Shrink mode: whether the verifier holds, for this sender, what the
@@ -911,6 +950,9 @@ impl Service {
     /// pass on the second. One transaction of a public node does not hold
     /// the proof, so the first packet goes to `prepare` of the verifier,
     /// which is sent here and waited for, one look per loop.
+    ///
+    /// A `prepare` that is mined and leaves another result is not sent
+    /// again, at most of a block's gas each time: the proof is failed.
     async fn prepared(&mut self, request: i64, stored: &[u8], values: &[u8]) -> Result<bool> {
         let ctx = self.ctx.clone();
         let packet: ShrinkPacket = bincode::deserialize(stored)?;
@@ -921,35 +963,69 @@ impl Service {
             self.preparing = None;
             return Ok(true);
         }
+        // Read before the receipts, so that a nonce seen used here is the
+        // nonce of a transaction whose receipt is there to find.
+        let count = || self.sender.get_transaction_count(self.sender_address);
+        let mined = count().await?;
         match &self.preparing {
             Some(sent) => {
                 for &tx in &sent.transactions {
                     let Some(receipt) = ctx.l1.get_transaction_receipt(tx).await? else {
                         continue;
                     };
+                    let sent_for = sent.request;
+                    if !receipt.status() {
+                        self.preparing = None;
+                        bail!("prepare reverted: {tx}");
+                    }
+                    // What it left, in its own block: a node that lags
+                    // behind the receipt would answer with what was there
+                    // before.
+                    let block = receipt.block_number.context("receipt without block")?;
+                    let kept = verifier
+                        .prepared(self.sender_address)
+                        .block(block.into())
+                        .call()
+                        .await?;
                     self.preparing = None;
-                    ensure!(receipt.status(), "prepare reverted: {tx}");
-                    // Mined since the look above: the next loop sees it kept.
+                    // A `prepare` of an earlier request leaves that one's.
+                    if sent_for == request && kept != expected {
+                        let why = format!(
+                            "prepare {tx} left {kept} with the verifier, not {expected}: \
+                             another verifier build, or another user of the sender's key"
+                        );
+                        error!(id = request, "{why}; the proof is given up");
+                        ctx.db.fail(request, &why).await?;
+                    }
                     return Ok(false);
                 }
-                if sent.at.elapsed() < SENT_TIMEOUT {
+                if mined > sent.nonce {
+                    // Another transaction took the nonce: none of these is
+                    // mined any more.
+                    self.preparing = None;
+                } else if sent.at.elapsed() < SENT_TIMEOUT {
                     return Ok(false);
                 }
             }
             // After a restart a `prepare` may still be on its way. It costs
-            // most of a block's gas, so it is not sent twice.
+            // most of a block's gas, so it is not sent twice: the sender's
+            // pending transaction is waited for as one sent here, and
+            // replaced like it when it is not mined in time.
             None => {
-                let count = |pending: bool| {
-                    let count = self.sender.get_transaction_count(self.sender_address);
-                    if pending { count.pending() } else { count }
-                };
-                if count(true).await? > count(false).await? {
+                if count().pending().await? > mined {
+                    self.preparing = Some(Sent {
+                        request,
+                        transactions: Vec::new(),
+                        nonce: mined,
+                        max_fee: 0,
+                        priority_fee: 0,
+                        at: Instant::now(),
+                    });
                     return Ok(false);
                 }
             }
         }
-        let output = <[u8; 32]>::from(Sha256::digest(values));
-        let call = verifier.prepare(key, Bytes::from(packet.first), output.into());
+        let call = verifier.prepare(key, Bytes::from(packet.first), output_digest(values));
         if let Err(e) = call.call().await {
             if reverted(&e) {
                 self.refuse(request, format!("prepare would revert: {e}"))
@@ -958,7 +1034,9 @@ impl Service {
             }
             return Err(e).context("simulate prepare");
         }
+        self.refused = None;
         let earlier = self.preparing.take();
+        let replaces = earlier.is_some();
         let (nonce, max_fee, priority_fee, mut transactions) =
             self.nonce_and_fees(earlier, "prepare").await?;
         let sent = call
@@ -973,7 +1051,9 @@ impl Service {
             info!(id = request, tx = %pending.tx_hash(), nonce, "prepare sent");
             transactions.push(*pending.tx_hash());
         }
-        if !transactions.is_empty() {
+        // A replacement that was refused keeps its nonce and fees, so that
+        // the next one offers more.
+        if replaces || !transactions.is_empty() {
             self.preparing = Some(Sent {
                 request,
                 transactions,
@@ -984,6 +1064,47 @@ impl Service {
             });
         }
         sent.map(|_| false)
+    }
+
+    /// The proof bytes `acceptRange` takes for `request`, from the proof a
+    /// real backend stored. None when they cannot be sent in this pass: a
+    /// shrink proof whose first transaction is not mined yet, or a proof of
+    /// another mode, which is cancelled.
+    async fn stored_proof(&mut self, request: &Request, values: &[u8]) -> Result<Option<Bytes>> {
+        let stored = request
+            .proof
+            .as_deref()
+            .context("aggregation without proof")?;
+        let selector = self.shrink_selector().await?;
+        let mode = self.ctx.config.aggregation_mode;
+        match onchain_proof(stored, mode, selector, self.sender_address) {
+            // A shrink proof goes in two transactions: these bytes are its
+            // second packet, which the verifier takes once it holds what
+            // the first leaves.
+            Ok(proof) => {
+                let ready = mode != AggregationMode::Shrink
+                    || self.prepared(request.id, stored, values).await?;
+                Ok(ready.then(|| Bytes::from(proof)))
+            }
+            // Proved before a restart in another mode: this verifier route
+            // cannot take it. Without the request the Batches are asked for
+            // again, in this mode.
+            Err(e) => {
+                warn!(
+                    id = request.id,
+                    "aggregation proof cannot be sent in the configured mode ({e:#}); cancelling"
+                );
+                self.ctx
+                    .db
+                    .transition(
+                        request.id,
+                        RequestStatus::Complete,
+                        RequestStatus::Cancelled,
+                    )
+                    .await?;
+                Ok(None)
+            }
+        }
     }
 
     /// Submit the finished aggregation that starts at the Accepted cursor.
@@ -1076,41 +1197,9 @@ impl Service {
                 if let Err(e) = check_submission(committed, &values, true) {
                     return self.refuse(request.id, format!("{e:#}")).await;
                 }
-                let stored = request
-                    .proof
-                    .as_deref()
-                    .context("aggregation without proof")?;
-                let selector = self.shrink_selector().await?;
-                let mode = ctx.config.aggregation_mode;
-                match onchain_proof(stored, mode, selector, self.sender_address) {
-                    // A shrink proof goes in two transactions: these bytes
-                    // are its second packet, which the verifier takes once
-                    // it holds what the first leaves.
-                    Ok(proof) => {
-                        if mode == AggregationMode::Shrink
-                            && !self.prepared(request.id, stored, &values).await?
-                        {
-                            return Ok(());
-                        }
-                        Bytes::from(proof)
-                    }
-                    // Proved before a restart in another mode: this verifier
-                    // route cannot take it. Without the request the Batches
-                    // are asked for again, in this mode.
-                    Err(e) => {
-                        warn!(
-                            id = request.id,
-                            "aggregation proof cannot be sent in the configured mode ({e:#}); cancelling"
-                        );
-                        ctx.db
-                            .transition(
-                                request.id,
-                                RequestStatus::Complete,
-                                RequestStatus::Cancelled,
-                            )
-                            .await?;
-                        return Ok(());
-                    }
+                match self.stored_proof(&request, &values).await? {
+                    Some(proof) => proof,
+                    None => return Ok(()),
                 }
             }
         };
@@ -1637,14 +1726,21 @@ mod tests {
     }
 
     #[test]
-    fn a_proof_is_given_up_after_refusals_in_a_row() {
-        let mut kept = None;
-        for times in 1..=REFUSALS {
-            assert_eq!(refusals(kept, 7), times);
-            kept = Some((7, times));
-        }
-        // Another request starts its own count.
-        assert_eq!(refusals(kept, 8), 1);
+    fn a_proof_is_given_up_once_refused_for_long_enough() {
+        let start = Instant::now();
+        let later = |secs| start + Duration::from_secs(secs);
+        let first = Refused::at(None, 7, start);
+        assert!(!first.given_up(start));
+        // The same request goes on from its first refusal.
+        let again = Refused::at(Some(first), 7, later(600));
+        assert_eq!(again.since, start);
+        assert!(!again.given_up(later(600)));
+        assert!(!again.given_up(start + REFUSED_FOR - Duration::from_secs(1)));
+        assert!(again.given_up(start + REFUSED_FOR));
+        // Another request starts its own time.
+        let other = Refused::at(Some(again), 8, later(900));
+        assert_eq!(other.since, later(900));
+        assert!(!other.given_up(later(900)));
     }
 
     #[test]
@@ -1662,6 +1758,11 @@ mod tests {
             3,
             "execution reverted: custom error 0x09bde339"
         )));
+        // A node that words it otherwise still returns the revert's data.
+        let data = serde_json::json!({ "code": -32015, "message": "VM execution error.", "data": "0x09bde339" });
+        assert!(reverted(&Error::TransportError(RpcError::ErrorResp(
+            serde_json::from_value(data).unwrap()
+        ))));
         assert!(!reverted(&answer(-32005, "rate limit exceeded")));
         assert!(!reverted(&Error::TransportError(
             TransportErrorKind::backend_gone()

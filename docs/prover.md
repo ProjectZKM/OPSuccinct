@@ -111,13 +111,15 @@ was decides whether it counts:
 | The Batch's Blobs fail the DA check against its Manifest, or its Manifest names other heights than the network signed | Yes, and against the Batch | After `MAX_ATTEMPTS` the Batch is passed over for another one registered at the same height on the same parent, if there is one |
 | The input could not be read from the nodes, for example L1 state the node has pruned | No | Asked again on every pass |
 | The service restarted while the request ran | No | The request is cancelled and asked again |
-| The settlement refuses a finished aggregation: its public values are not the ones the settlement would verify, or the node reverts the simulation of `prepare` or `acceptRange`, in three passes in a row | Yes | The Batches are proven again; not asked again after `MAX_ATTEMPTS` |
+| The settlement refuses a finished aggregation: its public values are not the ones the settlement would verify, or the node reverts the simulation of `prepare` or `acceptRange`, in every pass for 15 minutes | Yes | The Batches are proven again; not asked again after `MAX_ATTEMPTS` |
 
 - No other failure than the fourth passes a Batch over.
-- A node that is not reached, or that answers with another error than a
-  revert, refuses nothing: the same proof is offered on the next pass. So
-  is the proof of a transaction that was mined and reverted, which the
-  next simulation decides about.
+- A node that is not reached, or that answers with an error that neither
+  names a revert nor carries a revert's data, refuses nothing: the same
+  proof is offered on the next pass. So is the proof of a transaction that
+  was mined and reverted, which the next simulation decides about.
+- The 15 minutes start at the first refusal and end with a simulation that
+  passes. They are kept in memory: a restart starts them over.
 - An aggregation is counted under its checkpoint, so a later checkpoint
   starts over.
 - Requests are planned, counted and started under the four program keys and
@@ -379,17 +381,27 @@ cargo run --release -p ziren-shrink-export --features machine --example export_f
 ```
 
 Then build and deploy as from step 3 of
-[the reproduction](development.md#3-build-the-verifier). Until the
-verifier is deployed and reached, the service finds no verifier to read the
-selector from, or `acceptRange` would revert, and it sends nothing; the proof
-stays stored and the service tries again on every pass of its loop.
+[the reproduction](development.md#3-build-the-verifier). Until a
+verifier is deployed where the service looks for one, it finds none to read
+the selector from and sends nothing; the proof stays stored and the service
+tries again on every pass of its loop. A verifier that is there and reverts
+`prepare`, or a settlement that reverts `acceptRange` with it, is a refusal
+([failures](#failures)): after 15 minutes of it the proof is given up and
+made again. So point the service at the verifier, and the settlement or its
+gateway at it, before the proof is made or in one step.
 
 - The verifier must be built to take a proof in two transactions
   (`split-merkle`, which `scripts/build-native.py` sets). An older one
   refuses `prepare`, and the service sends nothing.
 - A `prepare` that is not mined in ten minutes is replaced at higher fees,
   as `acceptRange` is. After a restart the service does not send one while
-  a transaction of its address is pending: it uses most of a block's gas.
+  a transaction of its address is pending, since it uses most of a block's
+  gas: it waits for that transaction as for one it sent, and replaces it
+  after ten minutes.
+- A `prepare` that is mined and leaves another result with the verifier
+  than the service expects is not sent again: the proof is failed, which
+  counts against `MAX_ATTEMPTS`. Nothing else should use the sender's key
+  with that verifier.
 - The two transactions were measured on a local node
   ([figures](../contracts/ziren-shrink-verifier/README.md#two-transactions)).
   The service has not yet sent them in a run.

@@ -389,9 +389,15 @@ impl ShrinkPacket {
     /// packet, when it is sent for the program `program_vkey` and the public
     /// values `values`: the verifier hashes the same three words.
     pub fn prepared(&self, program_vkey: B256, values: &[u8]) -> B256 {
-        let output: [u8; 32] = Sha256::digest(values).into();
-        keccak256([&program_vkey[..], &output, &self.claims].concat())
+        let output = output_digest(values);
+        keccak256([&program_vkey[..], &output[..], &self.claims].concat())
     }
+}
+
+/// The output digest the shrink verifier takes for the public values
+/// `values`: `verifyProof` hashes them so, and `prepare` is given the digest.
+pub fn output_digest(values: &[u8]) -> B256 {
+    B256::from(<[u8; 32]>::from(Sha256::digest(values)))
 }
 
 /// Encode a shrink proof of the program of `vk` for the Solidity verifier.
@@ -755,15 +761,25 @@ mod tests {
             ..packet.clone()
         })?;
         assert!(onchain_proof(&mock, AggregationMode::Shrink, Some(selector), sender).is_err());
+        Ok(())
+    }
 
-        // What the verifier keeps: keccak256(abi.encode(key, sha256(values), claims)).
-        let key = B256::repeat_byte(1);
+    /// `keccak256(abi.encode(programVKey, sha256(values), claims))`.
+    #[test]
+    fn the_service_expects_what_prepare_keeps() {
+        let packet = ShrinkPacket {
+            public_values: vec![1, 2],
+            first: Vec::new(),
+            second: Vec::new(),
+            claims: [5; 32],
+            profile_id: [6; 32],
+        };
         let output: [u8; 32] = Sha256::digest([1, 2]).into();
+        assert_eq!(output_digest(&[1, 2]), B256::from(output));
         assert_eq!(
-            packet.prepared(key, &[1, 2]),
+            packet.prepared(B256::repeat_byte(1), &[1, 2]),
             keccak256([[1; 32], output, [5; 32]].concat())
         );
-        Ok(())
     }
 
     #[test]
