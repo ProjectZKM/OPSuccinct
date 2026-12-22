@@ -144,7 +144,7 @@ def encode(module, manifest, c, raw, output):
     kept, stream, trees = parts(module, manifest, c, raw, output)
     hashes_at = 38 + 4 * c.meta['field_count']
     packet = raw[:5] + b'\x04' + raw[6:hashes_at] + kept + stream
-    hint_bytes = 2 * sum(tree['queries'] for tree in trees if tree['first'])
+    hint_bytes = 2 * sum(tree['queries'] for tree in trees if tree['opens_round'])
     shape = {'raw_bytes': len(raw), 'packet_bytes': len(packet), 'raw_path_slots': module.dfs_path_layout(c)[1],
              'hint_bytes': hint_bytes, 'siblings': sum(tree['siblings'] for tree in trees),
              'trees': [{k: tree[k] for k in ('round', 'height', 'queries', 'distinct', 'siblings')} for tree in trees]}
@@ -160,7 +160,7 @@ def split(module, manifest, c, raw, output, sender):
     first = raw[:5] + b'\x05' + raw[6:hashes_at] + kept
     packed, words = b'', b''
     for tree in trees:
-        if tree['first']:
+        if tree['opens_round']:
             packed += b''.join(index.to_bytes(4, 'big') for index in tree['indices'])
             words += b''.join(index.to_bytes(32, 'big') for index in tree['indices'])
         claims = tree['root'] + b''.join(tree['leaf_hashes'])
@@ -205,10 +205,10 @@ def parts(module, manifest, c, raw, output):
             root, read = walk(hint, indices, leaf_hashes, paths, height)
             if root != slot(root_ref):
                 raise ValueError(f'round {r}: recomputed root differs')
-            trees.append({'round': r, 'height': height, 'queries': len(indices), 'first': root_ref == groups[0][1],
+            trees.append({'round': r, 'height': height, 'queries': len(indices), 'opens_round': root_ref == groups[0][1],
                           'distinct': len(set(indices)), 'siblings': len(read), 'read': read,
                           'indices': indices, 'leaf_hashes': leaf_hashes, 'root': root})
-    first, count, runs = module.dfs_path_layout(c)
+    _, count, runs = module.dfs_path_layout(c)
     kept = b''.join(raw[hashes_at + 32 * start:hashes_at + 32 * (start + n)] for start, n in runs)
     stream = hint_bytes + bytes(-len(hint_bytes) % 32) + b''.join(s for tree in trees for s in tree['read'])
     assert len(stream) // 32 <= count - 1

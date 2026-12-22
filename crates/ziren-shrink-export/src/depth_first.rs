@@ -53,6 +53,7 @@ pub struct Split {
     /// key and the output digest.
     pub claims: [u8; 32],
 }
+
 /// Level of a query whose index the next query repeats.
 const REPEATED: u8 = 0xff;
 
@@ -97,6 +98,7 @@ fn siblings_read(hint: &[(usize, u8)]) -> Vec<(usize, usize)> {
 }
 
 /// The root the verifier's walk computes: `siblings_read` with the hashing.
+/// `hint` is of at least one query.
 fn root(
     hint: &[(usize, u8)],
     indices: &[usize],
@@ -124,7 +126,7 @@ fn root(
         }
         finished.push((current, top as usize));
     }
-    finished.last().map_or([0; 32], |&(hash, _)| hash)
+    finished.last().expect("a walk of at least one query").0
 }
 
 /// What the packets are put together from.
@@ -255,6 +257,8 @@ fn parts(
             height < REPEATED as usize && group.iter().all(|leaf| leaf.path_len == height),
             "the leaves of one oracle have paths of different heights",
         )?;
+        // The second packet carries an index in four bytes.
+        ensure(height <= 32, "an oracle is higher than an index is wide")?;
         ensure(
             list.iter().all(|&index| index >> height == 0),
             "a query index exceeds its oracle",

@@ -15,7 +15,7 @@ pub struct Db {
     /// Whether this service proves or mocks. Requests are asked, read and
     /// counted in this mode only: on one database and settlement, a mock
     /// proof is no proof for a service that proves.
-    mode: i16,
+    mode: RequestMode,
 }
 
 const REQUEST_COLUMNS: &str = "id, req_type, status, mode, start_height, end_height, batch_ids, \
@@ -65,7 +65,7 @@ impl Db {
             pool,
             chain_id: chain_id as i64,
             settlement: settlement.to_vec(),
-            mode: mode as i16,
+            mode,
         })
     }
 
@@ -367,7 +367,7 @@ impl Db {
         after: u64,
         c: &Commitments,
     ) -> Result<Vec<Request>> {
-        let mode = self.mode;
+        let mode = self.mode as i16;
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3 AND end_height > $4
@@ -401,7 +401,7 @@ impl Db {
         checkpoint: Option<B256>,
         c: &Commitments,
     ) -> Result<i64> {
-        let mode = self.mode;
+        let mode = self.mode as i16;
         let ids: Vec<Vec<u8>> = batch_ids.iter().map(|b| b.to_vec()).collect();
         let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
@@ -433,7 +433,7 @@ impl Db {
     /// proof that failed while proving, nor an input the nodes did not serve,
     /// nor a rejection by other programs than the current ones.
     pub async fn batch_rejections(&self, batch_id: B256, c: &Commitments) -> Result<i64> {
-        let mode = self.mode;
+        let mode = self.mode as i16;
         let (n,): (i64,) = sqlx::query_as(&format!(
             "SELECT count(*) FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND batch_ids = $3
@@ -456,7 +456,7 @@ impl Db {
 
     /// The next request to prove: aggregations first, then the lowest heights.
     pub async fn next_unrequested(&self, c: &Commitments) -> Result<Option<Request>> {
-        let mode = self.mode;
+        let mode = self.mode as i16;
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND status = {UNREQUESTED}

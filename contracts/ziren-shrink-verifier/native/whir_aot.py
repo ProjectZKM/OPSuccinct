@@ -142,7 +142,7 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
     # of the second transaction against the same words.
     split = getattr(c, 'split_merkle', False)
     assert dfs or not split, 'the second transaction carries depth-first multiproofs'
-    trees = []  # per tree: round, queries, height, memory offsets of its claims
+    trees = []  # per tree: round, queries, height, whether it is the first of its round, memory offsets of its claims
     if split:
         claims_at = free_memory
         claims_words = sum(hint_counts) + len(roots) * (1 + hint_counts[0]) + sum(1 + n for n in hint_counts[1:])
@@ -239,10 +239,11 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
                 round_claims[len(round_claims)] = claims_cursor
                 claimed.append(f'mcopy({claims_cursor},{indices_at},{32 * n})')
                 claims_cursor += 32 * n
+            this_round = len(round_claims) - 1
             claimed.append(f'mstore({claims_cursor},{root_expr})')
             claimed.append(f'dfsLeaves({f0},{fs},{4 * rows * width},{n}) mcopy({claims_cursor + 32},{leaf_hashes_at},{32 * n})')
-            trees.append({'round': len(round_claims) - 1, 'queries': n, 'height': height, 'first': order,
-                          'indices': round_claims[len(round_claims) - 1], 'root': claims_cursor})
+            trees.append({'round': this_round, 'queries': n, 'height': height, 'opens_round': order,
+                          'indices': round_claims[this_round], 'root': claims_cursor})
             claims_cursor += 32 * (1 + n)
             emit(f'switch byte(5,calldataload({packet})) case 4 {{')
         else:
@@ -576,7 +577,7 @@ def aot_whir_source(c, helpers_source, transcript_base, cfg, roots, stripes, poi
         lines.append(f'let ptr:={orders + 32 * hint_words} let top:=0')
         for tree in trees:
             count = tree['queries']
-            if tree['first']:
+            if tree['opens_round']:
                 lines.append(f'mcopy({indices_at},{tree["indices"]},{32 * count})')
                 lines.append(f'dfsOrder({orders + 2 * sum(hint_counts[:tree["round"]])},{count},{tree["height"]})')
             lines.append(f'mcopy({leaf_hashes_at},{tree["root"] + 32},{32 * count})')

@@ -923,8 +923,7 @@ def split_entry(source,c):
                          ('if or(lt(returndatasize(),32),gt(mload(0),1)){revert(0,0)}','if iszero(eq(returndatasize(),32)){revert(0,0)}')]:
         assert first_part.count(before)==1,before
         first_part=first_part.replace(before,after,1)
-    from Crypto.Hash import keccak
-    selector=keccak.new(digest_bits=256,data=b'verifyQueries(bytes)').hexdigest()[:8]
+    selector=kh(b'verifyQueries(bytes)')[:4].hex()
     queries=f''' function _verifyQueries(bytes calldata wire) internal view override returns(address sender,bytes32 claims){{
    if(wire.length<58 || bytes4(wire[:4])!=0x5a4b4554 || wire[4]!=0x02 || bytes32(wire[6:38])!={c.meta["profile_id"]}) revert InvalidPacket();
    sender=address(bytes20(wire[38:58]));

@@ -82,11 +82,14 @@ abstract contract NativeTerminalVerifier {
         revert InvalidPacket();
     }
 
-    /// 1 for the first packet of a proof sent in two transactions (mode
-    /// byte 5), 2 for the second (mode byte 6), 0 for a whole proof.
-    function _part(bytes calldata wire) private pure returns (uint256) {
-        if (wire.length < 6) return 0;
-        return wire[5] == 0x05 ? 1 : wire[5] == 0x06 ? 2 : 0;
+    /// Mode bytes of the two packets of a proof sent in two transactions.
+    /// Every other mode is of a whole proof.
+    bytes1 private constant FIRST_PACKET = 0x05;
+    bytes1 private constant SECOND_PACKET = 0x06;
+
+    /// The mode byte of `wire`; zero, a whole proof's, when it has none.
+    function _mode(bytes calldata wire) private pure returns (bytes1) {
+        return wire.length < 6 ? bytes1(0) : wire[5];
     }
 
     /// Reverts with `WrongProgramVKey` unless the proof decoded into
@@ -125,9 +128,9 @@ abstract contract NativeTerminalVerifier {
         virtual
         returns (bool)
     {
-        uint256 part = _part(wire);
-        if (part == 1) revert InvalidPacket();
-        if (part == 2) {
+        bytes1 mode = _mode(wire);
+        if (mode == FIRST_PACKET) revert InvalidPacket();
+        if (mode == SECOND_PACKET) {
             (address sender, bytes32 claims) = _verifyQueries(wire);
             return prepared[sender] == keccak256(abi.encode(programVKey, outputDigest, claims));
         }
@@ -141,7 +144,7 @@ abstract contract NativeTerminalVerifier {
     /// The second packet then goes to `verifyProof`. Anyone may call this: a
     /// result is of a proof that passed, and it is bound to the statement.
     function prepare(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) external {
-        if (_part(wire) != 1) revert InvalidPacket();
+        if (_mode(wire) != FIRST_PACKET) revert InvalidPacket();
         bytes32 claims = _finishFirstPart(_execute(programVKey, wire, outputDigest));
         prepared[msg.sender] = keccak256(abi.encode(programVKey, outputDigest, claims));
     }
