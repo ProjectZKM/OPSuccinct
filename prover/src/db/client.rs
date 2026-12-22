@@ -594,6 +594,43 @@ impl Db {
     }
 
     /// Cancel open requests that no longer matter: heights already settled.
+    /// The aggregations recorded as settled that start above `accepted`,
+    /// with the transaction that settled each. The Accepted cursor is past
+    /// the start of every settlement that is in the chain, so these are not,
+    /// or the node that gave `accepted` has not seen them yet.
+    pub async fn relayed_above(&self, accepted: u64) -> Result<Vec<(i64, B256)>> {
+        let mode = self.mode as i16;
+        let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(&format!(
+            "SELECT id, relay_tx_hash FROM requests
+             WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = {AGGREGATION}
+                 AND status = {RELAYED} AND start_height > $3 AND relay_tx_hash IS NOT NULL
+                 AND mode = {mode}
+             ORDER BY start_height, id"
+        ))
+        .bind(self.chain_id)
+        .bind(&self.settlement)
+        .bind(accepted as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, tx)| (id, B256::from_slice(&tx)))
+            .collect())
+    }
+
+    /// Take back [`relayed`](Self::relayed): the settlement left the chain
+    /// and its transaction is gone, so the proof is to be sent again.
+    pub async fn unrelay(&self, id: i64) -> Result<()> {
+        sqlx::query(&format!(
+            "UPDATE requests SET status = {COMPLETE}, relay_tx_hash = NULL, updated_at = now()
+             WHERE id = $1 AND status = {RELAYED}"
+        ))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn cancel_settled(&self, accepted: u64) -> Result<u64> {
         Ok(sqlx::query(&format!(
             "UPDATE requests SET status = {CANCELLED}, updated_at = now()

@@ -497,3 +497,50 @@ async fn a_service_sees_the_requests_of_its_mode_only() {
     assert_eq!(live(&real).await, [asked]);
     assert_eq!(real.next_unrequested(&c).await.unwrap().unwrap().id, asked);
 }
+
+#[tokio::test]
+async fn a_settlement_that_left_the_chain_is_sent_again() {
+    let Some(db) = db(0x88).await else {
+        return;
+    };
+    let c = commitments(0x80);
+    let batch = B256::repeat_byte(0x81);
+    let settle = |start: u64, end: u64, tx: u8| {
+        let db = db.clone();
+        async move {
+            let id = db
+                .insert_request(RequestType::Aggregation, start, end, &[batch], None, &c)
+                .await
+                .unwrap();
+            db.relayed(id, B256::repeat_byte(tx)).await.unwrap();
+            id
+        }
+    };
+    let first = settle(1, 39, 0xa1).await;
+    let second = settle(40, 78, 0xa2).await;
+
+    // The cursor is past both: nothing is above it.
+    assert!(db.relayed_above(78).await.unwrap().is_empty());
+    // Back before the second: that one, with its transaction.
+    assert_eq!(
+        db.relayed_above(39).await.unwrap(),
+        [(second, B256::repeat_byte(0xa2))]
+    );
+    assert_eq!(db.relayed_above(0).await.unwrap().len(), 2);
+
+    db.unrelay(second).await.unwrap();
+    assert_eq!(db.relayed_above(39).await.unwrap(), []);
+    let live = db
+        .live_requests(RequestType::Aggregation, 39, &c)
+        .await
+        .unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, second);
+    assert_eq!(live[0].status, RequestStatus::Complete);
+    // A request that is not recorded as settled is not touched.
+    db.unrelay(second).await.unwrap();
+    assert_eq!(
+        db.relayed_above(0).await.unwrap(),
+        [(first, B256::repeat_byte(0xa1))]
+    );
+}

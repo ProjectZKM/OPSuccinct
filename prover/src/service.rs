@@ -499,6 +499,7 @@ impl Service {
         if cancelled > 0 {
             info!(cancelled, accepted, "requests settled elsewhere cancelled");
         }
+        self.restore_unsettled(accepted).await?;
         self.reap().await?;
 
         let frontier = self.frontier(&anchor).await?;
@@ -508,6 +509,24 @@ impl Service {
         self.start_queued().await?;
         self.relay(&anchor).await?;
         ctx.db.refresh_lock().await?;
+        Ok(())
+    }
+
+    /// A settlement that was mined can leave the chain with its block. Its
+    /// transaction then goes back to the nodes' pools and is mined again,
+    /// or it is dropped: the cursor is back before the settlement, and
+    /// nothing would send the proof again or ask for another. A settlement
+    /// above the cursor whose transaction no node knows is made ready to
+    /// send again. One the node still knows, pending or in a block this
+    /// node's cursor is behind, is left alone.
+    async fn restore_unsettled(&self, accepted: u64) -> Result<()> {
+        let ctx = &self.ctx;
+        for (id, tx) in ctx.db.relayed_above(accepted).await? {
+            if ctx.l1.get_transaction_by_hash(tx).await?.is_none() {
+                warn!(id, %tx, accepted, "settlement left the chain and its transaction is gone; sending the proof again");
+                ctx.db.unrelay(id).await?;
+            }
+        }
         Ok(())
     }
 
@@ -978,10 +997,13 @@ impl Service {
                         self.preparing = None;
                         bail!("prepare reverted: {tx}");
                     }
-                    // What it left, in its own block: a node that lags
-                    // behind the receipt would answer with what was there
-                    // before.
-                    let block = receipt.block_number.context("receipt without block")?;
+                    // What it left, in its own block, named by hash: a node
+                    // that lags behind the receipt would answer with what
+                    // was there before, and after a reorganization the
+                    // block of that number is another one. A node that no
+                    // longer has the block fails the call, and the next
+                    // pass looks again.
+                    let block = receipt.block_hash.context("receipt without block")?;
                     let kept = verifier
                         .prepared(self.sender_address)
                         .block(block.into())

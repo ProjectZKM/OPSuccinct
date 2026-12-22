@@ -96,7 +96,9 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    next passes, for 10 minutes. Then it is replaced: sent again under the
    same nonce, at fees an eighth higher or the current estimate if that is
    more, so that at most one of them is mined. An aggregation that does not
-   start at the cursor is cancelled.
+   start at the cursor is cancelled. A settlement that was mined and left
+   the chain in a reorganization is sent again once no node knows its
+   transaction any more; while one does, it is waited for.
 
 ### Failures
 
