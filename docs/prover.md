@@ -64,8 +64,8 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    (`startHeight`, `parentBlockId`) whose blob positions are all published,
    that is whose `publishedBitmap` is `(1 << N) - 1` for the
    `N = ceil(encodedLength / 126976)` blobs of the Manifest, fewest blobs
-   first, at most `MAX_SETTLEMENT_BATCHES` and together at most the
-   settlement's `MAX_SETTLED_HEIGHTS` consensus heights from the cursor. The
+   first, at most `MAX_SETTLEMENT_BATCHES` and together at most
+   `MAX_SETTLEMENT_HEIGHTS` consensus heights from the cursor. The
    settlement checks only that a Batch is registered; that every position is
    published is checked here and by the proof.
 4. **Ask for proofs**: per frontier Batch one DA proof, one signature proof
@@ -252,7 +252,8 @@ Settings are environment variables, read from `.env` too, or flags
 | `SHRINK_VERIFIER` | `rangeVerifier` | Shrink mode: the shrink verifier, when `rangeVerifier` is a gateway |
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
-| `MAX_SETTLEMENT_BATCHES` | 16 | Most Batches per settlement, at most the settlement's `MAX_SETTLED_BATCHES` |
+| `MAX_SETTLEMENT_BATCHES` | 64 | Most Batches per settlement, at most the settlement's `MAX_SETTLED_BATCHES` |
+| `MAX_SETTLEMENT_HEIGHTS` | 1024 | Most consensus heights one settlement advances, at most the settlement's `MAX_SETTLED_HEIGHTS` |
 | `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
 | `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
 | `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
@@ -269,7 +270,7 @@ the rollup config hash. It then reads the settlement's configuration
 of its five values differs: a proof under other programs would be rejected.
 It also reads the limits of one settlement, `MAX_SETTLED_BATCHES` and
 `MAX_SETTLED_HEIGHTS`, and stops if `MAX_SETTLEMENT_BATCHES` is more than the
-first.
+first or `MAX_SETTLEMENT_HEIGHTS` more than the second.
 Mock mode makes no proof and does not compare the values.
 
 The network backend needs:

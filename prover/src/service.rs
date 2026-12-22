@@ -289,7 +289,7 @@ impl Service {
         // What `acceptRange` accepts in one settlement. A claim of more is
         // rejected, so the frontier is planned within both.
         let settled_batches = contract.MAX_SETTLED_BATCHES().call().await?;
-        let max_heights = contract.MAX_SETTLED_HEIGHTS().call().await?;
+        let settled_heights = contract.MAX_SETTLED_HEIGHTS().call().await?;
         ensure!(
             config.max_settlement_batches >= 1,
             "MAX_SETTLEMENT_BATCHES must be at least 1"
@@ -300,6 +300,17 @@ impl Service {
             config.max_settlement_batches
         );
         let max_batches = config.max_settlement_batches;
+
+        ensure!(
+            config.max_settlement_heights >= 1,
+            "MAX_SETTLEMENT_HEIGHTS must be at least 1"
+        );
+        ensure!(
+            config.max_settlement_heights <= settled_heights,
+            "MAX_SETTLEMENT_HEIGHTS {} is more than the settlement accepts in one settlement ({settled_heights})",
+            config.max_settlement_heights
+        );
+        let max_heights = config.max_settlement_heights;
 
         let rpc = MetisRpc::new(&config.metis_rpc);
         let replay_config = rpc.replay_config().await?;
@@ -544,7 +555,7 @@ impl Service {
     /// does, so a Batch enters the frontier only once it holds.
     ///
     /// At most `MAX_SETTLEMENT_BATCHES` Batches that together advance at
-    /// most `max_heights` consensus heights from the anchor, the limits of
+    /// most `MAX_SETTLEMENT_HEIGHTS` consensus heights from the anchor, the limits of
     /// one `acceptRange`.
     ///
     /// Several Batches can be registered at one height on one parent. One
