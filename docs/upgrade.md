@@ -11,7 +11,6 @@ Status: the deployment script of the verifier adapter and the output of `proof-c
 | Proof configurations, by `proofConfigHash`: a verifier, a protocol version, a history version, whether it is enabled | Storage of `L1Settlement` (`proofConfigs`) | `approveProofConfig` and `disableProofConfig`, by the settlement's upgrade owner |
 | The Ziren verifier, the aggregation key, the key commitments of the range, DA and signature programs, the configuration hash | Immutables of the configuration's verifier, a [`MetisZirenVerifier`](../contracts/metis-verifier/) | Nothing: another value is another verifier |
 | The protocol schedule | Storage of `L1Settlement` (`upgrades`) | `appendUpgrade`, by the upgrade owner |
-| The routes of the Ziren verifier, if it is a `ZKMVerifierGateway` | Storage of the gateway | `addRoute` and `freezeRoute`, by the gateway's owner |
 
 The upgrade owner is the owner of the settlement's proxy admin. It calls the settlement itself; the settlement's own owner cannot make these calls.
 
@@ -72,7 +71,7 @@ L1 holds nothing to check the configuration against, so review it in `proof-conf
 - Groth16 and PLONK: the verifier belongs to a Ziren version. A new version needs that version's verifier; a rebuilt guest does not.
 - Shrink: the verifier also belongs to a Ziren version. It pins the shrink key and the recursion root and takes the aggregation key from its caller, so a rebuilt aggregation guest keeps it. For a new Ziren version, export a shrink proof under that version and build the verifier as in [the shrink verifier guide](shrink-verifier.md#3-build-the-verifier) ([shrink proofs](prover.md#shrink-proofs)). The service sends a shrink proof in two transactions, the first to the verifier itself (`prepare`), so the verifier must be built to take them, which `scripts/build-native.py` does.
 
-The adapter of step 4 names a Ziren verifier or a `ZKMVerifierGateway`. Behind a gateway, the gateway's owner adds the new verifier as a route (`addRoute`) before the first settlement under the new configuration. The adapter pins the `VERIFIER_HASH` of what it names at its deployment.
+The adapter of step 4 names the Ziren verifier itself and pins its `VERIFIER_HASH` at its deployment, which enters the `proofConfigHash`: the approval is of that verifier. It cannot name a `ZKMVerifierGateway`, which has no `VERIFIER_HASH` and whose owner could change what verifies a proof without a new approval.
 
 ### 4. Deploy the adapter
 
@@ -111,8 +110,6 @@ For new programs, a new Ziren version or a changed network configuration, of the
 2. Start it with the new ELFs and the new `PROOF_CONFIG_HASH`. It logs its values as `programs set up` and, with a real backend, stops if they differ from the adapter's.
 3. Requests are keyed by the program keys, the configuration hash and the proof configuration, so nothing made under the old ones is reused. Unsettled Batches are proven again.
 4. Disable the old configuration ([below](#disabling-a-configuration)) when nothing is to settle under it.
-
-With shrink proofs behind a gateway, also give the service the new verifier in `SHRINK_VERIFIER`: a proof whose `prepare` or `acceptRange` reverts for 15 minutes is given up and made again ([failures](prover.md#failures)).
 
 ### 7. A new protocol version
 

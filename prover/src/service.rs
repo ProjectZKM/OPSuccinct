@@ -1107,22 +1107,17 @@ impl Service {
         }
         let address = self.shrink_verifier().await?;
         let verifier = IShrinkVerifier::new(address, &ctx.l1);
-        let hint = "no shrink verifier answers there: set SHRINK_VERIFIER when the proof \
-                    configuration's verifier names a gateway";
         let hash = verifier
             .VERIFIER_HASH()
             .call()
             .await
-            .with_context(|| format!("VERIFIER_HASH() of {address}: {hint}"))?;
+            .with_context(|| format!("VERIFIER_HASH() of {address}"))?;
         Ok(Some(hash[..4].try_into().expect("four bytes")))
     }
 
-    /// The shrink verifier: `SHRINK_VERIFIER`, or the one the verifier of
-    /// the proof configuration names.
+    /// The shrink verifier: the Ziren verifier the adapter of the proof
+    /// configuration names.
     async fn shrink_verifier(&self) -> Result<Address> {
-        if let Some(address) = self.ctx.config.shrink_verifier {
-            return Ok(address);
-        }
         let adapter = range_verifier(&self.ctx).await?;
         Ok(IMetisZirenVerifier::new(adapter, &self.ctx.l1)
             .verifier()

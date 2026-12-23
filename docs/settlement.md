@@ -217,7 +217,7 @@ All openings of a Batch are checked with one batched pairing check. Per-blob pre
 
 ## Verifier
 
-The adapter of a proof configuration calls an `IZKMVerifier` of [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts): a Ziren verifier itself, or a `ZKMVerifierGateway` that routes a proof by its selector.
+The adapter of a proof configuration calls an `IZKMVerifier` of [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts): a Ziren verifier itself, whose `VERIFIER_HASH` the adapter pins. A `ZKMVerifierGateway` has none and cannot be named.
 
 | Terminal | Verifier | Trusted setup |
 | --- | --- | --- |

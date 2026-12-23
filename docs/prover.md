@@ -11,11 +11,11 @@ in-memory state.
 >
 > - It needs a Metis whose `L1Settlement` and node have the interface under
 >   [What it needs from Metis](#what-it-needs-from-metis).
-> - No `acceptRange` has been sent on a network against this interface of
->   the settlement. The settlements recorded in [docs/e2e.md](e2e.md) were
->   sent against earlier ones, the last of them in
->   [shrink mode](e2e.md#settled-in-two-transactions). What is tested is
->   listed under [Tests](#tests).
+> - One Batch has been settled against this interface of the settlement, on
+>   a devnet and in [shrink mode](e2e.md#under-a-proof-configuration), and
+>   none with Groth16: the Groth16 settlements recorded in
+>   [docs/e2e.md](e2e.md) were sent against an earlier one. What is tested
+>   is listed under [Tests](#tests).
 > - L1 is scanned only up to the `safe` (or `finalized`) block; there is no
 >   reorg rollback.
 > - A node that recovered a height from DA cannot serve the signature proof
@@ -281,7 +281,6 @@ Settings are environment variables, read from `.env` too, or flags
 | `SPOOL_DIR` | none | Required with `spool` |
 | `NETWORK_PROOF_TIMEOUT_SECS` | no limit | Give up on one proof and ask again; every backend but `mock` |
 | `SHRINK_EXPORT_DIR` | none | Shrink mode: where to leave every shrink proof for the verifier build |
-| `SHRINK_VERIFIER` | the adapter's `verifier()` | Shrink mode: the shrink verifier, when the adapter's Ziren verifier is a gateway |
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
 | `MAX_SETTLEMENT_BATCHES` | 64 | Most Batches per settlement, at most the settlement's `MAX_BATCHES` |
@@ -407,13 +406,11 @@ Groth16 or PLONK:
    few KB, and stays under the pool's limit
    ([figures](e2e.md#the-shrink-mode-of-the-service)). The selector is the start of the verifier's
    `VERIFIER_HASH()`, which differs with the Ziren version and the build,
-   so the service reads it from the verifier when it sends: from the
-   adapter's `verifier()`, or from `SHRINK_VERIFIER` when that is a
-   gateway. `prepare` goes to the same address.
+   so the service reads it from the verifier when it sends: the
+   adapter's `verifier()`. `prepare` goes to the same address.
 
-The adapter of the proof configuration must reach a shrink verifier built
-for the service's Ziren version: directly, or through a `ZKMVerifierGateway`
-holding its route. The verifier pins the shrink key, the recursion root
+The adapter of the proof configuration must name a shrink verifier built
+for the service's Ziren version. The verifier pins the shrink key, the recursion root
 and the proof's shape, which are the same for every program of a Ziren
 version, and takes the program as `programVKey`: the adapter passes
 its aggregation key. So it is built once per

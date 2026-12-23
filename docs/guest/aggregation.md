@@ -17,10 +17,9 @@ the settlement contract sees neither, only the public values.
 >
 > - It is built against a Metis branch that Metis `main` does not hold yet
 >   (see the [range guest](range.md)).
-> - No `acceptRange` has been sent on a network with its proof against the
->   settlement's current interface. One was, with a shrink proof, against
->   the interface before it (see
->   [the run](../e2e.md#settled-in-two-transactions)).
+> - One `acceptRange` has been sent with its proof against the settlement's
+>   current interface, on a devnet and with a shrink proof (see
+>   [the run](../e2e.md#under-a-proof-configuration)).
 > - A Gloas L1 that withholds payloads is tested on made-up data only (see
 >   [Limits](../l1-anchor.md#limits)).
 

@@ -77,11 +77,6 @@ pub struct Config {
     /// and its public values, the input of the verifier build.
     #[arg(long, env = "SHRINK_EXPORT_DIR")]
     pub shrink_export_dir: Option<std::path::PathBuf>,
-    /// Shrink mode: the shrink verifier the proof configuration's verifier
-    /// reaches. Default: the one it names (`verifier()`). Set it when that
-    /// is a gateway, which does not tell its routes.
-    #[arg(long, env = "SHRINK_VERIFIER")]
-    pub shrink_verifier: Option<Address>,
     /// Guest ELFs, as built by `guest/build.sh`.
     #[arg(
         long,

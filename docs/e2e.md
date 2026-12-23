@@ -20,12 +20,12 @@ more than once, only the latest run is recorded.
 
 [`scripts/e2e/run.sh`](../scripts/e2e/run.sh) settles one Batch (heights
 1..=2) with a shrink proof on a local L1, as in
-[the run of 2026-12-23](#settled-in-two-transactions):
+[the latest run](#under-a-proof-configuration):
 
 ```sh
 export RUN=/path/outside/both/repositories   # everything the run writes
 export METIS=/path/to/metis                  # the settlement branch
-export SOLC=/path/to/solc-0.8.30
+export VERIFIER_BUILD=/path/to/build          # or SHRINK_PROOF and SOLC, below
 
 scripts/e2e/run.sh all
 scripts/e2e/run.sh stop    # stops and removes what the run started
@@ -36,7 +36,8 @@ It is for a local devnet only: the keys are public test keys.
 Needed:
 
 - Linux, Docker and an NVIDIA GPU for Ziren
-- Go, Rust, Foundry, Node.js with pnpm, `jq` and the AWS CLI
+- Go, Rust, Foundry, Node.js with pnpm, `jq` 1.7 or later (1.6 rewrites the
+  large integers of Metis's files) and the AWS CLI
 - Python 3.11 with [the verifier's requirements](shrink-verifier.md#1-set-up)
 - solc 0.8.30
 - The guest toolchain ([Run](prover.md#run)); name it in
@@ -44,26 +45,28 @@ Needed:
 
 ### Stages
 
-Each stage can be run alone, as in `run.sh prove verifier settle`, which also
+Each stage can be run alone, as in `run.sh config prove settle`, which also
 goes on after a failure: what one stage leaves for the next is in `$RUN`. The
 script is where the commands are.
 
 | Stage | What it does |
 | --- | --- |
-| `build` | Builds the four guests, the prover service and `export_fixture` |
+| `build` | Builds the four guests, the prover service, `proof-config` and `export_fixture` |
 | `l1` | Builds the Metis node, makes the L1 genesis and starts two geth and two Prysm nodes with one validator client: minimal preset, 2 s slots, Gloas from epoch 16. Ends when both have finalized a checkpoint |
 | `contracts` | Deploys the Metis contracts, with a development verifier |
 | `batch` | Makes heights 1..=5, starts the DA archive and publishes the Batch of 1..=2 |
 | `node` | Starts an archive Metis node with the same history, which serves the prover |
 | `gpu` | Starts `zkm-gpu-server` ([below](#the-gpu-server)) |
 | `database` | Starts Postgres, unless `DATABASE_URL` names one |
-| `keys` | Reads the program keys from the service's log and sets them with `setProofConfig` |
-| `prove` | Registers a history checkpoint, starts the service and waits for the shrink proof. Registers a later checkpoint whenever the service asks for one |
-| `verifier` | Builds the shrink verifier from that proof, deploys it and sets it with `setProgramKeys`. The build takes about 15 minutes; `VERIFIER_BUILD` names one of the same Ziren version to deploy instead |
+| `verifier` | Deploys the shrink verifier of `VERIFIER_BUILD`. Without one, builds it from the saved shrink proof `SHRINK_PROOF`, of this Ziren version and of any program, with the solc 0.8.30 of `SOLC`: about 15 minutes |
+| `config` | Prints the proof configuration with `proof-config`, deploys its `MetisZirenVerifier` over that shrink verifier, and approves it as the upgrade owner (`approveProofConfig`) |
+| `prove` | Starts the service under that `PROOF_CONFIG_HASH` and waits for the shrink proof. The service registers the history checkpoint it needs |
 | `settle` | Waits until the service has sent `prepare` and `acceptRange` and the settlement has accepted height 2 |
 
-Until `verifier` is done the service logs `no shrink verifier answers there`:
-that is expected. The other settings are in the script's head.
+The shrink verifier comes before the first proof: the adapter pins it at its
+deployment, and the service starts only under an approved configuration. It
+belongs to a Ziren version and not to a program, so a build or a shrink proof
+of an earlier run serves. The other settings are in the script's head.
 
 ### The GPU server
 
@@ -106,13 +109,12 @@ was run; where it names something below, read it as of that day:
 | Checkpoints registered by Metis's tools | Also by the service, when none is late enough |
 
 [Settlement](settlement.md#proof-configuration) and
-[Upgrades](upgrade.md) describe the contract as it is. No run with real
-proofs has been made against it yet: the four programs run in the Ziren
-executor on Metis's vectors, and the service's settlement is accepted by the
-contract on a local L1 with pinned fixtures (`prover/tests/l1.rs`).
-[The shrink mode of the service](#the-shrink-mode-of-the-service) settled
-one Batch against the interface before it: one proof configuration without
-a name and `acceptRange(claim, proof)`. For what no run did, see
+[Upgrades](upgrade.md) describe the contract as it is. One Batch has been
+settled against it with real proofs, in shrink mode:
+[Under a proof configuration](#under-a-proof-configuration). The run
+before it, [Settled in two transactions](#settled-in-two-transactions), was
+against the interface before: one proof configuration without a name and
+`acceptRange(claim, proof)`. For what no run did, see
 [Not covered](#not-covered).
 
 ## Result
@@ -348,12 +350,12 @@ By any run:
 - A multisig or timelock as upgrade owner with the real verifier.
 - reth as the L1 execution node.
 - The proving network backend.
-- Any settlement with a real proof against the settlement contract as it is
-  now: through a `MetisZirenVerifier`, under a `proofConfigHash`, with the
-  publication commitment. Metis's contract tests and this repository's
-  `settlement_on_anvil` cover the contract's side without real proofs.
+- A Groth16 or PLONK settlement against the settlement contract as it is
+  now, and one of several Batches.
 - A protocol upgrade: two services, one per version.
-- A checkpoint registered by the service on a network with a Beacon chain.
+- A proof under a disabled configuration, with a real proof. Metis's
+  contract tests and this repository's `settlement_on_anvil` cover it
+  without one.
 
 ## Gas under Osaka
 
@@ -491,3 +493,49 @@ costs.
 - **A build plan is of one Ziren version.** `build-native.py --plan` refused
   the plan of the verifier for the earlier version, so the boundaries were
   computed again.
+
+### Under a proof configuration
+
+A run of 2026-12-23, after the one above, against Metis `main`'s settlement
+with [`scripts/e2e/run.sh`](../scripts/e2e/run.sh): one Batch (heights
+1..=2) on a new devnet, `latestAcceptedHeight` from 0 to 2.
+
+- The shrink verifier was deployed first, from the build of the run above
+  (the same Ziren, `82f394b1`).
+- `proof-config` printed the configuration, `Deploy.s.sol` deployed its
+  `MetisZirenVerifier` over that shrink verifier, and the upgrade owner
+  approved it with `approveProofConfig` for protocol version 1 and History
+  version 1.
+- The service started under that `PROOF_CONFIG_HASH`, with
+  `PROVER_BACKEND=cuda` against the same GPU server image on one RTX 5090.
+- No checkpoint was registered by hand: the service registered the
+  finalized one (slot 304) from the Beacon node's light-client finality
+  update, 65 seconds after its start, and settled under it.
+
+| Transaction | Packet | Gas used |
+| --- | --- | --- |
+| `prepare` on the shrink verifier | 85,380 B | 12,439,414 |
+| `acceptRange` on the settlement, through the adapter | 122,590 B | 7,904,152 |
+
+The second packet carries 1,024 bytes of public values where the run above
+carried 992. `acceptRange` now builds the publication commitment and calls
+the adapter, which calls the shrink verifier.
+
+| Proof | Kind | Time |
+| --- | --- | --- |
+| DA | compressed | 25 s, the first request of the server |
+| Range, 1..=2 | compressed | 11 s |
+| Signature | compressed | 5 s |
+| Aggregation | shrink | 14 s |
+
+From the service's start to the accepted settlement: 2 minutes 35 seconds.
+
+What the devnet of Metis `main` changed for the script:
+
+- **Creations cost state gas after the devnet's Gloas fork** (epoch 16,
+  256 seconds in): a 20 KB kernel of the shrink verifier took 31 million
+  gas, above the 16,777,216 a transaction may ask for before the fork. The
+  script lets `cast` estimate. `forge script` estimates with its own EVM,
+  without state gas, so the adapter's deployment is given 20 times its
+  estimate.
+- **The DA archive configuration is one object**, not a list.

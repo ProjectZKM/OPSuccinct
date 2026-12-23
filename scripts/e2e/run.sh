@@ -3,13 +3,17 @@
 #
 #   scripts/e2e/run.sh all              every stage in order
 #   scripts/e2e/run.sh STAGE...         only these: build l1 contracts batch node
-#                                       gpu database keys prove verifier settle
+#                                       gpu database verifier config prove settle
 #   scripts/e2e/run.sh stop             stop what the run started
 #
 # Required:
 #   RUN    directory for everything the run writes, outside both repositories
 #   METIS  checkout of the Metis settlement branch
-#   SOLC   solc 0.8.30 (stage verifier)
+#   One of (stage verifier):
+#     VERIFIER_BUILD  a build of the shrink verifier for this Ziren version
+#     SHRINK_PROOF    a saved shrink proof of this Ziren version, of any
+#                     program, to build the verifier from, with SOLC
+#                     (solc 0.8.30)
 # Optional:
 #   GPU=docker|fleet|external   how the GPU server is started (default docker);
 #                               external: it runs already, at CUDA_ENDPOINT
@@ -17,10 +21,8 @@
 #   CUDA_ENDPOINT               default http://127.0.0.1:$GPU_PORT/twirp/
 #   DATABASE_URL                an empty database; default: a new container
 #   NODE_PORT, PG_PORT          ports of the Metis node and of that container
-#   PROVER_BIN, EXPORT_BIN, DA_ELF, SIGNATURE_ELF, RANGE_ELF, AGGREGATION_ELF
-#                               programs built elsewhere
-#   VERIFIER_BUILD              a verifier build of the same Ziren version to
-#                               deploy in place of a new one
+#   PROVER_BIN, PROOF_CONFIG_BIN, EXPORT_BIN, DA_ELF, SIGNATURE_ELF, RANGE_ELF,
+#   AGGREGATION_ELF             programs built elsewhere
 #
 # For a local devnet only: the keys are public test keys.
 set -euo pipefail
@@ -50,6 +52,7 @@ NODE_PORT=${NODE_PORT:-24745}
 PG_PORT=${PG_PORT:-55439}
 export CUDA_ENDPOINT=${CUDA_ENDPOINT:-http://127.0.0.1:$GPU_PORT/twirp/}
 PROVER_BIN=${PROVER_BIN:-$OPS/target/release/prover}
+PROOF_CONFIG_BIN=${PROOF_CONFIG_BIN:-$OPS/target/release/proof-config}
 EXPORT_BIN=${EXPORT_BIN:-$OPS/target/release/examples/export_fixture}
 NODE_BIN=$RUN/bin/metis-node
 BATCH_END=2   # the Batch is of heights 1..=2
@@ -57,10 +60,6 @@ BATCH_END=2   # the Batch is of heights 1..=2
 RUN_ID=$(basename "$RUN" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-')
 GPU_CONTAINER=zkm-gpu-server-$RUN_ID
 PG_CONTAINER=prover-pg-$RUN_ID
-
-# ERC-1967 slots of the settlement's proxy.
-ADMIN_SLOT=0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103
-IMPLEMENTATION_SLOT=0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc
 
 metis() { [ -n "${METIS:-}" ] || die "set METIS to a checkout of Metis"; cd "$METIS"; }
 
@@ -97,20 +96,8 @@ settlement() {
     "test test test test test test test test test test test junk" 1)
 }
 
-slot() { cast parse-bytes32-address "$(cast storage "$SETTLEMENT" "$1")"; }
-
-# A call on the settlement by its upgrade owner; the implementation stays.
-owner_call() {
-  local admin implementation
-  admin=$(slot $ADMIN_SLOT)
-  implementation=$(slot $IMPLEMENTATION_SLOT)
-  cast send --private-key "$KEY" --json "$admin" "upgradeAndCall(address,address,bytes)" \
-    "$SETTLEMENT" "$implementation" "$1" | jq -e '.status == "0x1"' > /dev/null ||
-    die "the owner's call reverted"
-}
-
-# A value of the service's "programs set up" line.
-key() { grep -a "programs set up" "$RUN/keys.log" | tail -1 | grep -o "$1=0x[0-9a-f]*" | cut -d= -f2; }
+# A value of what the deployment of the adapter printed.
+printed() { grep -a "^  $1 " "$RUN/adapter.log" | tail -1 | awk '{print $2}'; }
 
 # Becomes the prover service, so call it in a subshell or in the background. It
 # runs from the repository, where it finds the guests.
@@ -122,6 +109,7 @@ service() {
     METIS_RPC="http://127.0.0.1:$NODE_PORT" \
     SETTLEMENT_ADDRESS="$SETTLEMENT" L1_START_BLOCK="$(jq -er .fromBlock "$W/route.json")" \
     L1_BLOCK_TAG=finalized PROVER_PRIVATE_KEY="$KEY" \
+    PROOF_CONFIG_HASH="$(cat "$RUN/proof-config-hash")" \
     PROVER_BACKEND=cuda CUDA_RUN_DOCKER=0 \
     AGGREGATION_PROOF_MODE=shrink SHRINK_EXPORT_DIR="$RUN/shrink" \
     MIN_SETTLEMENT_BATCHES=1 LOOP_INTERVAL=10 RUST_LOG=info NO_COLOR=1 \
@@ -145,7 +133,7 @@ accepted() { cast call "$SETTLEMENT" 'latestAcceptedHeight()(uint64)' | cut -d' 
 stage_build() {
   cd "$OPS"
   for guest in da signature range aggregation; do guest/build.sh $guest; done
-  cargo build --release -p metis-prover --bin prover
+  cargo build --release -p metis-prover --bin prover --bin proof-config
   cargo build --release -p ziren-shrink-export --features machine --example export_fixture
 }
 
@@ -193,7 +181,7 @@ stage_batch() {
   wait_for 60 "the DA archive" aws --endpoint-url "$endpoint" s3 mb s3://replay-da
   export METIS_DA_ARCHIVE_CONFIG=$W/da-archive.json
   jq -n --arg endpoint "$endpoint" \
-    '[{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}]' > "$METIS_DA_ARCHIVE_CONFIG"
+    '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG"
   bash tools/da/prepare-range.sh "$work" first $BATCH_END
 }
 
@@ -268,55 +256,6 @@ stage_database() {
   wait_for 60 "Postgres" docker exec "$PG_CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres
 }
 
-stage_keys() {
-  settlement
-  wait_for 120 "the GPU server at $CUDA_ENDPOINT" gpu_answers
-  # The service logs its keys and stops: the settlement holds others.
-  (service) > "$RUN/keys.log" 2>&1 < /dev/null || true
-  [ -n "$(key rollup_config_hash || true)" ] || die "the service set no programs up: see $RUN/keys.log"
-  owner_call "$(cast calldata \
-    "setProofConfig((address,bytes32,bytes32,bytes32,bytes32,bytes32))" \
-    "($(cast call "$SETTLEMENT" 'rangeVerifier()(address)'),$(key aggregation_vkey),$(key range_vkey),$(key da_vkey),$(key signature_vkey),$(key rollup_config_hash))")"
-}
-
-# Registers the finalized slot as a history checkpoint.
-register() (
-  metis
-  node tools/genesis/register-checkpoint.mjs "$W" settlement-gloas \
-    "$(curl -sf "$L1_BEACON_RPC/eth/v1/beacon/headers/finalized" | jq -er .data.header.message.slot)" \
-    >> "$RUN/register.log" 2>&1
-)
-
-start_service() {
-  ! alive prover "$PROVER_BIN" || return 0
-  service >> "$RUN/prover.log" 2>&1 < /dev/null &
-  echo $! > "$RUN/prover.pid"
-  # Until then the process is still this shell.
-  wait_for 10 "the service to start (see $RUN/prover.log)" alive prover "$PROVER_BIN"
-}
-
-stage_prove() {
-  settlement
-  wait_for 120 "the GPU server at $CUDA_ENDPOINT" gpu_answers
-  register || say "no checkpoint registered yet: see $RUN/register.log"
-  start_service
-  # The checkpoint must not be older than the Batch's publications, and the L1
-  # serves its state for a limited time: register a later one when asked.
-  local asked=0 count deadline=$((SECONDS + 3600))
-  until [ -f "$RUN/shrink/public_values.bin" ]; do
-    alive prover "$PROVER_BIN" || die "the service stopped: see $RUN/prover.log"
-    [ "$SECONDS" -lt "$deadline" ] || die "no shrink proof in an hour: see $RUN/prover.log"
-    count=$(grep -a -c "proof input unavailable\|waiting for a later one" "$RUN/prover.log" || true)
-    if [ "$count" -gt "$asked" ]; then register || true; asked=$count; fi
-    sleep 5
-  done
-}
-
-create() {
-  cast send --private-key "$KEY" --gas-limit 50000000 --json --create "$1" < /dev/null |
-    jq -er 'select(.status == "0x1").contractAddress' || die "a contract creation failed"
-}
-
 # deploy_verifier BUILD: prints the address of the entry.
 deploy_verifier() {
   local build=$1 bytecode kernel whir closing args kernels=()
@@ -332,40 +271,110 @@ deploy_verifier() {
   create "0x$(code entry)${args#0x}"
 }
 
+create() {
+  cast send --private-key "$KEY" --json --create "$1" < /dev/null |
+    jq -er 'select(.status == "0x1").contractAddress' || die "a contract creation failed"
+}
+
+# program_hash PROOF: the verification program of the Ziren version a saved
+# shrink proof is of, which a verifier build is for.
+program_hash() {
+  local native=contracts/ziren-shrink-verifier
+  cd "$OPS"
+  rm -rf "$RUN/proof"
+  PYTHONDONTWRITEBYTECODE=1 "$EXPORT_BIN" replay "$1" "$RUN/proof" --derived >&2
+  PYTHONDONTWRITEBYTECODE=1 python3 $native/compile-machine.py "$RUN/proof/machine" "$RUN/proof/compiled" > /dev/null
+  cp "$RUN/proof/statement.json" "$RUN/proof/compiled/"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$native/native python3 -c \
+    'import sys; from reference import kh; print("0x" + kh(open(sys.argv[1], "rb").read()).hex())' \
+    "$RUN/proof/compiled/program.bin"
+}
+
+# The shrink verifier belongs to a Ziren version, not to a program, and the
+# adapter pins it at its deployment: it comes before the first proof.
 stage_verifier() {
   settlement
   cd "$OPS"
-  local native=contracts/ziren-shrink-verifier build=${VERIFIER_BUILD:-$RUN/build} program verifier
-  export PYTHONDONTWRITEBYTECODE=1
-  "$EXPORT_BIN" replay "$RUN/shrink" "$RUN/proof" --derived
-  python3 $native/compile-machine.py "$RUN/proof/machine" "$RUN/proof/compiled" > /dev/null
-  cp "$RUN/proof/statement.json" "$RUN/proof/compiled/"
+  local build=${VERIFIER_BUILD:-$RUN/build} program verifier
   if [ -z "${VERIFIER_BUILD:-}" ]; then
+    : "${SHRINK_PROOF:?set VERIFIER_BUILD, or SHRINK_PROOF to build the verifier from}"
     : "${SOLC:?set SOLC to solc 0.8.30}"
+    program=$(program_hash "$SHRINK_PROOF")
     say "building the verifier: about 15 minutes, log in $RUN/verifier.log"
-    python3 scripts/build-native.py --fixtures "$RUN/proof" --out "$build" --solc "$SOLC" \
-      > "$RUN/verifier.log" 2>&1 || die "the build failed: see $RUN/verifier.log"
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/build-native.py --fixtures "$RUN/proof" --out "$build" \
+      --solc "$SOLC" > "$RUN/verifier.log" 2>&1 || die "the build failed: see $RUN/verifier.log"
+    [ "$program" = "$(jq -er .source_program_hash "$build/native.json")" ] ||
+      die "$build is for another Ziren version than $SHRINK_PROOF"
   fi
-  program=$(PYTHONPATH=$native/native python3 -c \
-    'import sys; from reference import kh; print("0x" + kh(open(sys.argv[1], "rb").read()).hex())' \
-    "$RUN/proof/compiled/program.bin")
-  [ "$program" = "$(jq -er .source_program_hash "$build/native.json")" ] ||
-    die "$build is for another Ziren version than this proof"
 
   verifier=$(deploy_verifier "$build")
-  [ "$(cast call "$verifier" 'verifierProgramHash()(bytes32)')" = "$program" ] ||
+  [ "$(cast call "$verifier" 'verifierProgramHash()(bytes32)')" = "$(jq -er .source_program_hash "$build/native.json")" ] ||
     die "the deployed verifier is for another program"
+  echo "$build" > "$RUN/verifier-build"
   echo "$verifier" > "$RUN/verifier"
-  owner_call "$(cast calldata "setProgramKeys(address,bytes32,bytes32,bytes32,bytes32)" \
-    "$verifier" "$(key aggregation_vkey)" "$(key range_vkey)" "$(key da_vkey)" "$(key signature_vkey)")"
   say "shrink verifier $verifier"
+}
+
+# The proof configuration of the built guests and this network: its adapter
+# is deployed and the upgrade owner approves it.
+stage_config() {
+  settlement
+  [ -s "$RUN/verifier" ] || die "no verifier: run stage verifier"
+  local version history adapter hash route
+  version=$(jq -er .ProtocolVersion "$W/source/manifest.json")
+  history=$(jq -er .historyVersion "$W/route.json")
+  (cd "$OPS" && "$PROOF_CONFIG_BIN" --network-dir "$W/source") > "$RUN/proof-config.json"
+
+  # The script reads the document from its own directory only. Its estimate
+  # is forge's own, without the state gas of a creation after Amsterdam.
+  cd "$OPS/contracts/metis-verifier"
+  cp "$RUN/proof-config.json" e2e-proof-config.json
+  METIS_PROOF_CONFIG=e2e-proof-config.json ZIREN_VERIFIER=$(cat "$RUN/verifier") \
+    PROTOCOL_VERSION=$version HISTORY_VERSION=$history \
+    forge script script/Deploy.s.sol --rpc-url "$ETH_RPC_URL" --private-key "$KEY" --broadcast \
+    --gas-estimate-multiplier 2000 \
+    > "$RUN/adapter.log" 2>&1 || { rm -f e2e-proof-config.json; die "the adapter was not deployed: see $RUN/adapter.log"; }
+  rm -f e2e-proof-config.json
+  adapter=$(printed verifier)
+  hash=$(printed proofConfigHash)
+
+  cast send --private-key "$KEY" --json "$SETTLEMENT" \
+    "approveProofConfig(uint32,uint32,(address,bytes32),bytes32)" \
+    "$version" "$history" "($adapter,$hash)" "$(printed program)" |
+    jq -e '.status == "0x1"' > /dev/null || die "approveProofConfig reverted"
+  route=$(cast call "$SETTLEMENT" "proofConfigs(bytes32)(address,uint32,uint32,bool)" "$hash" | tr '\n' ' ')
+  [ "$route" = "$adapter $version $history true " ] || die "the settlement holds $route under $hash"
+  echo "$hash" > "$RUN/proof-config-hash"
+  say "adapter $adapter approved as $hash"
+}
+
+start_service() {
+  ! alive prover "$PROVER_BIN" || return 0
+  service >> "$RUN/prover.log" 2>&1 < /dev/null &
+  echo $! > "$RUN/prover.pid"
+  # Until then the process is still this shell.
+  wait_for 10 "the service to start (see $RUN/prover.log)" alive prover "$PROVER_BIN"
+}
+
+# The service registers the history checkpoints it needs.
+stage_prove() {
+  settlement
+  [ -s "$RUN/proof-config-hash" ] || die "no proof configuration: run stage config"
+  wait_for 120 "the GPU server at $CUDA_ENDPOINT" gpu_answers
+  start_service
+  local deadline=$((SECONDS + 3600))
+  until [ -f "$RUN/shrink/public_values.bin" ]; do
+    alive prover "$PROVER_BIN" || die "the service stopped: see $RUN/prover.log"
+    [ "$SECONDS" -lt "$deadline" ] || die "no shrink proof in an hour: see $RUN/prover.log"
+    sleep 5
+  done
 }
 
 settled() { [ "$(accepted)" = $BATCH_END ]; }
 
 stage_settle() {
   settlement
-  [ -s "$RUN/verifier" ] || die "no verifier: run stage verifier"
+  [ -s "$RUN/proof-config-hash" ] || die "no proof configuration: run stage config"
   start_service
   wait_for 900 "the settlement (see $RUN/prover.log)" settled
   local tx
@@ -389,7 +398,7 @@ stage_stop() {
   fi
 }
 
-STAGES="build l1 contracts batch node gpu database keys prove verifier settle"
+STAGES="build l1 contracts batch node gpu database verifier config prove settle"
 [ "$*" != all ] || eval "set -- $STAGES"
 for stage in "$@"; do
   case " $STAGES stop " in *" $stage "*) ;; *) die "unknown stage $stage" ;; esac

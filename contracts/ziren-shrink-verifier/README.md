@@ -142,8 +142,8 @@ verifier it was deployed with, and the same entry answers it: it implements
 `IZKMVerifierWithHash` of
 [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts)
 ([`NativeTerminalVerifier.sol`](src/NativeTerminalVerifier.sol)). So that
-verifier can name the entry itself, or a `ZKMVerifierGateway` that routes to
-it next to the released Groth16 and PLONK verifiers. Every call that forwards
+verifier names the entry itself. Elsewhere the entry can stand behind a
+`ZKMVerifierGateway`, next to the released Groth16 and PLONK verifiers. Every call that forwards
 a 247 KB proof pays about 170,000 gas to copy it, and the settlement's call
 of its verifier is one such call. The figures below were measured with the
 settlement calling the entry itself.

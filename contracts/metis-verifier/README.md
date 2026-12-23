@@ -7,7 +7,7 @@ immutables:
 
 | Immutable | Value |
 | --- | --- |
-| `verifier`, `verifierHash` | The Ziren verifier (`IZKMVerifier` of zkm-contracts, or a gateway) and its `VERIFIER_HASH` at deployment |
+| `verifier`, `verifierHash` | The Ziren verifier (`IZKMVerifierWithHash` of zkm-contracts, not a gateway) and its `VERIFIER_HASH` at deployment |
 | `aggregationVkey` | Key of the aggregation program |
 | `rangeVkeyCommitment`, `daVkeyCommitment`, `signatureVkeyCommitment` | Key commitments of the three programs the aggregation program verifies proofs of |
 | `configHash` | Hash of the network configuration the range program replays under |
