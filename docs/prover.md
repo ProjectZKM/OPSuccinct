@@ -11,12 +11,11 @@ in-memory state.
 >
 > - It needs a Metis whose `L1Settlement` and node have the interface under
 >   [What it needs from Metis](#what-it-needs-from-metis).
-> - No `acceptRange` has been sent against this interface of the settlement.
->   The service has proven one Batch against it and simulated the settlement,
->   in [shrink mode](e2e.md#the-shrink-mode-of-the-service); the Groth16
->   settlements recorded in [docs/e2e.md](e2e.md) were sent against an
->   earlier one, with the same four guests. What is tested is listed under
->   [Tests](#tests).
+> - One Batch has been settled against this interface of the settlement, on
+>   a devnet and in [shrink mode](e2e.md#settled-in-two-transactions), and
+>   none with Groth16: the Groth16 settlements recorded in
+>   [docs/e2e.md](e2e.md) were sent against an earlier one. What is tested
+>   is listed under [Tests](#tests).
 > - L1 is scanned only up to the `safe` (or `finalized`) block; there is no
 >   reorg rollback.
 > - A node that recovered a height from DA cannot serve the signature proof
@@ -355,7 +354,8 @@ Groth16 or PLONK:
    for each query, written from the query indices the native verification
    sampled. One transaction of a public node does not hold the proof: its
    pool takes 131,072 bytes, and the proof in one packet is 204,126.
-4. The first packet (about 91 KB) goes to `prepare` of the shrink verifier,
+4. The first packet (about 85 KB, its long runs of zero fields shortened;
+   91 KB if it had none) goes to `prepare` of the shrink verifier,
    from the address that sends `acceptRange`. The verifier checks
    everything but the Merkle walks and keeps a hash for that address. The
    service sends it when the verifier does not hold that hash, and goes on
@@ -386,7 +386,7 @@ cargo run --release -p ziren-shrink-export --features machine --example export_f
 ```
 
 Then build and deploy as from step 3 of
-[the reproduction](development.md#3-build-the-verifier). Until a
+[the shrink verifier guide](shrink-verifier.md#3-build-the-verifier). Until a
 verifier is deployed where the service looks for one, it finds none to read
 the selector from and sends nothing; the proof stays stored and the service
 tries again on every pass of its loop. A verifier that is there and reverts
@@ -397,9 +397,12 @@ gateway at it, before the proof is made or in one step.
 
 - A shrink proof stored by a service from before the two packets is not
   sent: its request is cancelled and the aggregation is proven again.
-- The verifier must be built to take a proof in two transactions
-  (`split-merkle`, which `scripts/build-native.py` sets). An older one
-  refuses `prepare`, and the service sends nothing.
+- The verifier must be built to take a proof in two transactions, the first
+  packet with zero runs (`split-merkle` and `split-zero-runs`, which
+  `scripts/build-native.py` sets). One built without either refuses
+  `prepare`, and the service sends nothing.
+- A shrink proof stored before the zero runs is still sent: the verifier
+  takes its first packet too.
 - A `prepare` that is not mined in ten minutes is replaced at higher fees,
   as `acceptRange` is. After a restart the service does not send one while
   a transaction of its address is pending, since it uses most of a block's
@@ -411,7 +414,8 @@ gateway at it, before the proof is made or in one step.
   with that verifier.
 - The two transactions were measured on a local node
   ([figures](../contracts/ziren-shrink-verifier/README.md#two-transactions)).
-  The service has not yet sent them in a run.
+  The service has settled a Batch with them on a devnet
+  ([run](e2e.md#settled-in-two-transactions)).
 - A GPU server with the device compact shrink made an aggregation proof and
   shrank it in 14 s, and the packet is 204,126 bytes
   ([run](e2e.md#the-shrink-mode-of-the-service)). An older server proves the
@@ -429,9 +433,9 @@ gateway at it, before the proof is made or in one step.
 - The log line `shrunk` carries the duration, the sizes of the two packets
   and the profile ID.
 
-The settlement cannot be sent as one ordinary transaction yet: it fits the
+The settlement cannot be sent as one ordinary transaction: it fits the
 gas a transaction may use, but it is larger than a node's transaction pool
-takes. [The run](e2e.md#the-shrink-mode-of-the-service) has the
+takes. That is why it is sent as two. [The runs](e2e.md#the-shrink-mode-of-the-service) have the
 measurements.
 
 ## Changing the proof configuration

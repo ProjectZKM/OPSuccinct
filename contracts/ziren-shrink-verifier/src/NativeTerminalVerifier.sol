@@ -82,14 +82,20 @@ abstract contract NativeTerminalVerifier {
         revert InvalidPacket();
     }
 
-    /// Mode bytes of the two packets of a proof sent in two transactions.
+    /// Mode bytes of the two packets of a proof sent in two transactions, the
+    /// first with its fields as they are or with their zero runs shortened.
     /// Every other mode is of a whole proof.
     bytes1 private constant FIRST_PACKET = 0x05;
+    bytes1 private constant FIRST_PACKET_ZERO_RUNS = 0x07;
     bytes1 private constant SECOND_PACKET = 0x06;
 
     /// The mode byte of `wire`; zero, a whole proof's, when it has none.
     function _mode(bytes calldata wire) private pure returns (bytes1) {
         return wire.length < 6 ? bytes1(0) : wire[5];
+    }
+
+    function _isFirstPacket(bytes1 mode) private pure returns (bool) {
+        return mode == FIRST_PACKET || mode == FIRST_PACKET_ZERO_RUNS;
     }
 
     /// Reverts with `WrongProgramVKey` unless the proof decoded into
@@ -129,7 +135,7 @@ abstract contract NativeTerminalVerifier {
         returns (bool)
     {
         bytes1 mode = _mode(wire);
-        if (mode == FIRST_PACKET) revert InvalidPacket();
+        if (_isFirstPacket(mode)) revert InvalidPacket();
         if (mode == SECOND_PACKET) {
             (address sender, bytes32 claims) = _verifyQueries(wire);
             return prepared[sender] == keccak256(abi.encode(programVKey, outputDigest, claims));
@@ -144,7 +150,7 @@ abstract contract NativeTerminalVerifier {
     /// The second packet then goes to `verifyProof`. Anyone may call this: a
     /// result is of a proof that passed, and it is bound to the statement.
     function prepare(bytes32 programVKey, bytes calldata wire, bytes32 outputDigest) external {
-        if (_mode(wire) != FIRST_PACKET) revert InvalidPacket();
+        if (!_isFirstPacket(_mode(wire))) revert InvalidPacket();
         bytes32 claims = _finishFirstPart(_execute(programVKey, wire, outputDigest));
         prepared[msg.sender] = keccak256(abi.encode(programVKey, outputDigest, claims));
     }

@@ -50,8 +50,11 @@ contract HashDictionaryWireTest {
     }
 
     function rejected(bytes memory packet,uint256 fields,uint256 hashes) private view {
+        rejected(packet,fields,hashes,D.InvalidHashDictionary.selector);
+    }
+    function rejected(bytes memory packet,uint256 fields,uint256 hashes,bytes4 expected) private view {
         (bool ok,bytes memory error)=address(h).staticcall(abi.encodeCall(h.decode,(packet,fields,hashes)));
-        require(!ok && error.length==4 && bytes4(error)==D.InvalidHashDictionary.selector,"accepted malformed dictionary or OOG");
+        require(!ok && error.length==4 && bytes4(error)==expected,"accepted malformed packet, other error or OOG");
     }
 
     function testRejectDictionaryLengthCountAndIndex() public view {
@@ -112,10 +115,11 @@ contract HashDictionaryWireTest {
         require(keccak256(h.decode(honest,8,0))==keccak256(expected),"zero-run honest packet");
         for(uint256 i;i<4;++i){
             bytes2 command=i==0?bytes2(0):i==1?bytes2(uint16(9)):i==2?bytes2(uint16(0x8000)):bytes2(uint16(0x8008));
-            rejected(bytes.concat(header,command),8,0);
+            rejected(bytes.concat(header,command),8,0,D.InvalidFieldRuns.selector);
         }
-        rejected(bytes.concat(header,hex"00"),8,0);
-        rejected(bytes.concat(header,hex"8008",new bytes(31)),8,0);
+        rejected(bytes.concat(header,hex"00"),8,0,D.InvalidFieldRuns.selector);
+        rejected(bytes.concat(header,hex"8008",new bytes(31)),8,0,D.InvalidFieldRuns.selector);
+        // The runs are complete here: the extra byte is after them.
         rejected(bytes.concat(honest,hex"00"),8,0);
         require(keccak256(h.decode(bytes.concat(header,hex"00030005"),8,0))==keccak256(expected),"split zero run");
     }

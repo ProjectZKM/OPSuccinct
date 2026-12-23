@@ -1,7 +1,7 @@
 # Ziren shrink Solidity verifier
 
 This component verifies `CompactShrink<Keccak256Suite>` proofs directly on an
-EVM chain. Ziren owns the Rust shrinker; OPSuccinct owns the Solidity backend, codec,
+EVM chain. Ziren owns the Rust shrinker; ziren-metis owns the Solidity backend, codec,
 trusted machine exporter and Python/Yul generator.
 
 | Part | Role |
@@ -80,6 +80,14 @@ walks the multiproofs against the claims, and the entry compares their hash,
 with the program key and the output digest of this call, with the word kept
 for the named sender.
 
+The first packet may have its zero fields as runs (mode 7, built with
+`--split-zero-runs`, which `scripts/build-native.py` sets). This is what the
+prover service sends. A run is a big-endian 16-bit command: its low 15 bits
+count fields; with its high bit set the fields follow, without it they are
+zero, as in mode 3. The hashes follow as they are. `prepare` expands the fields, checks
+that they are canonical and that nothing is left over, and goes on as for the
+mode-5 packet: both leave the same word. The second packet is the same.
+
 - The proof is unchanged. Every check of the one-transaction verification is
   made, by the same code, in one transaction or the other.
 - What is kept is of a proof that passed everything but the walks, and it is
@@ -101,6 +109,21 @@ that accepts every mode:
 | `verify`, depth-first packet | 204,126 B | 204,260 B | 14,773,012 |
 | `prepare`, first packet | 90,654 B | 90,788 B | 12,364,158 |
 | `verify`, second packet | 121,342 B | 121,476 B | 4,857,450 |
+
+With the zero runs in the first packet, measured on 2026-12-23 on the same
+proof with a build that also accepts mode 7:
+
+| `prepare` | Packet | Calldata | Gas |
+| --- | --- | --- | --- |
+| Mode 5 | 90,654 B | 90,788 B | 12,364,494 |
+| Mode 7, runs of 16 and more (the default) | 85,380 B | 85,540 B | 12,345,575 |
+| Mode 7, runs of 8 and more | 84,932 B | 85,092 B | 12,351,163 |
+| Mode 7, runs of 2 and more | 82,508 B | 82,660 B | 12,461,351 |
+
+A tenth of the fields are zero. Zero bytes are the cheap ones of calldata, so
+the runs save size more than gas, and expanding a short run costs more than it
+saves. Accepting mode 7 adds 1,181 bytes to the entry (12,061) and about
+249,000 gas to the deployment of all modules (141,407,940).
 
 The two transactions use 2,448,596 gas more than the one. The second is
 charged at the calldata floor of EIP-7623, 40 gas for each nonzero byte: its
@@ -170,8 +193,8 @@ fixture above is not a complete Metis settlement measurement. Rerun for each app
 build and representative proof. See [verification cost](../../docs/settlement.md#verification-cost) for
 the figures measured on a settlement.
 
-Follow [reproduction](../../docs/development.md) to produce a shrink proof with
-Ziren, export it with OPSuccinct, compile the Solidity verifier and run verification
+Follow [the shrink verifier guide](../../docs/shrink-verifier.md) to produce a shrink proof with
+Ziren, export it with ziren-metis, compile the Solidity verifier and run verification
 on a local EVM. Compiler plans, proof packets and deployment records stay external.
 
 ## Design
@@ -229,8 +252,8 @@ writes it from the query indices the Rust verifier sampled, and
 `export_fixture` leaves it as `depth-first.bin`; the two writers give the same
 bytes. The prover service submits the same proof in the two packets of
 [two transactions](#two-transactions), which `export_fixture` leaves as
-`first.bin` and `second.bin` and `native/dfs_transport.py --split` writes
-too. In the tail a mode-5 context takes the place of the walks by copying
+`first.bin` and `second.bin` and `native/dfs_transport.py --split
+--zero-runs` writes too. In the tail a mode-5 context takes the place of the walks by copying
 the claims, and `verifyQueries` expands the claims of a second packet to the
 same words before it walks. `native/dfs_transport.py` writes the packet for the measurements: it runs the approved program in the
 reference model, replays the tail's transcript to get the query indices and

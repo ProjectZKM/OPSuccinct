@@ -1,9 +1,11 @@
 # End-to-end run with real proofs
 
 A record of settling Metis Batches on a local L1 devnet with real Ziren
-proofs, made on a GPU and verified on chain: by the Groth16 verifier in the
-settlements that were sent, by the shrink verifier in the ones that were
-tried.
+proofs, made on a GPU and verified on chain, by the Groth16 verifier or by
+the shrink verifier.
+
+[Commands](#commands) starts every part of such a run, from the L1 to the
+settlement.
 
 [Result](#result) is the run of 2026-12-10: four programs (DA, signature,
 range, aggregation), a settlement that takes a claim and the name of a proof
@@ -12,7 +14,79 @@ more than once, only the latest run is recorded.
 [A full Batch](#a-full-batch) is of an earlier devnet of the same day,
 [Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
-2026-12-18.
+2026-12-18 and 2026-12-23.
+
+## Commands
+
+[`scripts/e2e/run.sh`](../scripts/e2e/run.sh) settles one Batch (heights
+1..=2) with a shrink proof on a local L1, as in
+[the run of 2026-12-23](#settled-in-two-transactions):
+
+```sh
+export RUN=/path/outside/both/repositories   # everything the run writes
+export METIS=/path/to/metis                  # the settlement branch
+export SOLC=/path/to/solc-0.8.30
+
+scripts/e2e/run.sh all
+scripts/e2e/run.sh stop    # stops and removes what the run started
+```
+
+It is for a local devnet only: the keys are public test keys.
+
+Needed:
+
+- Linux, Docker and an NVIDIA GPU for Ziren
+- Go, Rust, Foundry, Node.js with pnpm, `jq` and the AWS CLI
+- Python 3.11 with [the verifier's requirements](shrink-verifier.md#1-set-up)
+- solc 0.8.30
+- The guest toolchain ([Run](prover.md#run)); name it in
+  `ZKM_GUEST_TOOLCHAIN` when it is not `zkm`
+
+### Stages
+
+Each stage can be run alone, as in `run.sh prove verifier settle`, which also
+goes on after a failure: what one stage leaves for the next is in `$RUN`. The
+script is where the commands are.
+
+| Stage | What it does |
+| --- | --- |
+| `build` | Builds the four guests, the prover service and `export_fixture` |
+| `l1` | Builds the Metis node, makes the L1 genesis and starts two geth and two Prysm nodes with one validator client: minimal preset, 2 s slots, Gloas from epoch 16. Ends when both have finalized a checkpoint |
+| `contracts` | Deploys the Metis contracts, with a development verifier |
+| `batch` | Makes heights 1..=5, starts the DA archive and publishes the Batch of 1..=2 |
+| `node` | Starts an archive Metis node with the same history, which serves the prover |
+| `gpu` | Starts `zkm-gpu-server` ([below](#the-gpu-server)) |
+| `database` | Starts Postgres, unless `DATABASE_URL` names one |
+| `keys` | Reads the program keys from the service's log and sets them with `setProofConfig` |
+| `prove` | Registers a history checkpoint, starts the service and waits for the shrink proof. Registers a later checkpoint whenever the service asks for one |
+| `verifier` | Builds the shrink verifier from that proof, deploys it and sets it with `setProgramKeys`. The build takes about 15 minutes; `VERIFIER_BUILD` names one of the same Ziren version to deploy instead |
+| `settle` | Waits until the service has sent `prepare` and `acceptRange` and the settlement has accepted height 2 |
+
+Until `verifier` is done the service logs `no shrink verifier answers there`:
+that is expected. The other settings are in the script's head.
+
+### The GPU server
+
+`GPU` selects how it is started. It has no authentication, so it is published
+on the loopback of the GPU machine only, on port 50600 (`GPU_PORT`).
+
+| `GPU` | |
+| --- | --- |
+| `docker` (default) | A container on the card `GPU_DEVICE`. For a machine whose GPUs are yours to use |
+| `fleet` | An application of zkm-fleet, which gives out the card. The first time it is added, to `FLEET_NAMESPACE`; after that it is only enabled. `stop` disables it and keeps its settings |
+| `external` | It runs already, at `CUDA_ENDPOINT` |
+
+With the fleet:
+
+- `fleetctl` has to reach the scheduler with an administrator's token. Where
+  that is another machine than the GPU's, run
+  `GPU=fleet scripts/e2e/run.sh gpu` there and the rest with `GPU=external`.
+- The fleet chooses the node, and the port is on that node's loopback: the
+  service has to run there, or reach it through a tunnel.
+- The fleet needs a health path that answers 200, and the server answers 404
+  to everything but its RPC. So the container also runs
+  [`gpu-front.pl`](../scripts/e2e/gpu-front.pl), which answers `/healthz` and
+  passes every other connection to the server.
 
 ## The settlement since
 
@@ -30,8 +104,8 @@ was run; where it names something below, read it as of that day:
 [Settlement](settlement.md#proof-configuration) and
 [Upgrades](upgrade.md) describe the contract as it is.
 [The shrink mode of the service](#the-shrink-mode-of-the-service) ran
-against it with real proofs, up to the settlement, which was simulated and
-not sent; see [Not covered](#not-covered).
+against it with real proofs, and settled one Batch; for what no run did, see
+[Not covered](#not-covered).
 
 ## Result
 
@@ -58,7 +132,7 @@ Settlements B and C start their range proofs from the accepted height
 That is the claim of the settlement then, which named the Batches by one
 commitment. The claim now lists the Batch IDs, so the calldata grows by 32
 bytes a Batch. No Groth16 settlement has been sent with that claim; the
-shrink run of 2026-12-18 made one and simulated it.
+shrink run of 2026-12-23 sent one.
 
 The gas is that of the devnet's fork, which is past Osaka; see
 [Gas under Osaka](#gas-under-osaka).
@@ -271,8 +345,6 @@ By any run:
   `setProgramKeys`, a rejected proof under the replaced configuration, and
   `withdrawProofConfig`. Metis's contract tests and this repository's
   `settlement_on_anvil` cover them without real proofs.
-- A settlement in shrink mode sent as a transaction: see
-  [The shrink mode of the service](#the-shrink-mode-of-the-service).
 
 ## Gas under Osaka
 
@@ -296,9 +368,10 @@ commits.
 
 A run of 2026-12-18 proved one Batch (heights 1..=2) on a devnet with the
 service in `AGGREGATION_PROOF_MODE=shrink` and simulated its settlement;
-the transaction was not sent. It is the only run against the settlement as
-it is now: one proof configuration that holds the verifier,
-`acceptRange(claim, proof)`, and a claim that lists the Batch IDs.
+the transaction was not sent. [A run of 2026-12-23](#settled-in-two-transactions)
+sent it. Both are against the settlement as it is now: one proof
+configuration that holds the verifier, `acceptRange(claim, proof)`, and a
+claim that lists the Batch IDs.
 
 - The L1 was geth, on a fork past Osaka.
 - Ziren was `8744c02d` with the query indices of the verification handed
@@ -342,7 +415,8 @@ keeps a 64th of the gas back.
 and geth's transaction pool takes at most 131,072 bytes a transaction and
 refuses this one before it runs (`oversized data`). The service has since
 been changed to send a shrink proof in
-[two transactions](prover.md#shrink-proofs); no run has sent them yet.
+[two transactions](prover.md#shrink-proofs), which
+[the next run](#settled-in-two-transactions) sent.
 
 The two transactions were measured with this proof on the verifier alone
 (2026-12-21), on a local node past Osaka with the gas cap and a verifier
@@ -358,13 +432,53 @@ built to take them:
   transaction: the second runs for 793,145 gas and pays the calldata floor
   of EIP-7623.
 - The second packet is refused before `prepare` and taken after it.
-- The first packet has one size. The second varies with the positions the
+- The first packet has one size here. The service now shortens its long runs
+  of zero fields, which makes this one 85,380 bytes and never adds more than
+  2 to it. The second varies with the positions the
   queries fall on: over 200,000 random draws for this proof's shape it was
   117,406 to 124,062 bytes, and it cannot exceed 125,150.
-- Not measured: the second packet inside `acceptRange`, which adds the
-  claim and the selector to the calldata.
+- The second packet inside `acceptRange`, with the claim and the selector,
+  was measured in [the next run](#settled-in-two-transactions).
 
 These are the gas figures of the devnet's fork. On a local Osaka node the
 same verifier's `verify` uses 15,323,050 gas with the raw packet of an
 aggregation proof and 14,771,324 with the depth-first one; `acceptRange` was
 not run there.
+
+### Settled in two transactions
+
+A run of 2026-12-23 proved one Batch (heights 1..=2) on a new devnet and
+settled it: `latestAcceptedHeight` went from 0 to 2. The service sent both
+transactions itself.
+
+| Transaction | Packet | Calldata | Gas used |
+| --- | --- | --- | --- |
+| `prepare` on the shrink verifier | 85,380 B, mode 7 (zero runs) | 85,540 B | 12,437,677 |
+| `acceptRange` on the settlement | 120,286 B, mode 6 | 120,900 B | 7,752,600 |
+
+Both are under the 16,777,216 gas and the pool's 131,072 bytes. The gas is
+that of the devnet's fork, past Osaka, and not what a mainnet transaction
+costs.
+
+- The service ran with `PROVER_BACKEND=cuda`, against `zkm-gpu-server` of
+  `ghcr.io/projectzkm/ziren-gpu:28a4b3e-ee571871` with one RTX 5090 and 16
+  CPUs. Ziren was `82f394b1`.
+- The verifier was built from the shrink proof of another program, a small
+  Fibonacci guest, made on the same GPU server. `setProgramKeys` put it into
+  the proof configuration with the four program keys. Its 37 contracts took
+  927,333,089 gas to deploy.
+
+| Proof | Kind | Time |
+| --- | --- | --- |
+| DA | compressed | 5 s |
+| Range, 1..=2 | compressed | 10 s |
+| Signature | compressed | 5 s |
+| Aggregation | shrink | 15 s, the second attempt |
+
+- **The first aggregation attempt failed.** The GPU server's process for the
+  shrink had ended with SIGTERM before the request reached it (`Broken
+  pipe`). The service asked again and the server started a new one. Why it
+  ended was not established; it was not out of memory.
+- **A build plan is of one Ziren version.** `build-native.py --plan` refused
+  the plan of the verifier for the earlier version, so the boundaries were
+  computed again.

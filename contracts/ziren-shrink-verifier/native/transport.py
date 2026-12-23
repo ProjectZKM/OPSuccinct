@@ -3,6 +3,12 @@ import argparse
 import json
 from pathlib import Path
 
+# The fewest zero fields written as a run of their own, in a mode-3 packet and
+# in the first of two packets. The second is MIN_ZERO_RUN of the Rust writer
+# (depth_first.rs): a shorter run costs more gas to expand than it saves.
+WHOLE_ZERO_RUN=8
+FIRST_ZERO_RUN=16
+
 
 def encode(raw, fields, hashes):
     prefix = 38 + 4 * fields
@@ -32,16 +38,8 @@ def decode(encoded, fields, hashes):
     if hashes > 32768 or len(encoded) < 38 or encoded[:6] not in (b'ZKET\x02\x02',b'ZKET\x02\x03'):
         raise ValueError('invalid hash-dictionary packet')
     if encoded[5]==3:
-        raw=bytearray(encoded[:5]+b'\x00'+encoded[6:38]);at=38;done=0
-        while done<fields:
-            if at+2>len(encoded):raise ValueError('truncated field command')
-            command=int.from_bytes(encoded[at:at+2],'big');at+=2;n=command&0x7fff
-            if not n or n>fields-done:raise ValueError('invalid field run')
-            if command&0x8000:
-                if 4*n>len(encoded)-at:raise ValueError('truncated field literals')
-                raw.extend(encoded[at:at+4*n]);at+=4*n
-            else:raw.extend(bytes(4*n))
-            done+=n
+        body,at=expand_fields(encoded,fields)
+        raw=bytearray(encoded[:5]+b'\x00'+encoded[6:38]+body)
     else:
         if len(encoded)<prefix:raise ValueError('truncated field prefix')
         raw=bytearray(encoded[:5]+b'\x00'+encoded[6:prefix]);at=prefix
@@ -62,32 +60,68 @@ def decode(encoded, fields, hashes):
     return bytes(raw)
 
 
-def encode_zero_runs(raw,fields,hashes,minimum=8):
+def encode_zero_runs(raw,fields,hashes,minimum=WHOLE_ZERO_RUN):
     """Lossless mode 3: BE16 field runs, then the original hash commands.
 
     A clear high bit expands count zero LE32 fields; a set high bit copies
     count literal LE32 fields. The threshold affects encoding cost only.
     """
     packed=encode(raw,fields,hashes)
+    return raw[:5]+b'\x03'+raw[6:38]+field_runs(raw,fields,minimum)+packed[38+4*fields:]
+
+
+def field_runs(packet,fields,minimum):
+    """The fields behind the header of `packet` as the runs of mode 3."""
     if type(minimum) is not int or minimum<1:raise ValueError('invalid zero-run threshold')
-    result=bytearray(raw[:5]+b'\x03'+raw[6:38]);literal=bytearray();at=0
+    result=bytearray();literal=bytearray();at=0
     def flush():
         if literal:
             result.extend((0x8000+len(literal)//4).to_bytes(2,'big'))
             result.extend(literal);literal.clear()
     while at<fields:
         end=at
-        while end<fields and raw[38+4*end:42+4*end]==bytes(4):end+=1
+        while end<fields and packet[38+4*end:42+4*end]==bytes(4):end+=1
         count=end-at
         if count>=minimum:
             flush()
             while count:
                 n=min(count,32767);result.extend(n.to_bytes(2,'big'));count-=n;at+=n
         else:
-            literal.extend(raw[38+4*at:42+4*at]);at+=1
-            if len(literal)==4*32767:flush()
-    flush();result.extend(packed[38+4*fields:])
+            # Too few zeros for a run, or none: literal fields.
+            for _ in range(max(count,1)):
+                literal.extend(packet[38+4*at:42+4*at]);at+=1
+                if len(literal)==4*32767:flush()
+    flush()
     return bytes(result)
+
+
+def expand_fields(encoded,fields):
+    """The fields whose runs follow the header of `encoded`, and where the runs end."""
+    body=bytearray();at=38;done=0
+    while done<fields:
+        if at+2>len(encoded):raise ValueError('truncated field command')
+        command=int.from_bytes(encoded[at:at+2],'big');at+=2;n=command&0x7fff
+        if not n or n>fields-done:raise ValueError('invalid field run')
+        if command&0x8000:
+            if 4*n>len(encoded)-at:raise ValueError('truncated field literals')
+            body.extend(encoded[at:at+4*n]);at+=4*n
+        else:body.extend(bytes(4*n))
+        done+=n
+    return bytes(body),at
+
+
+def encode_first(first,fields,minimum=FIRST_ZERO_RUN):
+    """Mode 7: the mode-5 packet `first` with its fields as runs."""
+    if first[:6]!=b'ZKET\x02\x05' or len(first)<38+4*fields:raise ValueError('not a first packet of this profile')
+    return first[:5]+b'\x07'+first[6:38]+field_runs(first,fields,minimum)+first[38+4*fields:]
+
+
+def decode_first(encoded,fields,hashes):
+    """The mode-5 packet of a mode-7 one with `hashes` hashes behind its fields."""
+    if encoded[:6]!=b'ZKET\x02\x07' or len(encoded)<38:raise ValueError('not a first packet with zero runs')
+    body,at=expand_fields(encoded,fields)
+    if len(encoded)-at!=32*hashes:raise ValueError('wrong number of hashes')
+    return encoded[:5]+b'\x05'+encoded[6:38]+body+encoded[at:]
 
 
 if __name__ == '__main__':

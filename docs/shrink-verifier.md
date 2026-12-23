@@ -1,10 +1,10 @@
-# Reproduce with Ziren and the Solidity verifier
+# Shrink (STARK) verifier: build, test and measure
 
 The steps below prove a guest with the pinned Ziren, export the shrink proof,
 build the Solidity verifier, then deploy and verify it on a local EVM.
 
 You need Python 3.11+, solc 0.8.30, Foundry (`anvil`) and the Rust toolchain of
-the pinned Ziren revision. Run every command from the OPSuccinct root. All
+the pinned Ziren revision. Run every command from the ziren-metis root. All
 outputs go under `$WORK`, which must be outside the repository.
 
 ```sh
@@ -26,7 +26,9 @@ cargo test --locked -p ziren-shrink-export --lib
 ## 2. Make a shrink proof
 
 Pick one source. Each writes `machine/`, `raw.bin` and `statement.json` to
-`$WORK/proof` and runs Ziren's native verifier first.
+`$WORK/proof` and runs Ziren's native verifier first. It also leaves
+`whir-input.json`, from which the test runners make the fixture of the WHIR
+component tests (`whir-component.py`).
 
 **A small guest** (proves from scratch; `10` is the guest's `u32` input):
 
@@ -85,7 +87,9 @@ python3 contracts/ziren-shrink-verifier/native/measure.py \
 
 This deploys every module and submits the complete proof in one transaction.
 With `--dfs-merkle --split-merkle` it also sends the proof in the two
-transactions the prover service uses, and reports them as `two_transactions`.
+transactions the prover service uses, and reports them as `two_transactions`;
+`--split-zero-runs` adds the first packet with zero runs, which is the one the
+service sends.
 Success means `complete_verification_succeeded: true` in the printed report,
 with `full_verification_transaction_gas` and `total_deployment_gas`. Compare the approved
 profile, build and encoding with the

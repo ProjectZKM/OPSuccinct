@@ -20,7 +20,7 @@ for k in manifest['kernels']:
     (artifacts/(k['name']+'.bin')).write_bytes(bytes.fromhex(k['bytecode']))
 (a.build/'deployment-files.json').write_text(json.dumps({'count':len(names),'names':names}))
 approved_program=json.loads((a.fixtures/'compiled/program.json').read_text())
-from transport import encode, decode, encode_zero_runs
+from transport import encode, decode, encode_zero_runs, encode_first, decode_first
 meta=approved_program['metadata']
 raw=(a.fixtures/'raw.bin').read_bytes()
 packed=encode(raw,meta['field_count'],meta['hash_count'])
@@ -365,6 +365,62 @@ if manifest.get('split_merkle'):
     }
 '''.replace('INVALID_COUNT',str(len(invalid)))
     end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
+if manifest.get('split_zero_runs'):
+    nf=meta['field_count'];kept_hashes=(len(first)-38-4*nf)//32
+    short=encode_first(first,nf)
+    assert decode_first(short,nf,kept_hashes)==first and len(short)<len(first)
+    (a.build/'split-1-runs.bin').write_bytes(short)
+    hashes_at=len(short)-32*kept_hashes
+    # A changed profile; a first run that is empty, past the last field, one
+    # field shorter or of the other kind; a missing or an extra byte or hash;
+    # no runs, or half of one; a change in the first and in the last hash.
+    command=int.from_bytes(short[38:40],'big')
+    def reframed(value):return short[:38]+value.to_bytes(2,'big')+short[40:]
+    bad_frames=[short[:6]+bytes([short[6]^1])+short[7:],reframed(command&0x8000),reframed(command|0x7fff),reframed(command-1),
+                reframed(command^0x8000),short[:-1],short+b'\0',short[:-32],short+bytes(32),short[:38],short[:39],
+                short[:hashes_at]+bytes([short[hashes_at]^1])+short[hashes_at+1:],short[:-1]+bytes([short[-1]^1])]
+    assert all(bad!=short for bad in bad_frames)
+    # Those the run decoder itself refuses, whatever the proof: an empty run,
+    # one past the last field, no runs, half of one.
+    run_errors=[1,2,9,10]
+    for i,bad in enumerate(bad_frames):(a.build/f'split-1-runs-invalid-{i}.bin').write_bytes(bad)
+    zero=next(i for i in range(nf-8) if not any(first[38+4*i:70+4*i]))
+    noncanonical=[(field,value) for field in sorted(set(leaf_fields+[zero,nf-1])) for value in (0x7f000001,0xffffffff)]
+    for i,(field,value) in enumerate(noncanonical):
+        bad=bytearray(first);bad[38+4*field:42+4*field]=value.to_bytes(4,'little')
+        (a.build/f'split-1-runs-noncanonical-{i}.bin').write_bytes(encode_first(bytes(bad),nf))
+    added='''
+    function testFirstPacketWithZeroRuns() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1-runs.bin"));
+        bytes memory second=mine(vm.readFileBinary(string.concat(build,"/split-2.bin")));
+        rejectNative(first,digest);
+        uint256 gas=gasleft();nativeVerifier.prepare(programVKey,first,digest);emit log_named_uint("prepare gas, zero runs",gas-gasleft());
+        bytes32 claims=vm.parseJsonBytes32(vm.readFile(string.concat(build,"/split.json")),".claims");
+        require(nativeVerifier.prepared(address(this))==keccak256(abi.encode(programVKey,digest,claims)),"not what the mode-5 packet leaves");
+        require(nativeVerifier.verify(programVKey,second,digest),"second transaction");
+    }
+    function testFirstPacketWithZeroRunsRefusals() public {
+        string memory build=vm.envString("NATIVE_BUILD");
+        bytes memory first=vm.readFileBinary(string.concat(build,"/split-1-runs.bin"));
+        bool ok;bytes memory error;
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,first,bytes32(uint256(digest)^1))));
+        require(!ok && error.length>0,"another output");
+        (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(bytes32(uint256(programVKey)^1),first,digest)));
+        require(!ok && error.length>0,"another program key");
+        for(uint256 i;i<FRAME_COUNT;++i){
+            (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,vm.readFileBinary(string.concat(build,"/split-1-runs-invalid-",vm.toString(i),".bin")),digest)));
+            require(!ok && error.length>0,vm.toString(i));
+            if((RUN_ERRORS>>i)&1==1) require(error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldRuns()")),"malformed runs: another error");
+        }
+        for(uint256 i;i<NONCANONICAL_COUNT;++i){
+            (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,vm.readFileBinary(string.concat(build,"/split-1-runs-noncanonical-",vm.toString(i),".bin")),digest)));
+            require(!ok && error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldBuffer()")),"mode-7 canonicality was not checked before kernels");
+        }
+        require(nativeVerifier.prepared(address(this))==bytes32(0),"a refused first transaction left a result");
+    }
+'''.replace('NONCANONICAL_COUNT',str(len(noncanonical))).replace('FRAME_COUNT',str(len(bad_frames))).replace('RUN_ERRORS',f'uint256({sum(1<<i for i in run_errors)})')
+    end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
 (tests/'NativeTerminal.t.sol').write_text(native_test+extra_contracts)
 if manifest.get('packed_canonical'):
     (tests/'NativeCanonical.t.sol').write_text('''// SPDX-License-Identifier: MIT
@@ -555,5 +611,6 @@ for original in (root.parent/'test').glob('*.sol'):
         if manifest.get('fast_whir_transcript'):text=text.replace('{KeccakTranscript as T} from "../src/KeccakTranscript.sol"','{ReferenceKeccakTranscript as T} from "../src/ReferenceKeccakTranscript.sol"')
     (tests/original.name).write_text(text)
 subprocess.run([sys.executable,str(root.parent/'test-compiler.py'),str(a.fixtures.resolve())],check=True)
+subprocess.run([sys.executable,str(root.parent/'whir-component.py'),str(a.fixtures.resolve())],check=True)
 env=os.environ.copy();env['NATIVE_BUILD']=str(a.build.resolve());env['WIRE_FIXTURE']=str(a.fixtures.resolve())
 raise SystemExit(subprocess.call(['forge','test','--root',str(a.build.resolve()),'-vv',*extra],env=env))

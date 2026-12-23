@@ -11,9 +11,9 @@ named proof configuration.
 >
 > - It is built against a Metis branch that Metis `main` does not hold yet
 >   (see the [range guest](range.md)).
-> - No `acceptRange` has been sent with its proof against the settlement's
->   current interface, only simulated (see the
->   [prover service](../prover.md)).
+> - One `acceptRange` has been sent with its proof against the settlement's
+>   current interface, on a devnet and with a shrink proof (see
+>   [the run](../e2e.md#settled-in-two-transactions)).
 > - A Gloas L1 that withholds payloads is tested on made-up data only (see
 >   [Limits](../l1-anchor.md#limits)).
 

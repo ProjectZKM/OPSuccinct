@@ -14,7 +14,7 @@ HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('native_compiler',HERE/'compile.py')
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 from wire import parse, entry_source, split_sources, register_result_runs, dense_driver_source
-from transport import encode, decode, encode_zero_runs
+from transport import encode, decode, encode_zero_runs, encode_first, decode_first
 
 
 class NativeCompilerTests(unittest.TestCase):
@@ -52,6 +52,20 @@ class NativeCompilerTests(unittest.TestCase):
         for value in (bytes(4),b'\xff'*4):
             raw=b'ZKET\x02\x00'+bytes(32)+value*65536
             self.assertEqual(decode(encode_zero_runs(raw,65536,0),65536,0),raw)
+
+    def test_first_packet_zero_runs_round_trip(self):
+        import random
+        rng=random.Random(7051)
+        for fields in (0,1,7,8,9,31,64,32768):
+            for minimum in (1,2,8,16):
+                values=[bytes(4) if i%29<23 else rng.randbytes(4) for i in range(fields)]
+                first=b'ZKET\x02\x05'+rng.randbytes(32)+b''.join(values)+rng.randbytes(96)
+                packed=encode_first(first,fields,minimum)
+                self.assertEqual(packed[5],7)
+                self.assertEqual(decode_first(packed,fields,3),first)
+                for bad in (packed[:-1],packed+b'\0',packed[:-32],packed+bytes(32)):
+                    with self.assertRaises(ValueError):decode_first(bad,fields,3)
+        with self.assertRaises(ValueError):encode_first(b'ZKET\x02\x00'+bytes(64),8)
 
     def test_zero_run_entry_checks_expanded_fields_before_cache(self):
         c=copy.copy(self.compiler);c.zero_run_fields=True;c.prepare_proof_cache();c.closing_module_hash='0x'+'11'*32
