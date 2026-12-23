@@ -277,7 +277,8 @@ create() {
 }
 
 # program_hash PROOF: the verification program of the Ziren version a saved
-# shrink proof is of, which a verifier build is for.
+# shrink proof is of, which a verifier build is for. It leaves the proof
+# replayed in $RUN/proof, the fixtures the verifier is built from.
 program_hash() {
   local native=contracts/ziren-shrink-verifier
   cd "$OPS"
@@ -328,13 +329,15 @@ stage_config() {
   # The script reads the document from its own directory only. Its estimate
   # is forge's own, without the state gas of a creation after Amsterdam.
   cd "$OPS/contracts/metis-verifier"
+  trap 'rm -f "$OPS/contracts/metis-verifier/e2e-proof-config.json"' EXIT
   cp "$RUN/proof-config.json" e2e-proof-config.json
   METIS_PROOF_CONFIG=e2e-proof-config.json ZIREN_VERIFIER=$(cat "$RUN/verifier") \
     PROTOCOL_VERSION=$version HISTORY_VERSION=$history \
     forge script script/Deploy.s.sol --rpc-url "$ETH_RPC_URL" --private-key "$KEY" --broadcast \
     --gas-estimate-multiplier 2000 \
-    > "$RUN/adapter.log" 2>&1 || { rm -f e2e-proof-config.json; die "the adapter was not deployed: see $RUN/adapter.log"; }
+    > "$RUN/adapter.log" 2>&1 || die "the adapter was not deployed: see $RUN/adapter.log"
   rm -f e2e-proof-config.json
+  trap - EXIT
   adapter=$(printed verifier)
   hash=$(printed proofConfigHash)
 

@@ -26,8 +26,8 @@ contract Deploy is Script {
     function run() external returns (MetisZirenVerifier adapter) {
         Programs memory p = programs(vm.readFile(vm.envString("METIS_PROOF_CONFIG")));
         IZKMVerifierWithHash verifier = IZKMVerifierWithHash(vm.envAddress("ZIREN_VERIFIER"));
-        uint32 protocolVersion = uint32(vm.envUint("PROTOCOL_VERSION"));
-        uint32 historyVersion = uint32(vm.envUint("HISTORY_VERSION"));
+        uint32 protocolVersion = version("PROTOCOL_VERSION");
+        uint32 historyVersion = version("HISTORY_VERSION");
 
         vm.broadcast();
         adapter = new MetisZirenVerifier(verifier, p, protocolVersion, historyVersion);
@@ -62,6 +62,13 @@ contract Deploy is Script {
         MetisConfig memory c =
             MetisConfig(number(json, ".config.chainId"), number(json, ".config.executionGenesis"), authority(json));
         require(configHash(c) == p.configHash, "configuration hash");
+    }
+
+    /// @dev The version the environment variable `name` holds.
+    function version(string memory name) private view returns (uint32) {
+        uint256 value = vm.envUint(name);
+        require(value <= type(uint32).max, name);
+        return uint32(value);
     }
 
     function number(string memory json, string memory key) private pure returns (uint64) {

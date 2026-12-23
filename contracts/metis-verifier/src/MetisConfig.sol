@@ -151,12 +151,15 @@ function isValidPrograms(Programs memory p) pure returns (bool) {
         && p.signatureVkeyCommitment != 0 && p.configHash != 0;
 }
 
+/// @dev Domain tag of `childProgramsCommitment`.
+bytes32 constant CHILD_PROGRAMS_TAG = keccak256("METIS_ZIREN_CHILD_PROGRAMS_V1");
+
 /// @dev `SettlementProgram.childProgramsCommitment` of `p`: what the aggregation program commits after the
 ///      settlement's public values, which fixes the three programs it verified proofs of and their configuration.
 function childProgramsCommitment(Programs memory p) pure returns (bytes32) {
     return keccak256(
         abi.encode(
-            keccak256("METIS_ZIREN_CHILD_PROGRAMS_V1"),
+            CHILD_PROGRAMS_TAG,
             p.rangeVkeyCommitment,
             p.daVkeyCommitment,
             p.signatureVkeyCommitment,

@@ -553,6 +553,7 @@ pub(crate) mod tests {
             ),
             (|v| v.batchCommitment = B256::ZERO, "is about"),
         ];
+
         for (change, what) in settlement {
             let mut other = guest.clone();
             change(&mut other);
@@ -630,6 +631,7 @@ pub(crate) mod tests {
             enabled: false,
             ..route
         };
+
         for adapter in [Some(&adapter), None] {
             let error = check_proof_config(hash, &unset, &own, adapter)
                 .unwrap_err()

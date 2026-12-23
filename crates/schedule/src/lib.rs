@@ -120,6 +120,7 @@ mod tests {
             .collect();
         let prefixes = v["prefixes"].as_array().unwrap();
         assert_eq!(prefixes.len(), upgrades.len() + 1);
+
         for (count, prefix) in prefixes.iter().enumerate() {
             let opened = ScheduleWitness {
                 initial,

@@ -11,6 +11,7 @@ use metis_da_blob::BLOB_BYTES;
 fn blob(seed: u64, used: usize) -> Box<[u8; BLOB_BYTES]> {
     let mut state = seed;
     let mut payload = vec![0u8; used];
+
     for byte in &mut payload {
         state = state
             .wrapping_mul(6364136223846793005)
@@ -19,6 +20,7 @@ fn blob(seed: u64, used: usize) -> Box<[u8; BLOB_BYTES]> {
     }
 
     let mut blob = Box::new([0u8; BLOB_BYTES]);
+
     for (element, chunk) in blob
         .as_chunks_mut::<32>()
         .0
@@ -47,10 +49,12 @@ fn evaluation_at_a_root() {
 fn evaluation_matches_ark() {
     use ark_bls12_381::Fr as Ark;
     let domain = Domain::new();
+
     for (seed, used) in [(1, BLOB_CAPACITY), (2, 40), (0, 0)] {
         let blob = blob(seed, used);
         let elements = blob.as_chunks::<32>().0;
         let values: Vec<Fr> = elements.iter().map(Fr::from_element).collect();
+
         for z in [
             Ark::zero(),
             Ark::from(3u64),
@@ -85,6 +89,7 @@ fn evaluation_matches_ark() {
 fn field_arithmetic_matches_ark() {
     let mut x = ark_bls12_381::Fr::from(3u64);
     let y = ark_bls12_381::Fr::get_root_of_unity(4096).unwrap();
+
     for _ in 0..50 {
         let (a, b) = (Fr::from_ark(x), Fr::from_ark(y));
         assert_eq!((a * b).to_ark(), x * y);

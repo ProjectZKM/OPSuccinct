@@ -276,6 +276,7 @@ pub fn open(
     transcript[68..100].copy_from_slice(versioned_hash.as_slice());
     transcript[100..132].copy_from_slice(keccak256(blob).as_slice());
     let mut wide = [0; 64];
+
     for (counter, half) in wide.as_chunks_mut::<32>().0.iter_mut().enumerate() {
         transcript[132] = counter as u8;
         *half = keccak256(transcript).0;

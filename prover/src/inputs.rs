@@ -391,6 +391,7 @@ pub fn signature_input(
         "one record per height of the Batch"
     );
     let mut heights = Vec::with_capacity(records.len());
+
     for (h, (signed, unsigned)) in (manifest.start_height..).zip(records) {
         let signed = signed
             .as_deref()
@@ -432,6 +433,7 @@ pub async fn batch_records(
     manifest: &metis_da::Manifest,
 ) -> Result<Vec<(Option<Vec<u8>>, Vec<u8>)>> {
     let mut records = Vec::new();
+
     for h in manifest.start_height..=manifest.end_height {
         let at = rpc.replay_input(h).await?;
         records.push((at.record, at.replay));

@@ -81,6 +81,7 @@ contract MetisZirenVerifierTest is Test {
     /// @dev Public values of the vector configuration: 28 words, the third its hash.
     function publicValues() private pure returns (bytes memory values) {
         bytes32[28] memory words;
+
         for (uint256 i; i < 28; ++i) {
             words[i] = keccak256(abi.encode("word", i));
         }

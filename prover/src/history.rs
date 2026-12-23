@@ -79,8 +79,7 @@ pub async fn witness(
     facts: &[&[u8]],
     gloas_slot: u64,
 ) -> Result<HistoryWitness> {
-    let registry = IHistoryRegistry::new(registry, l1);
-    let (network, instance, version) = identity(l1, *registry.address()).await?;
+    let (network, instance, version) = identity(l1, registry).await?;
 
     // The finalized block of the checkpoint: its light-client header holds
     // the branch from an executed block's hash to the block body.

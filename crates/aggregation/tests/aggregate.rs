@@ -405,6 +405,7 @@ fn rejects_broken_links() {
                 for j in &mut s.signatures {
                     j.protocol_version += 1;
                 }
+
                 for r in &mut s.ranges {
                     r.protocolVersion += 1;
                 }
@@ -1078,6 +1079,7 @@ fn settlement_range_vectors() {
             .iter()
             .any(|v| v["batches"].as_array().unwrap().len() > 1)
     );
+
     for v in vectors {
         let list =
             |name: &str| -> Vec<B256> { v[name].as_array().unwrap().iter().map(word).collect() };

@@ -178,6 +178,7 @@ fn rejects_altered_manifest() {
             ..input(&v)
         }
     };
+
     for (what, changed) in [
         (
             "replay",

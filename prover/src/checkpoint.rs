@@ -29,6 +29,10 @@ use metis_aggregation::{
 /// The EIP-4788 Beacon roots contract.
 pub const BEACON_ROOTS: Address = address!("000F3df6D732807Ef1319fB7B8bB8522d0Beac02");
 
+/// Slots the Beacon roots contract keeps a root for (EIP-4788
+/// `HISTORY_BUFFER_LENGTH`).
+pub const ROOTS_KEPT: u64 = 8191;
+
 /// A checkpoint that can be registered now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -36,9 +40,11 @@ pub struct Candidate {
     pub id: B256,
     /// Timestamp the Beacon roots contract holds the attested root under.
     pub timestamp: u64,
+    /// The attested header of the finality update.
     pub observed: BeaconHeader,
     /// Finalized checkpoint epoch of the attested state.
     pub epoch: u64,
+    /// The finalized header of the finality update.
     pub finalized: BeaconHeader,
     /// SSZ siblings from the finalized block root to the attested state root.
     pub branch: Vec<B256>,
@@ -91,17 +97,19 @@ pub async fn candidate(
 
     // EIP-4788 is keyed by the timestamp of the block that has the attested
     // block as its parent: the next slot's, or a later one's when slots were
-    // missed.
+    // missed. The contract no longer holds a root older than `ROOTS_KEPT`
+    // slots, so the search ends there.
     let latest = l1
         .get_block_by_number(BlockNumberOrTag::Latest)
         .await?
         .context("latest L1 block not found")?
         .header
         .timestamp;
+    let last = latest.min(beacon.time_of(observed.slot + ROOTS_KEPT));
     let step = beacon.seconds_per_slot();
     let mut timestamp = beacon.time_of(observed.slot + 1);
     let found = loop {
-        if timestamp > latest {
+        if timestamp > last {
             break None;
         }
         let call = TransactionRequest::default()

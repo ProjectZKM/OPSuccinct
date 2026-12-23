@@ -123,7 +123,7 @@ impl Archive {
             GenesisIdentity {
                 instance: config.instance,
                 chain_id: config.chain_id,
-                protocol_version: opened.version,
+                protocol_version: schedule.plan().initial_version(),
             },
             None,
             self.authority()?,

@@ -240,6 +240,7 @@ async fn blob_hashes(l1: &DynProvider, hash: B256) -> Vec<B256> {
 /// of the other one as the proof of a publication.
 fn group_leaf(index: u32, hashes: &[B256]) -> B256 {
     let mut bytes = (keccak256(b"METIS_BLOB_GROUP_V1"), index).abi_encode_params();
+
     for hash in hashes {
         bytes.extend_from_slice(hash.as_slice());
     }
@@ -263,6 +264,7 @@ fn finality_branch(finalized: &BeaconHeader, epoch: u64) -> (Vec<B256>, B256) {
     let mut branch = vec![B256::from(first)];
     branch.extend((1u8..7).map(B256::repeat_byte));
     let (mut node, mut index) = (finalized.root(), 169u32);
+
     for sibling in &branch {
         node = match index & 1 {
             1 => sha_pair(*sibling, node),
@@ -741,6 +743,7 @@ async fn settlement_on_anvil() {
         bytes.extend(own.words().abi_encode());
         bytes
     };
+
     for other in [
         changed(&|g| g.instance = keccak256(b"another instance")),
         changed(&|g| g.proofConfigHash = unknown),

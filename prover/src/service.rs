@@ -258,7 +258,6 @@ pub async fn stored_route(l1: &DynProvider, settlement: Address, hash: B256) -> 
 /// What the verifier adapter at `verifier` pins.
 pub async fn stored_adapter(l1: &DynProvider, verifier: Address) -> Result<Adapter> {
     let adapter = IMetisZirenVerifier::new(verifier, l1);
-    let hint = "it is not a MetisZirenVerifier";
     let read = async {
         anyhow::Ok(Adapter {
             programs: Programs {
@@ -272,7 +271,7 @@ pub async fn stored_adapter(l1: &DynProvider, verifier: Address) -> Result<Adapt
         })
     };
     read.await
-        .with_context(|| format!("reading the verifier {verifier}: {hint}"))
+        .with_context(|| format!("reading the verifier {verifier}: it is not a MetisZirenVerifier"))
 }
 
 /// The verifier `acceptRange` calls under the service's proof configuration:
@@ -299,9 +298,11 @@ async fn schedule_through(
     let contract = IL1Settlement::new(settlement, l1);
     let initial = contract.initialProtocolVersion().call().await?;
     let mut upgrades = Vec::new();
+
     if initial != version {
         let count = contract.upgradeCount().call().await?;
         let mut index = U256::ZERO;
+
         loop {
             ensure!(
                 index < count,
@@ -309,6 +310,7 @@ async fn schedule_through(
             );
             let upgrade = contract.upgrades(index).call().await?;
             upgrades.push((upgrade.timestamp, upgrade.version));
+
             if upgrade.version == version {
                 break;
             }
@@ -698,6 +700,7 @@ impl Service {
                 }
             }
             let Some(b) = next else { break };
+
             if !self.of_own_version(&b).await? {
                 break;
             }
@@ -747,12 +750,14 @@ impl Service {
         }
 
         let id = B256::from_slice(&b.batch_id);
+
         if self.other_version != Some(id) {
             self.other_version = Some(id);
             warn!(
                 batch = %id,
                 start = b.start_height,
-                version = first,
+                first,
+                last,
                 own,
                 "the next Batch is of another protocol version than the proof configuration's; \
                  it is left to a service of that version's configuration"
@@ -946,6 +951,7 @@ impl Service {
                 version,
                 "the history checkpoint is of another History version than the proof configuration's"
             );
+
             if named.is_none() {
                 self.register_checkpoint(newest).await?;
             }
@@ -970,6 +976,7 @@ impl Service {
     /// is on its way into the index.
     async fn register_checkpoint(&mut self, newest: Option<u64>) -> Result<()> {
         let ctx = self.ctx.clone();
+
         if !ctx.config.register_checkpoints {
             warn!(
                 newest,
@@ -977,6 +984,7 @@ impl Service {
             );
             return Ok(());
         }
+
         if self.registering.is_some_and(|r| {
             newest.is_none_or(|slot| slot <= r.slot) && r.at.elapsed() < REGISTRATION_INDEXED_WITHIN
         }) {
@@ -987,12 +995,30 @@ impl Service {
         if self.sent.is_some() || self.preparing.is_some() {
             return Ok(());
         }
+
+        // A checkpoint is registered under the registry's History version,
+        // which an upgrade of the registry changes. One of another version
+        // than the proof configuration's cannot be used.
+        let registry = IHistoryRegistry::new(ctx.registry, &self.sender);
+        let version = registry.historyVersion().call().await?;
+        let own = ctx.registry_identity.2;
+        if version != own {
+            warn!(
+                version,
+                own,
+                "the History registry registers checkpoints of another version than the proof \
+                 configuration's; none is registered"
+            );
+            return Ok(());
+        }
+
         let found = checkpoint::candidate(&ctx.l1, &ctx.beacon, ctx.registry_identity).await?;
         let Some(candidate) = found else {
             info!("L1 does not hold the latest finality update's attested root yet; waiting");
             return Ok(());
         };
         let slot = candidate.finalized.slot;
+
         if newest.is_some_and(|newest| newest > slot) {
             info!(
                 slot,
@@ -1001,7 +1027,6 @@ impl Service {
             return Ok(());
         }
 
-        let registry = IHistoryRegistry::new(ctx.registry, &self.sender);
         if registry.checkpointVersions(candidate.id).call().await? == 0 {
             let call = registry.registerFinalizedCheckpoint(
                 U256::from(candidate.timestamp),
@@ -1096,27 +1121,19 @@ impl Service {
     }
 
     /// The selector a shrink proof is sent behind: the first four bytes of
-    /// `VERIFIER_HASH()` of the shrink verifier, which is built for a Ziren
-    /// version: the adapter names the aggregation program in each call.
-    /// Read when a proof is sent, since the verifier can be deployed after
-    /// the first proof is made. None in other modes.
-    async fn shrink_selector(&self) -> Result<Option<[u8; 4]>> {
-        let ctx = &self.ctx;
-        if ctx.config.aggregation_mode != AggregationMode::Shrink {
-            return Ok(None);
-        }
-        let address = self.shrink_verifier().await?;
-        let verifier = IShrinkVerifier::new(address, &ctx.l1);
-        let hash = verifier
+    /// `VERIFIER_HASH()` of the shrink verifier at `address`.
+    async fn shrink_selector(&self, address: Address) -> Result<[u8; 4]> {
+        let hash = IShrinkVerifier::new(address, &self.ctx.l1)
             .VERIFIER_HASH()
             .call()
             .await
             .with_context(|| format!("VERIFIER_HASH() of {address}"))?;
-        Ok(Some(hash[..4].try_into().expect("four bytes")))
+        Ok(hash[..4].try_into().expect("four bytes"))
     }
 
     /// The shrink verifier: the Ziren verifier the adapter of the proof
-    /// configuration names.
+    /// configuration names. The adapter is read through the configuration,
+    /// which fails once that is disabled.
     async fn shrink_verifier(&self) -> Result<Address> {
         let adapter = range_verifier(&self.ctx).await?;
         Ok(IMetisZirenVerifier::new(adapter, &self.ctx.l1)
@@ -1189,7 +1206,7 @@ impl Service {
         Ok(())
     }
 
-    /// Shrink mode: whether the verifier holds, for this sender, what the
+    /// Shrink mode: whether the verifier at `address` holds, for this sender, what the
     /// first packet of the stored proof leaves, so that `acceptRange` can
     /// pass on the second. One transaction of a public node does not hold
     /// the proof, so the first packet goes to `prepare` of the verifier,
@@ -1197,12 +1214,18 @@ impl Service {
     ///
     /// A `prepare` that is mined and leaves another result is not sent
     /// again, at most of a block's gas each time: the proof is failed.
-    async fn prepared(&mut self, request: i64, stored: &[u8], values: &[u8]) -> Result<bool> {
+    async fn prepared(
+        &mut self,
+        request: i64,
+        address: Address,
+        stored: &[u8],
+        values: &[u8],
+    ) -> Result<bool> {
         let ctx = self.ctx.clone();
         let packet: ShrinkPacket = bincode::deserialize(stored)?;
         let key = self.commitments.aggregation_vkey;
         let expected = packet.prepared(key, values);
-        let verifier = IShrinkVerifier::new(self.shrink_verifier().await?, &self.sender);
+        let verifier = IShrinkVerifier::new(address, &self.sender);
         if verifier.prepared(self.sender_address).call().await? == expected {
             self.preparing = None;
             return Ok(true);
@@ -1332,16 +1355,27 @@ impl Service {
             .proof
             .as_deref()
             .context("aggregation without proof")?;
-        let selector = self.shrink_selector().await?;
         let mode = self.ctx.config.aggregation_mode;
+
+        // Shrink mode only: the verifier, and the selector of its proofs.
+        let verifier = match mode {
+            AggregationMode::Shrink => Some(self.shrink_verifier().await?),
+            _ => None,
+        };
+        let selector = match verifier {
+            Some(address) => Some(self.shrink_selector(address).await?),
+            None => None,
+        };
 
         match onchain_proof(stored, mode, selector, self.sender_address) {
             // A shrink proof goes in two transactions: these bytes are its
             // second packet, which the verifier takes once it holds what
             // the first leaves.
             Ok(proof) => {
-                let ready = mode != AggregationMode::Shrink
-                    || self.prepared(request.id, stored, values).await?;
+                let ready = match verifier {
+                    Some(address) => self.prepared(request.id, address, stored, values).await?,
+                    None => true,
+                };
                 Ok(ready.then(|| Bytes::from(proof)))
             }
             // Proved before a restart in another mode: this verifier route
@@ -1442,6 +1476,7 @@ impl Service {
         // and the publication words it holds for the Batches.
         let reader = IL1Settlement::new(ctx.settlement_address, &ctx.l1);
         let mut bitmaps = Vec::with_capacity(ids.len());
+
         for id in &ids {
             bitmaps.push(reader.publishedBitmap(*id).call().await?);
         }
@@ -1456,6 +1491,7 @@ impl Service {
             &claim,
             &bitmaps,
         )?;
+
         if let Err(e) = check_submission(committed, &settlement, &(&self.commitments).into()) {
             return self.refuse(request.id, format!("{e:#}")).await;
         }
@@ -1482,6 +1518,7 @@ impl Service {
                 }
                 proof
             }
+
             // A real proof verifies over the bytes the guest committed: the
             // settlement's values and the four words the adapter appends.
             None => match self.stored_proof(&request, committed).await? {
@@ -1918,6 +1955,7 @@ async fn aggregation_stdin(
     .await?
     .context("sub-proofs do not aggregate")
     .context(CheckFailed)?;
+
     if expected.values.historyCheckpointID != checkpoint {
         return Err(anyhow::anyhow!("aggregation names another checkpoint").context(CheckFailed));
     }

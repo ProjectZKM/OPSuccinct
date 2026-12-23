@@ -47,6 +47,7 @@ impl Beacon {
         self.genesis_time + slot * self.seconds_per_slot
     }
 
+    /// Seconds of a slot of the Beacon chain.
     pub fn seconds_per_slot(&self) -> u64 {
         self.seconds_per_slot
     }

@@ -380,7 +380,6 @@ pub fn aggregate(
         input.facts.len() == input.ranges.len(),
         "one facts list per range proof"
     );
-
     ensure!(
         input.signatures.len() == input.da.len(),
         "one signature proof per Batch"

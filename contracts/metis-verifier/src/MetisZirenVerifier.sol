@@ -83,6 +83,7 @@ contract MetisZirenVerifier {
         ) revert InvalidConfiguration();
 
         bytes32 hash = verifier_.VERIFIER_HASH();
+
         if (hash == 0) revert InvalidConfiguration();
 
         verifier = verifier_;
