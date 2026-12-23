@@ -5,9 +5,6 @@
 //! signature proof, then every range proof.
 //!
 //! Output: `abi.encode(SettlementPublicValues)`.
-//!
-//! Not production-ready: the History Facts encoding is a draft
-//! (`metis_aggregation::history`).
 #![no_main]
 zkm_zkvm::entrypoint!(main);
 

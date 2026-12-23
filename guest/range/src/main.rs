@@ -3,8 +3,6 @@
 //! Input (`ZKMStdin`): `write(&RangeInput)`.
 //!
 //! Output: `abi.encode(RangePublicValues)`.
-//!
-//! Not production-ready: the History Facts encoding is a draft.
 #![no_main]
 zkm_zkvm::entrypoint!(main);
 
