@@ -68,7 +68,7 @@ cargo run -p metis-prover --bin proof-config -- \
 ### 3. Prepare the verifier, if it changes
 
 - Groth16 and PLONK: the verifier belongs to a Ziren version. A new version needs that version's verifier; a rebuilt guest does not.
-- Shrink: the verifier also belongs to a Ziren version. It pins the shrink key and the recursion root and takes the aggregation key from the settlement's proof configuration, so a rebuilt aggregation guest keeps it. For a new Ziren version, export a shrink proof under that version and build the verifier as in [the reproduction](development.md#3-build-the-verifier) ([shrink proofs](prover.md#shrink-proofs)). The service sends a shrink proof in two transactions, the first to the verifier itself (`prepare`), so the verifier must be built to take them, which `scripts/build-native.py` does.
+- Shrink: the verifier also belongs to a Ziren version. It pins the shrink key and the recursion root and takes the aggregation key from the settlement's proof configuration, so a rebuilt aggregation guest keeps it. For a new Ziren version, export a shrink proof under that version and build the verifier as in [the shrink verifier guide](shrink-verifier.md#3-build-the-verifier) ([shrink proofs](prover.md#shrink-proofs)). The service sends a shrink proof in two transactions, the first to the verifier itself (`prepare`), so the verifier must be built to take them, which `scripts/build-native.py` does.
 
 How the settlement reaches the new verifier depends on its `rangeVerifier`:
 

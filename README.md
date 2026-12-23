@@ -16,7 +16,7 @@ Cargo dependency; OPSuccinct supplies the exporter, on-chain verifier and bridge
 | [Upgrades](docs/upgrade.md) | Moving a running settlement to new guests, a new Ziren version or a changed network configuration, and the scripts it uses |
 | [L1 anchor authentication](docs/l1-anchor.md) | How a settlement proof authenticates the L1 anchors of its replay without a light client: the registered checkpoint, the execution chain, and what changes from Gloas on |
 | [End-to-end runs](docs/e2e.md) | Settlements on a local L1 devnet with real proofs, and what they measured |
-| [Reproduction](docs/development.md) | Generate a Ziren proof, export, build and verify on a local EVM |
+| [Shrink verifier](docs/shrink-verifier.md) | Generate a Ziren proof, export, build and verify on a local EVM |
 
 The Solidity backend verifies `CompactShrink<Keccak256Suite>` proofs of
 Ziren at the revision Cargo pins, whose challenges are in the quintic extension

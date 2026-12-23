@@ -193,7 +193,7 @@ fixture above is not a complete Metis settlement measurement. Rerun for each app
 build and representative proof. See [verification cost](../../docs/settlement.md#verification-cost) for
 the figures measured on a settlement.
 
-Follow [reproduction](../../docs/development.md) to produce a shrink proof with
+Follow [the shrink verifier guide](../../docs/shrink-verifier.md) to produce a shrink proof with
 Ziren, export it with OPSuccinct, compile the Solidity verifier and run verification
 on a local EVM. Compiler plans, proof packets and deployment records stay external.
 

@@ -1,4 +1,4 @@
-# Reproduce with Ziren and the Solidity verifier
+# Shrink (STARK) verifier: build, test and measure
 
 The steps below prove a guest with the pinned Ziren, export the shrink proof,
 build the Solidity verifier, then deploy and verify it on a local EVM.

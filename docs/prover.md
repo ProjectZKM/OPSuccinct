@@ -387,7 +387,7 @@ cargo run --release -p ziren-shrink-export --features machine --example export_f
 ```
 
 Then build and deploy as from step 3 of
-[the reproduction](development.md#3-build-the-verifier). Until a
+[the shrink verifier guide](shrink-verifier.md#3-build-the-verifier). Until a
 verifier is deployed where the service looks for one, it finds none to read
 the selector from and sends nothing; the proof stays stored and the service
 tries again on every pass of its loop. A verifier that is there and reverts

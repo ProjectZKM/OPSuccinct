@@ -13,5 +13,5 @@ that the compact shrink commits. Unsupported AIR fails export. A submission cann
 its own verifier key, geometry or program.
 
 The Solidity backend and compiler live in [ziren-shrink-verifier](../../contracts/ziren-shrink-verifier/).
-See [development](../../docs/development.md) for checks and full proving gates,
+See [the shrink verifier guide](../../docs/shrink-verifier.md) for checks and full proving gates,
 and [the settlement proof](../../docs/settlement.md) for integration.
