@@ -11,7 +11,10 @@ pragma solidity ^0.8.30;
 /// Mode 7, the first packet of a proof in two transactions, has the same field
 /// runs; what follows them is the entry's (`expandFields`).
 library HashDictionaryWire {
+    /// The hash commands, or the packet around them, are malformed.
     error InvalidHashDictionary();
+    /// The field runs of mode 3 or 7 are malformed or cut short.
+    error InvalidFieldRuns();
 
     /// Writes the header and the `fields` fields of `encoded`, whose fields are
     /// runs, at their raw offsets, and returns where in `encoded` the runs
@@ -20,19 +23,19 @@ library HashDictionaryWire {
         internal pure returns (uint256 consumed)
     {
         if (encoded.length < 38 || packetOffset > context.length
-            || 38 + 4 * fields > context.length - packetOffset) revert InvalidHashDictionary();
-        bytes4 dictionaryError = InvalidHashDictionary.selector;
+            || 38 + 4 * fields > context.length - packetOffset) revert InvalidFieldRuns();
+        bytes4 runsError = InvalidFieldRuns.selector;
         assembly ("memory-safe") {
             let dst := add(add(context, 32), packetOffset)
             let at := add(encoded.offset, 38)
             let end := add(encoded.offset, encoded.length)
             calldatacopy(dst,encoded.offset,38)
             for{let done:=0}lt(done,fields){}{
-                if gt(add(at,2),end){mstore(0,dictionaryError) revert(0,4)}
+                if gt(add(at,2),end){mstore(0,runsError) revert(0,4)}
                 let command:=shr(240,calldataload(at))
                 at:=add(at,2)
                 let count:=and(command,0x7fff)
-                if or(iszero(count),gt(count,sub(fields,done))){mstore(0,dictionaryError) revert(0,4)}
+                if or(iszero(count),gt(count,sub(fields,done))){mstore(0,runsError) revert(0,4)}
                 let size:=mul(count,4)
                 let target:=add(add(dst,38),mul(done,4))
                 switch and(command,0x8000)
@@ -42,7 +45,7 @@ library HashDictionaryWire {
                     calldatacopy(target,calldatasize(),size)
                 }
                 default {
-                    if gt(size,sub(end,at)){mstore(0,dictionaryError) revert(0,4)}
+                    if gt(size,sub(end,at)){mstore(0,runsError) revert(0,4)}
                     calldatacopy(target,at,size)
                     at:=add(at,size)
                 }

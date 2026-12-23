@@ -380,6 +380,9 @@ if manifest.get('split_zero_runs'):
                 reframed(command^0x8000),short[:-1],short+b'\0',short[:-32],short+bytes(32),short[:38],short[:39],
                 short[:hashes_at]+bytes([short[hashes_at]^1])+short[hashes_at+1:],short[:-1]+bytes([short[-1]^1])]
     assert all(bad!=short for bad in bad_frames)
+    # Those the run decoder itself refuses, whatever the proof: an empty run,
+    # one past the last field, no runs, half of one.
+    run_errors=[1,2,9,10]
     for i,bad in enumerate(bad_frames):(a.build/f'split-1-runs-invalid-{i}.bin').write_bytes(bad)
     zero=next(i for i in range(nf-8) if not any(first[38+4*i:70+4*i]))
     noncanonical=[(field,value) for field in sorted(set(leaf_fields+[zero,nf-1])) for value in (0x7f000001,0xffffffff)]
@@ -408,6 +411,7 @@ if manifest.get('split_zero_runs'):
         for(uint256 i;i<FRAME_COUNT;++i){
             (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,vm.readFileBinary(string.concat(build,"/split-1-runs-invalid-",vm.toString(i),".bin")),digest)));
             require(!ok && error.length>0,vm.toString(i));
+            if((RUN_ERRORS>>i)&1==1) require(error.length==4 && bytes4(error)==bytes4(keccak256("InvalidFieldRuns()")),"malformed runs: another error");
         }
         for(uint256 i;i<NONCANONICAL_COUNT;++i){
             (ok,error)=address(nativeVerifier).call(abi.encodeCall(nativeVerifier.prepare,(programVKey,vm.readFileBinary(string.concat(build,"/split-1-runs-noncanonical-",vm.toString(i),".bin")),digest)));
@@ -415,7 +419,7 @@ if manifest.get('split_zero_runs'):
         }
         require(nativeVerifier.prepared(address(this))==bytes32(0),"a refused first transaction left a result");
     }
-'''.replace('NONCANONICAL_COUNT',str(len(noncanonical))).replace('FRAME_COUNT',str(len(bad_frames)))
+'''.replace('NONCANONICAL_COUNT',str(len(noncanonical))).replace('FRAME_COUNT',str(len(bad_frames))).replace('RUN_ERRORS',f'uint256({sum(1<<i for i in run_errors)})')
     end=native_test.rfind('}');native_test=native_test[:end]+added+native_test[end:]
 (tests/'NativeTerminal.t.sol').write_text(native_test+extra_contracts)
 if manifest.get('packed_canonical'):
