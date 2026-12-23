@@ -4,6 +4,9 @@ A record of settling Metis Batches on a local L1 devnet with real Ziren
 proofs, made on a GPU and verified on chain, by the Groth16 verifier or by
 the shrink verifier.
 
+[Commands](#commands) starts every part of such a run, from the L1 to the
+settlement.
+
 [Result](#result) is the run of 2026-12-10: four programs (DA, signature,
 range, aggregation), a settlement that takes a claim and the name of a proof
 configuration, and Blob coverage checked in the proof. Where a case was run
@@ -12,6 +15,319 @@ more than once, only the latest run is recorded.
 [Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
 [The shrink mode of the service](#the-shrink-mode-of-the-service) of
 2026-12-18 and 2026-12-23.
+
+## Commands
+
+The commands that settle one Batch (heights 1..=2) with a shrink proof on a
+local L1, as in [the run of 2026-12-23](#settled-in-two-transactions). Run
+them in order in one Bash shell. Everything here is for a local devnet: the
+keys are public test keys.
+
+Needed: Docker, Go, Rust, Foundry, Node.js with pnpm, `jq`, the AWS CLI,
+Python 3.11 with
+[the verifier's requirements](shrink-verifier.md#1-set-up), solc 0.8.30, the
+guest toolchain ([Run](prover.md#run)) and an NVIDIA GPU for Ziren.
+
+### 1. Build
+
+```sh
+export OPS=/path/to/OPSuccinct METIS=/path/to/metis   # the settlement branch
+export RUN=/path/outside/both/repositories            # everything this run writes
+export SOLC=/path/to/solc-0.8.30
+mkdir -p $RUN/bin
+
+cd $OPS
+for g in da signature range aggregation; do guest/build.sh $g; done
+cargo build --release -p metis-prover --bin prover
+cargo build --release -p ziren-shrink-export --features machine --example export_fixture
+
+cd $METIS
+make bootstrap-js bootstrap-contracts
+(cd contracts && forge build)
+go build -o $RUN/bin/metis-node ./cmd/metis-node
+GOBIN=$RUN/bin go install github.com/islishude/eth-genesis-generator/cmd/ethgen@v0.0.3
+```
+
+`guest/build.sh` takes the toolchain `zkm`; name another one, on rustc 1.100
+or later, in `ZKM_GUEST_TOOLCHAIN`.
+
+### 2. Start the L1
+
+Two geth and two Prysm nodes with one validator client: minimal preset, 2 s
+slots, Gloas from epoch 16. `up.sh` returns when both nodes have finalized a
+checkpoint, and `sources.json` then holds their URLs.
+
+```sh
+cd $METIS && mkdir -p build
+work=$(mktemp -d build/settlement.XXXXXX)   # relative: the Metis tools expect it
+export W=$PWD/$work METIS_L1_SOURCES=$PWD/$work/sources.json
+export COMPOSE_PROJECT_NAME=metis-$(basename $work | tr '[:upper:].' '[:lower:]-')
+
+$RUN/bin/ethgen init --preset-base minimal --out $work --chain-id 754157 \
+  --validator-count 64 --fork fulu --fork-epoch gloas=16 \
+  --execution-contracts system,utils --consensus-param SLOT_DURATION_MS=2000 \
+  --prefund 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266=100000000000000000000
+$RUN/bin/ethgen generate --config $work/genesis.yaml --out $work/network
+(umask 077; openssl rand -hex 32 > $work/jwt)
+METIS_REFERENCE_STATE_SCHEME=hash METIS_REFERENCE_GCMODE=archive \
+  METIS_L1_DATA=$work bash tools/l1/up.sh
+bash tools/l1/capture.sh $work
+
+export ETH_RPC_URL=$(jq -r .el0 $W/sources.json)       # execution, read by cast
+export L1_BEACON_RPC=$(jq -r .bn0 $W/sources.json)     # Beacon
+```
+
+### 3. Deploy the Metis contracts
+
+```sh
+node tools/da/deploy-local.mjs $work
+
+export SETTLEMENT=$(jq -r .address $W/route.json)
+# The upgrade owner of this deployment, also an authorized prover.
+export KEY=$(cast wallet private-key \
+  "test test test test test test test test test test test junk" 1)
+```
+
+`route.json` holds the addresses. The settlement starts with a development
+verifier, which steps 7 and 9 replace.
+
+### 4. Make the history and publish a Batch
+
+Heights 1..=5, of which the Batch of 1..=2 is published to the L1 and to the
+DA archive:
+
+```sh
+mkdir $work/history
+METIS_GENESIS_SOURCE_DIR=$W/source METIS_MIXED_HISTORY=$W/history \
+  go test -count=1 -run '^TestMixedHistory$' ./node
+$RUN/bin/metis-node replay signed --network $work/source \
+  --datadir $work/producer --records $work/history --through 5 > $work/head.json
+
+export AWS_ACCESS_KEY_ID=metis-da AWS_SECRET_ACCESS_KEY=metis-da-development
+export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
+docker compose -f tools/l1/compose.yaml --profile da up -d --no-deps da-archive
+endpoint=http://$(docker compose -f tools/l1/compose.yaml --profile da port da-archive 9000)
+until aws --endpoint-url $endpoint s3 mb s3://replay-da; do sleep 2; done
+export METIS_DA_ARCHIVE_CONFIG=$W/da-archive.json
+jq -n --arg endpoint $endpoint \
+  '[{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}]' > $METIS_DA_ARCHIVE_CONFIG
+
+bash tools/da/prepare-range.sh $work first 2
+```
+
+### 5. Start the Metis node
+
+An archive node with the same history, which serves the prover:
+
+```sh
+source tools/devnet/standalone.sh
+prepare_standalone_node $RUN/bin/metis-node $RUN/node $W/source archive
+$RUN/bin/metis-node replay signed --datadir $RUN/node --network $W/source \
+  --records $W/history --resume --through 5
+nohup $RUN/bin/metis-node run --datadir $RUN/node --network $W/source \
+  --history.mode archive --http --http.port 24745 \
+  --http.api eth,net,web3,metis > $RUN/node.log 2>&1 &
+```
+
+### 6. Start the GPU server and the database
+
+Start `zkm-gpu-server` with Docker or as an application of zkm-fleet. Both
+publish it on `127.0.0.1:50600` of the GPU machine. It has no
+authentication, so keep it on the loopback.
+
+**With Docker**, on a machine whose GPUs are yours to use. The server listens
+on 30000 in this image, whatever port the image declares:
+
+```sh
+docker run -d --name zkm-gpu-server --gpus '"device=0"' --shm-size 32g \
+  -e RUST_LOG=info -p 127.0.0.1:50600:30000 \
+  ghcr.io/projectzkm/ziren-gpu:28a4b3e-ee571871
+```
+
+**With fleet**, on a machine whose GPUs the fleet gives out. The fleet takes
+an application as ready when its `health_path` answers 200, and the server
+answers 404 to everything but its RPC. So the container also runs a small
+forwarder on 8080, in Perl because the image has no Python: it answers
+`/healthz` and passes every other connection to the server.
+
+```sh
+cat > $RUN/front.pl <<'PERL'
+# Listens on 8080: answers GET /healthz (200 while the GPU server accepts
+# connections) and passes every other connection through to it.
+use strict; use IO::Socket::INET; use Socket;
+my ($port, $back) = @ARGV;
+$SIG{CHLD} = 'IGNORE'; $SIG{PIPE} = 'IGNORE';
+my $l = IO::Socket::INET->new(LocalAddr => '0.0.0.0', LocalPort => $port, Listen => 128, ReuseAddr => 1) or die "listen: $!";
+sub put { my ($s, $d) = @_; my $o = 0; while ($o < length $d) { my $n = syswrite($s, $d, length($d) - $o, $o); return 0 unless defined $n; $o += $n } 1 }
+sub pump { my ($a, $b) = @_; my $d; while (sysread($a, $d, 1 << 18)) { put($b, $d) or last } shutdown($b, 1) }
+while (1) {
+  my $c = $l->accept or next;
+  my $pid = fork; if ($pid) { close $c; next }
+  close $l; $SIG{CHLD} = 'DEFAULT';
+  my $head = ''; my $d;
+  while (length $head < 12) { sysread($c, $d, 65536) or exit; $head .= $d }
+  my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $back, Timeout => 3);
+  if ($head =~ m{^GET /healthz}) { my ($t, $b) = $s ? ('200 OK', 'ok') : ('503 Service Unavailable', 'no'); put($c, "HTTP/1.1 $t\r\nContent-Length: 2\r\nConnection: close\r\n\r\n$b"); exit }
+  $s or exit; put($s, $head) or exit;
+  my $k = fork; if (!$k) { pump($s, $c); exit }
+  pump($c, $s); waitpid $k, 0; exit;
+}
+PERL
+
+jq -n --arg front "$(base64 -w0 $RUN/front.pl)" '{
+  kind: "app", image: "ghcr.io/projectzkm/ziren-gpu:28a4b3e-ee571871",
+  replicas: 1, gpus: 1, cpus: 16, shm_gb: 32, memory_gb: 64, memory_limit_gb: 80,
+  runtime: {executor: "shim", driver: "docker"},
+  port_base: 50600, container_port: 8080, health_path: "/healthz",
+  ready_timeout_s: 600, stop_timeout_s: 60,
+  entrypoint: "bash",
+  command: ["-c", "echo \($front) | base64 -d > /tmp/front.pl; zkm-gpu-server & perl /tmp/front.pl 8080 30000 & wait -n; exit 1"],
+  env: {
+    CUDA_VISIBLE_DEVICES: "{gpus}", ZKM_GPU_DEVICES: "{gpus}",
+    NVIDIA_DRIVER_CAPABILITIES: "compute,utility", RAYON_NUM_THREADS: "{cpu_count}",
+    VERIFY_VK: "true", SHARD_SIZE: "16777216", ZIREN_PROCESS_PER_GPU: "1",
+    TMPDIR: "/dev/shm", RUST_LOG: "info", ZIREN_SERVER_PORT: "30000"
+  }
+}' > $RUN/gpu-server.json
+
+# Where fleetctl reaches the scheduler, with an administrator's token.
+fleetctl app add metis-e2e-gpu-server --spec $RUN/gpu-server.json --namespace <namespace>
+fleetctl app enable metis-e2e-gpu-server   # takes a free GPU and starts it
+fleetctl app metis-e2e-gpu-server          # state running, and the node it is on
+```
+
+`app add` is needed once: a disabled application keeps its settings, and
+`app enable` starts it again. The fleet chooses the node, and the port is on
+that node's loopback, so the prover service has to run there or reach it
+through a tunnel.
+
+Check either one before going on. Only the forwarder has `/healthz`; the
+server alone answers 404, which shows that it listens:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:50600/healthz
+```
+
+The database:
+
+```sh
+docker run -d --name prover-pg -e POSTGRES_PASSWORD=prover -e POSTGRES_DB=prover \
+  -p 127.0.0.1:55439:5432 postgres:16
+```
+
+### 7. Set the program keys
+
+The service logs the keys of the four programs when it starts, and stops
+because the settlement holds others. The upgrade owner then sets them, with
+the development verifier still in place:
+
+```sh
+prover() {
+  DATABASE_URL=postgres://postgres:prover@127.0.0.1:55439/prover \
+  L1_RPC=$ETH_RPC_URL METIS_RPC=http://127.0.0.1:24745 \
+  SETTLEMENT_ADDRESS=$SETTLEMENT L1_START_BLOCK=$(jq -r .fromBlock $W/route.json) \
+  L1_BLOCK_TAG=finalized PROVER_PRIVATE_KEY=$KEY \
+  PROVER_BACKEND=cuda CUDA_RUN_DOCKER=0 CUDA_ENDPOINT=http://127.0.0.1:50600/twirp/ \
+  AGGREGATION_PROOF_MODE=shrink SHRINK_EXPORT_DIR=$RUN/shrink \
+  MIN_SETTLEMENT_BATCHES=1 LOOP_INTERVAL=10 RUST_LOG=info NO_COLOR=1 \
+  $OPS/target/release/prover
+}
+# A call on the settlement by its upgrade owner; the implementation stays.
+owner_call() {
+  local admin=0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103
+  local implementation=0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc
+  slot() { cast parse-bytes32-address $(cast storage $SETTLEMENT $1); }
+  cast send --private-key $KEY $(slot $admin) "upgradeAndCall(address,address,bytes)" \
+    $SETTLEMENT $(slot $implementation) $1
+}
+key() { grep "programs set up" $RUN/keys.log | grep -o "$1=0x[0-9a-f]*" | cut -d= -f2; }
+
+cd $OPS                      # the guests are found from here
+prover > $RUN/keys.log 2>&1  # ends with "rollup config hash ... differs"
+owner_call $(cast calldata \
+  "setProofConfig((address,bytes32,bytes32,bytes32,bytes32,bytes32))" \
+  "($(cast call $SETTLEMENT 'rangeVerifier()(address)'),$(key aggregation_vkey),$(key range_vkey),$(key da_vkey),$(key signature_vkey),$(key rollup_config_hash))")
+```
+
+### 8. Start the prover and register a checkpoint
+
+```sh
+prover > $RUN/prover.log 2>&1 &
+
+# Register the finalized slot as a history checkpoint.
+register() (
+  cd $METIS
+  node tools/genesis/register-checkpoint.mjs $W settlement-gloas \
+    $(curl -s $L1_BEACON_RPC/eth/v1/beacon/headers/finalized | jq -r .data.header.message.slot)
+)
+register
+```
+
+The checkpoint must not be older than the Batch's publications. Run
+`register` again when the log says `waiting for a later one` or `proof input
+unavailable`. The service proves DA, range, signature and aggregation, and
+leaves the shrink proof in `$RUN/shrink`. It then logs `no shrink verifier
+answers there` until step 9 is done.
+
+### 9. Build and deploy the shrink verifier
+
+One verifier serves every program of a Ziren version, so a build made before
+from another proof of the same version can be deployed instead:
+
+```sh
+cd $OPS && V=contracts/ziren-shrink-verifier
+target/release/examples/export_fixture replay $RUN/shrink $RUN/proof --derived
+python3 $V/compile-machine.py $RUN/proof/machine $RUN/proof/compiled
+cp $RUN/proof/statement.json $RUN/proof/compiled/
+python3 scripts/build-native.py --fixtures $RUN/proof --out $RUN/build --solc $SOLC
+```
+
+It is 37 kernels, the WHIR and closing modules, and the entry, whose
+constructor takes the addresses of the others:
+
+```sh
+create() {
+  cast send --private-key $KEY --gas-limit 50000000 --json --create "$1" |
+    jq -er 'select(.status == "0x1").contractAddress'
+}
+code() { jq -r '.bytecode.object | ltrimstr("0x")' $RUN/build/$1-artifact.json; }
+
+kernels=()
+for bytecode in $(jq -r '.kernels[].bytecode | ltrimstr("0x")' $RUN/build/native.json); do
+  kernels+=($(create 0x$bytecode))
+done
+whir=$(create 0x$(code whir))
+closing=$(create 0x$(code closing))
+args=$(cast abi-encode "f(address[],address,address)" \
+  "[$(IFS=,; echo "${kernels[*]}")]" $whir $closing)
+VERIFIER=$(create 0x$(code entry)${args#0x})
+
+# The two must be equal.
+cast call $VERIFIER 'verifierProgramHash()(bytes32)'
+jq -r .source_program_hash $RUN/build/native.json
+
+owner_call $(cast calldata "setProgramKeys(address,bytes32,bytes32,bytes32,bytes32)" \
+  $VERIFIER $(key aggregation_vkey) $(key range_vkey) $(key da_vkey) $(key signature_vkey))
+```
+
+### 10. Check the settlement
+
+The running service finds the verifier on its next pass and sends `prepare`,
+then `acceptRange`:
+
+```sh
+grep -E "prepare sent|acceptRange sent|settled id" $RUN/prover.log
+cast call $SETTLEMENT 'latestAcceptedHeight()(uint64)'   # 2
+```
+
+### 11. Stop
+
+```sh
+kill $(jobs -p)              # the service and the Metis node
+docker rm -f zkm-gpu-server  # or: fleetctl app disable metis-e2e-gpu-server
+docker rm -f prover-pg
+cd $METIS && docker compose -f tools/l1/compose.yaml --profile da down -v
+```
 
 ## The settlement since
 
