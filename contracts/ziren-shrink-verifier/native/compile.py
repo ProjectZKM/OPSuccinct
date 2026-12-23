@@ -950,6 +950,46 @@ def split_entry(source,c):
     return source[:start]+first_part+'\n'+queries+source[start:]
 
 
+def split_zero_runs_entry(source,c):
+    """Also accept mode 7 in `prepare`: a mode-5 packet with the field runs of mode 3.
+
+    The fields are expanded to their raw offsets and checked there, before the
+    cache module or a kernel reads them. The context gets mode byte 5, so the
+    tail sees the same context as for the mode-5 packet of the proof.
+    """
+    nf=c.meta['field_count'];_,_,runs=dfs_path_layout(c)
+    hash_bytes=32*sum(n for _,n in runs)
+
+    modes=[line for line in source.splitlines() if line.strip().startswith('if(wire[5]!=0x00 && wire[5]!=0x02')]
+    assert len(modes)==1 and modes[0].endswith(' && wire[5]!=0x05) revert InvalidPacket();')
+    source=source.replace(modes[0],modes[0].removesuffix(') revert InvalidPacket();')+' && wire[5]!=0x07) revert InvalidPacket();',1)
+
+    before=f'if(wire[5]!=0x03) Wire.validateFields(wire,38,{nf});'
+    assert source.count(before)==1
+    source=source.replace(before,before.replace('wire[5]!=0x03','wire[5]!=0x03 && wire[5]!=0x07'),1)
+
+    # The fields are already in the context: do not copy them from calldata.
+    before='if iszero(eq(byte(5,calldataload(wire.offset)),3)) {calldatacopy('
+    assert source.count(before)==1
+    source=source.replace(before,'if iszero(or(eq(byte(5,calldataload(wire.offset)),3),eq(byte(5,calldataload(wire.offset)),7))) {calldatacopy(',1)
+
+    hashes=c.packet+38+4*nf
+    copies=[f'mstore8(add(at,{c.packet+5}),5)']
+    w=0
+    for slot,n in runs:
+        copies.append(f'calldatacopy(add(at,{hashes+32*slot}),add(from,{32*w}),{32*n})');w+=n
+    before='   if(wire[5]==0x03) {'
+    assert source.count(before)==1
+    expand=f'''   if(wire[5]==0x07) {{
+     uint256 consumed=Dictionary.expandFields(wire,context,{c.packet},{nf});
+     if(wire.length!=consumed+{hash_bytes}) revert InvalidPacket();
+     assembly("memory-safe"){{ let at:=add(context,32) let from:=add(wire.offset,consumed) {' '.join(copies)} }}
+     Wire.validateMemoryFields(context,{c.packet+38},{nf});
+   }}
+'''
+    return source.replace(before,expand+before,1)
+
+
 def direct_register_updates(source):
     """Apply bounded return frames using only the EVM's owned 64-byte scratch.
 
@@ -2388,6 +2428,7 @@ def main():
     ap.add_argument('--shared-power-table',action='store_true',help='reuse the largest approved domain table with bounded exponent shifts for all smaller domains')
     ap.add_argument('--dfs-merkle',action='store_true',help='also accept mode-4 packets: one depth-first Merkle multiproof per WHIR tree')
     ap.add_argument('--split-merkle',action='store_true',help='also accept a proof in two transactions: a mode-5 packet to prepare, then a mode-6 packet with the multiproofs')
+    ap.add_argument('--split-zero-runs',action='store_true',help='also accept a mode-7 packet in prepare: the mode-5 packet with lossless field zero runs')
     ap.add_argument('--zero-run-fields',action='store_true',help='accept lossless mode-3 field zero runs followed by the unchanged full-hash dictionary')
     ap.add_argument('--lazy-linear-spans',type=Path,help='trusted JSON operation intervals eligible for bounded linear deferral; inherited from a plan when omitted')
     ap.add_argument('--lazy-linear-products',action='store_true',help='keep one bounded unreduced linear layer in private registers and canonicalize strict uses/returns')
@@ -2492,6 +2533,7 @@ def main():
     c.dfs_merkle=a.dfs_merkle
     c.split_merkle=a.split_merkle
     if a.split_merkle:assert a.dfs_merkle and a.inplace_tail,'a proof in two transactions ends in depth-first multiproofs'
+    if a.split_zero_runs:assert a.split_merkle and a.zero_run_fields and a.offload_proof_cache,'a first packet with zero runs requires two transactions, the field runs of mode 3 and the cache module'
     if a.dfs_merkle:assert a.aot_whir_tail,'depth-first multiproofs are verified in the AOT tail'
     identity_spans=None
     if a.identity_branch_spans:identity_spans=json.loads(a.identity_branch_spans.read_text())
@@ -2683,6 +2725,8 @@ def main():
         entry=dfs_entry(entry,c)
     if a.split_merkle:
         entry=split_entry(entry,c)
+    if a.split_zero_runs:
+        entry=split_zero_runs_entry(entry,c)
     (src/'CompiledWhirVerifier.sol').write_text(tail)
     # The generated Yul tail below replaces this Solidity tail when selected;
     # it is then compiled only as a check of the generated sources.
@@ -2765,6 +2809,7 @@ def main():
             'zero_run_fields':a.zero_run_fields,
             'dfs_merkle':a.dfs_merkle,
             'split_merkle':a.split_merkle,
+            'split_zero_runs':a.split_zero_runs,
             'calldata_closing':a.calldata_closing,
             'native_closing_driver':a.native_closing_driver,
             'direct_updates':a.direct_updates,
@@ -2790,6 +2835,7 @@ def main():
     if not a.zero_run_fields:report.pop('zero_run_fields')
     if not a.dfs_merkle:report.pop('dfs_merkle')
     if not a.split_merkle:report.pop('split_merkle')
+    if not a.split_zero_runs:report.pop('split_zero_runs')
     if not a.calldata_closing:report.pop('calldata_closing')
     if not a.native_closing_driver:report.pop('native_closing_driver')
     if not a.direct_updates:report.pop('direct_updates')

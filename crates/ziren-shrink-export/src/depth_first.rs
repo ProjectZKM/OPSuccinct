@@ -20,12 +20,13 @@
 //!
 //! A depth-first packet is still too large for one transaction of a public
 //! node, so the verifier also takes a proof in two ([`split`]). The first
-//! packet, mode byte 5, is the depth-first packet without its orders and
-//! siblings: the verifier does everything but the Merkle walks, and keeps for
-//! its sender a hash of what they have to check, the claims. The second
-//! packet, mode byte 6, has the header, the sender of the first, the claims
-//! (for every queried oracle its indices, four bytes each, and under each of
-//! its roots the root and the leaf hashes), the orders and the siblings.
+//! packet, mode byte 7, is the depth-first packet without its orders and
+//! siblings, and with its long runs of zero fields shortened to two bytes:
+//! the verifier does everything but the Merkle walks, and keeps for its
+//! sender a hash of what they have to check, the claims. The second packet,
+//! mode byte 6, has the header, the sender of the first, the claims (for
+//! every queried oracle its indices, four bytes each, and under each of its
+//! roots the root and the leaf hashes), the orders and the siblings.
 
 use crate::wire::{ensure, LeafRange, Result, WireError, HEADER, MODE_AT};
 use p3_keccak::Keccak256Hash;
@@ -34,8 +35,9 @@ use p3_symmetric::CryptographicHasher;
 /// Mode byte of a depth-first packet. It is a mode of the generated
 /// verifier's entry, which the modes of [`crate::wire::Mode`] are not.
 pub const MODE: u8 = 4;
-/// Mode byte of the first packet of a proof sent in two transactions.
-pub const FIRST_MODE: u8 = 5;
+/// Mode byte of the first packet of a proof sent in two transactions. The
+/// verifier also takes it with its fields as they are, in mode 5.
+pub const FIRST_MODE: u8 = 7;
 /// Mode byte of the second.
 pub const SECOND_MODE: u8 = 6;
 /// Where the second packet names the sender of the first, in twenty bytes.
@@ -52,6 +54,48 @@ pub struct Split {
     /// The hash of the claims. The verifier keeps it hashed with the program
     /// key and the output digest.
     pub claims: [u8; 32],
+}
+
+/// The fewest zero fields written as a run of their own. A shorter run costs
+/// the verifier more to expand than it saves in calldata. `transport.py` has
+/// the same number, so that both writers give the same bytes.
+const MIN_ZERO_RUN: usize = 16;
+/// The most fields one run counts.
+const MAX_RUN: usize = 0x7fff;
+/// The bit of a run's count that says its fields follow.
+const LITERAL: u16 = 0x8000;
+
+/// `fields`, four bytes each, as runs. A run is a big-endian u16 whose low
+/// fifteen bits count fields; with [`LITERAL`] set the fields follow, without
+/// it they are zero and nothing follows.
+fn field_runs(fields: &[u8]) -> Vec<u8> {
+    let fields = fields.as_chunks::<4>().0;
+    let mut runs = Vec::new();
+    let push_literal = |runs: &mut Vec<u8>, fields: &[[u8; 4]]| {
+        for part in fields.chunks(MAX_RUN) {
+            runs.extend((LITERAL | part.len() as u16).to_be_bytes());
+            runs.extend(part.as_flattened());
+        }
+    };
+
+    // The fields from `literal_from` to `at` are not written yet.
+    let (mut literal_from, mut at) = (0, 0);
+    while at < fields.len() {
+        let zeros = fields[at..].iter().take_while(|f| **f == [0; 4]).count();
+        if zeros >= MIN_ZERO_RUN {
+            push_literal(&mut runs, &fields[literal_from..at]);
+            for part in fields[at..at + zeros].chunks(MAX_RUN) {
+                runs.extend((part.len() as u16).to_be_bytes());
+            }
+            at += zeros;
+            literal_from = at;
+        } else {
+            at += zeros.max(1);
+        }
+    }
+    push_literal(&mut runs, &fields[literal_from..]);
+
+    runs
 }
 
 /// Level of a query whose index the next query repeats.
@@ -176,8 +220,9 @@ pub fn split(
     indices: &[Vec<usize>],
 ) -> Result<Split> {
     let parts = parts(raw, field_count, hash_count, leaves, indices)?;
-    let mut first = raw[..parts.hashes_at].to_vec();
+    let mut first = raw[..HEADER].to_vec();
     first[MODE_AT] = FIRST_MODE;
+    first.extend(field_runs(&raw[HEADER..parts.hashes_at]));
     first.extend(parts.kept);
 
     let mut second = raw[..HEADER].to_vec();
@@ -473,9 +518,13 @@ mod tests {
 
             // The two packets: the same proof, and the claims the walks check.
             let split = split(&raw, fields, hash_count, &leaves, &indices).unwrap();
-            let mut first = packet[..hashes_at + 64].to_vec();
-            first[MODE_AT] = FIRST_MODE;
-            assert_eq!(split.first, first);
+            let first = &split.first;
+            assert_eq!(first[MODE_AT], FIRST_MODE);
+            assert_eq!(first[..MODE_AT], packet[..MODE_AT]);
+            assert_eq!(first[MODE_AT + 1..HEADER], packet[MODE_AT + 1..HEADER]);
+            let (expanded, runs) = expand(&first[HEADER..], fields);
+            assert_eq!(expanded, packet[HEADER..hashes_at]);
+            assert_eq!(first[HEADER + runs..], packet[hashes_at..hashes_at + 64]);
             let second = &split.second;
             assert_eq!(second[MODE_AT], SECOND_MODE);
             assert_eq!(second[SENDER_AT..SENDER_AT + 20], [0; 20]);
@@ -535,6 +584,58 @@ mod tests {
             }
             assert_eq!(at, words.len(), "every sibling is read exactly once");
         }
+    }
+
+    /// The `count` fields that `runs` starts with, and how many bytes their
+    /// runs take.
+    fn expand(runs: &[u8], count: usize) -> (Vec<u8>, usize) {
+        let (mut fields, mut at) = (Vec::new(), 0);
+        while fields.len() < 4 * count {
+            let command = u16::from_be_bytes([runs[at], runs[at + 1]]);
+            at += 2;
+            let bytes = 4 * (command & !LITERAL) as usize;
+            assert!(bytes != 0);
+            if command & LITERAL == 0 {
+                fields.resize(fields.len() + bytes, 0);
+            } else {
+                fields.extend(&runs[at..at + bytes]);
+                at += bytes;
+            }
+        }
+        (fields, at)
+    }
+
+    #[test]
+    fn field_runs_expand_to_the_fields() {
+        let field = |zero: bool| if zero { [0; 4] } else { [0, 0, 1, 0] };
+        for (zeros, others) in [
+            (1, 1),
+            (15, 2),
+            (16, 1),
+            (17, 3),
+            (40, 7),
+            (70_000, 1),
+            (1, 70_000),
+        ] {
+            for start in [true, false] {
+                let lengths = if start {
+                    [zeros, others, zeros]
+                } else {
+                    [others, zeros, others]
+                };
+                let fields: Vec<u8> = lengths
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, &n)| vec![field(start == (i % 2 == 0)); n])
+                    .flatten()
+                    .collect();
+                let runs = field_runs(&fields);
+                assert_eq!(expand(&runs, fields.len() / 4), (fields, runs.len()));
+            }
+        }
+        assert_eq!(field_runs(&[0; 64]), [0, 16]);
+        assert_eq!(field_runs(&[0; 60])[..2], [0x80, 15]);
+        assert!(field_runs(&[]).is_empty());
     }
 
     #[test]

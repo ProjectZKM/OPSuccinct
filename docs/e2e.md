@@ -358,7 +358,9 @@ built to take them:
   transaction: the second runs for 793,145 gas and pays the calldata floor
   of EIP-7623.
 - The second packet is refused before `prepare` and taken after it.
-- The first packet has one size. The second varies with the positions the
+- The first packet has one size here. The service now shortens its long runs
+  of zero fields, which makes this one 85,380 bytes and never adds more than
+  2 to it. The second varies with the positions the
   queries fall on: over 200,000 random draws for this proof's shape it was
   117,406 to 124,062 bytes, and it cannot exceed 125,150.
 - Not measured: the second packet inside `acceptRange`, which adds the

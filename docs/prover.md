@@ -355,7 +355,8 @@ Groth16 or PLONK:
    for each query, written from the query indices the native verification
    sampled. One transaction of a public node does not hold the proof: its
    pool takes 131,072 bytes, and the proof in one packet is 204,126.
-4. The first packet (about 91 KB) goes to `prepare` of the shrink verifier,
+4. The first packet (about 85 KB, its long runs of zero fields shortened;
+   91 KB if it had none) goes to `prepare` of the shrink verifier,
    from the address that sends `acceptRange`. The verifier checks
    everything but the Merkle walks and keeps a hash for that address. The
    service sends it when the verifier does not hold that hash, and goes on
@@ -397,9 +398,12 @@ gateway at it, before the proof is made or in one step.
 
 - A shrink proof stored by a service from before the two packets is not
   sent: its request is cancelled and the aggregation is proven again.
-- The verifier must be built to take a proof in two transactions
-  (`split-merkle`, which `scripts/build-native.py` sets). An older one
-  refuses `prepare`, and the service sends nothing.
+- The verifier must be built to take a proof in two transactions, the first
+  packet with zero runs (`split-merkle` and `split-zero-runs`, which
+  `scripts/build-native.py` sets). One built without either refuses
+  `prepare`, and the service sends nothing.
+- A shrink proof stored before the zero runs is still sent: the verifier
+  takes its first packet too.
 - A `prepare` that is not mined in ten minutes is replaced at higher fees,
   as `acceptRange` is. After a restart the service does not send one while
   a transaction of its address is pending, since it uses most of a block's

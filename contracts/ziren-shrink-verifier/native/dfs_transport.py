@@ -17,7 +17,8 @@ is the mode-4 packet without its stream: the verifier does everything but the
 walks and keeps a hash of the claims they have to check. The mode-6 packet
 has the header, the sender of the first, the claims (per round the query
 indices, four bytes each, and per tree its root and leaf hashes) and the
-stream.
+stream. A mode-7 packet is the mode-5 one with its long runs of zero fields
+shortened (`encode_first` in transport.py); the prover service sends it.
 """
 import argparse
 import importlib.util
@@ -28,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from reference import Reference, kh  # noqa: E402
+from transport import encode_first  # noqa: E402
 from wire import parse  # noqa: E402
 
 
@@ -223,12 +225,17 @@ def main():
     ap.add_argument('--fixtures', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--split', metavar='SENDER', help='write the two packets of a proof sent from this address, as OUT.1 and OUT.2')
+    ap.add_argument('--zero-runs', action='store_true', help='with --split: write the first packet in mode 7, with field zero runs')
     a = ap.parse_args()
+    if a.zero_runs and not a.split:
+        ap.error('--zero-runs requires --split')
     module, manifest, c = load(a.fixtures)
     raw = (a.fixtures / 'raw.bin').read_bytes()
     output = bytes.fromhex(json.loads((a.fixtures / 'compiled/statement.json').read_text())['output_digest'][2:])
     if a.split:
         first, second, claims = split(module, manifest, c, raw, output, bytes.fromhex(a.split.removeprefix('0x')))
+        if a.zero_runs:
+            first = encode_first(first, c.meta['field_count'])
         a.out.with_name(a.out.name + '.1').write_bytes(first)
         a.out.with_name(a.out.name + '.2').write_bytes(second)
         print(json.dumps({'raw_bytes': len(raw), 'first_bytes': len(first), 'second_bytes': len(second), 'claims': '0x' + claims.hex()}))

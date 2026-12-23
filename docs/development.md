@@ -85,7 +85,9 @@ python3 contracts/ziren-shrink-verifier/native/measure.py \
 
 This deploys every module and submits the complete proof in one transaction.
 With `--dfs-merkle --split-merkle` it also sends the proof in the two
-transactions the prover service uses, and reports them as `two_transactions`.
+transactions the prover service uses, and reports them as `two_transactions`;
+`--split-zero-runs` adds the first packet with zero runs, which is the one the
+service sends.
 Success means `complete_verification_succeeded: true` in the printed report,
 with `full_verification_transaction_gas` and `total_deployment_gas`. Compare the approved
 profile, build and encoding with the

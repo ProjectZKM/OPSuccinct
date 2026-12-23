@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 sys.dont_write_bytecode=True
 from reference import Reference, kh
+from transport import FIRST_ZERO_RUN, WHOLE_ZERO_RUN
 
 
 def main():
@@ -27,15 +28,18 @@ def main():
     ap.add_argument('--profile-whir',action='store_true',help='also measure the auxiliary PCS using the checked intermediate context')
     ap.add_argument('--dfs-merkle',action='store_true',help='measure mode-4 packets: one depth-first Merkle multiproof per WHIR tree')
     ap.add_argument('--split-merkle',action='store_true',help='also send the proof in two transactions: a mode-5 packet to prepare, then a mode-6 packet with the multiproofs')
+    ap.add_argument('--split-zero-runs',action='store_true',help='with --split-merkle: also measure prepare with a mode-7 packet, the first one with field zero runs')
     ap.add_argument('--hash-dictionary',action='store_true',help='measure lossless full-hash dictionary transport; checkpoints still use the original raw packet')
     ap.add_argument('--zero-runs',action='store_true',help='measure lossless mode-3 field zero runs plus the full-hash dictionary')
-    ap.add_argument('--zero-run-minimum',type=int,default=8,help='encoder-only minimum zero fields per run (default 8)')
+    ap.add_argument('--zero-run-minimum',type=int,help='encoder-only minimum zero fields per run (default 8; 16 in a first packet)')
     ap.add_argument('--deployments',type=Path,help='node-specific kernel deployment cache; default is BUILD/deployments.json')
     ap.add_argument('--verification-gas-limit',type=int,help='actual gas limit for the complete verification transaction')
     ap.add_argument('--capped-osaka',action='store_true',help='require Osaka and a verified enforced transaction cap; submit complete verification at or below 16,777,216 gas')
     a=ap.parse_args()
     if a.profile_whir and a.skip_checkpoints:ap.error('--profile-whir requires checked intermediate state')
-    if a.zero_run_minimum<1:ap.error('zero-run-minimum must be positive')
+    if a.zero_run_minimum is not None and a.zero_run_minimum<1:ap.error('zero-run-minimum must be positive')
+    whole_minimum=a.zero_run_minimum or WHOLE_ZERO_RUN
+    first_minimum=a.zero_run_minimum or FIRST_ZERO_RUN
     if a.dfs_merkle and (a.zero_runs or a.hash_dictionary):ap.error('--dfs-merkle is its own transport')
     cap=16_777_216
     verification_gas=a.verification_gas_limit if a.verification_gas_limit is not None else cap if a.capped_osaka else 5_000_000_000
@@ -66,8 +70,8 @@ def main():
         else:
             raise AssertionError('node accepted a transaction above the Osaka cap')
     word=lambda n:n.to_bytes(32,'big')
-    def send(data,to=None,gas=10_000_000,require_success=True):
-        tx={'from':account,'data':'0x'+data.hex(),'gas':hex(gas),'gasPrice':hex(1_000_000_000)}
+    def send(data,to=None,gas=10_000_000,require_success=True,sender=account):
+        tx={'from':sender,'data':'0x'+data.hex(),'gas':hex(gas),'gasPrice':hex(1_000_000_000)}
         if to:tx['to']=to
         h=rpc('eth_sendTransaction',[tx])
         for _ in range(200):
@@ -84,6 +88,8 @@ def main():
     if a.zero_runs and not manifest.get('zero_run_fields'):ap.error('selected build does not accept mode-3 field runs')
     if a.dfs_merkle and not manifest.get('dfs_merkle'):ap.error('selected build does not accept mode-4 packets')
     if a.split_merkle and not manifest.get('split_merkle'):ap.error('selected build does not accept a proof in two transactions')
+    if a.split_zero_runs and not a.split_merkle:ap.error('--split-zero-runs requires --split-merkle')
+    if a.split_zero_runs and not manifest.get('split_zero_runs'):ap.error('selected build does not accept a first packet with zero runs')
     assert manifest['context_abi'] in ('sparse-register-updates-v1','dense-register-results-v2'),'unknown native context ABI'
     old_program=(a.fixtures/'compiled/program.bin').read_bytes()
     assert manifest['source_program_hash']=='0x'+kh(old_program).hex()
@@ -227,7 +233,7 @@ def main():
     if a.hash_dictionary or a.zero_runs:
         from transport import encode,decode,encode_zero_runs
         meta=json.loads((a.fixtures/'compiled/program.json').read_text())['metadata']
-        submitted=encode_zero_runs(packet,meta['field_count'],meta['hash_count'],a.zero_run_minimum) if a.zero_runs else encode(packet,meta['field_count'],meta['hash_count'])
+        submitted=encode_zero_runs(packet,meta['field_count'],meta['hash_count'],whole_minimum) if a.zero_runs else encode(packet,meta['field_count'],meta['hash_count'])
         assert decode(submitted,meta['field_count'],meta['hash_count'])==packet
     if a.dfs_merkle:
         import dfs_transport
@@ -271,7 +277,7 @@ def main():
         'total_deployment_gas':deploy_gas+root_deploy_gas+tail_gas+closing_gas,
         'proof_packet_bytes':len(submitted),'expanded_proof_packet_bytes':len(packet),
         'transport':'depth-first-merkle-v1' if a.dfs_merkle else 'field-zero-runs-hash-dictionary-v1' if a.zero_runs else 'full-hash-dictionary-v1' if a.hash_dictionary else 'raw',
-        'zero_run_minimum':a.zero_run_minimum if a.zero_runs else None,
+        'zero_run_minimum':whole_minimum if a.zero_runs else None,
         'abi_calldata_bytes':len(calldata),'submitted_program_bytes':0,
         'ordinary_calldata_gas':4*tokens,'eip7623_floor':21000+10*tokens,
         'full_verification_transaction_gas':gas,'full_verification_execution_gas':gas-21000-4*tokens,
@@ -299,6 +305,18 @@ def main():
                 'transaction_hash':receipt['transactionHash']}
         report['two_transactions']={'scope':'prepare, then verify of the second packet sent as a transaction; a settlement calls verifyProof inside acceptRange',
             'first':transaction(first,prepare,first_receipt),'second':transaction(second,verify,second_receipt),'claims':'0x'+claims.hex()}
+        if a.split_zero_runs:
+            # From another account, so that both pay for a new storage word.
+            from transport import decode_first,encode_first
+            fields=approved['metadata']['field_count'];hashes=(len(first)-38-4*fields)//32
+            short=encode_first(first,fields,first_minimum)
+            assert decode_first(short,fields,hashes)==first
+            other=rpc('eth_accounts',[])[1]
+            data=entry(b'prepare(bytes32,bytes,bytes32)',short)
+            short_receipt=send(data,root,verification_gas,sender=other)
+            assert call(root,kh(b'prepared(address)')[:4]+word(int(other,16)))==kept,'the two first packets left different results'
+            report['two_transactions']['first_zero_runs']=transaction(short,data,short_receipt)
+            report['two_transactions']['zero_run_minimum']=first_minimum
     report['external_creation_transactions']=len(addresses)+2+int(bool(closing))
     report['total_contracts']=report['external_creation_transactions']+int(table_runtime_bytes is not None)
     if manifest.get('proof_cache_module'):
