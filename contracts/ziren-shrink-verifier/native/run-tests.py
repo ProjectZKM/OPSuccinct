@@ -611,5 +611,6 @@ for original in (root.parent/'test').glob('*.sol'):
         if manifest.get('fast_whir_transcript'):text=text.replace('{KeccakTranscript as T} from "../src/KeccakTranscript.sol"','{ReferenceKeccakTranscript as T} from "../src/ReferenceKeccakTranscript.sol"')
     (tests/original.name).write_text(text)
 subprocess.run([sys.executable,str(root.parent/'test-compiler.py'),str(a.fixtures.resolve())],check=True)
+subprocess.run([sys.executable,str(root.parent/'whir-component.py'),str(a.fixtures.resolve())],check=True)
 env=os.environ.copy();env['NATIVE_BUILD']=str(a.build.resolve());env['WIRE_FIXTURE']=str(a.fixtures.resolve())
 raise SystemExit(subprocess.call(['forge','test','--root',str(a.build.resolve()),'-vv',*extra],env=env))

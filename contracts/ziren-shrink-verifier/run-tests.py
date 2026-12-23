@@ -22,6 +22,7 @@ text = text.replace("fs_permissions = []", 'fs_permissions = [{ access = "read",
 text = text.replace("../lib/zkm-contracts", str(root.parent / "lib" / "zkm-contracts"))
 config.write_text(text)
 subprocess.run([sys.executable, str(root / "test-compiler.py"), str(fixture)], check=True)
+subprocess.run([sys.executable, str(root / "whir-component.py"), str(fixture)], check=True)
 forge = shutil.which("forge")
 if not forge:
     raise RuntimeError("Put the Foundry bin directory on PATH")

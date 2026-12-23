@@ -2,7 +2,9 @@
 //! complete verifier fixture: `machine/` (trusted metadata and markers),
 //! `raw.bin` (profile-encoded proof), `depth-first.bin` (the proof as one
 //! packet), `first.bin` and `second.bin` (the two packets the prover service
-//! submits, the second with a zero sender) and `statement.json`.
+//! submits, the second with a zero sender), `whir-input.json` (what the WHIR
+//! opening is verified from, for the Solidity component tests) and
+//! `statement.json`.
 //!
 //! The trusted verifier data is derived from the proof's own key, which is
 //! only acceptable for local reproduction. Production exports must use the
@@ -151,11 +153,18 @@ fn main() -> anyhow::Result<ExitCode> {
     let trusted = ShrinkVerifierData::from_trusted_key(shrink.vk.clone());
 
     // The verification also gives the query indices the depth-first packet
-    // is written from.
+    // is written from, and has Ziren write `whir-input.json`.
+    let whir_input = out.join("whir-input.json");
+    if whir_input.exists() {
+        std::fs::remove_file(&whir_input)?;
+    }
+    std::env::set_var("ZIREN_WHIR_EXPORT_DIR", &out);
     let (verified, query_indices) = zkm_pcs::whir::export::with_query_indices(|| {
         prover.verify_shrink_with::<Shrink>(&shrink, &vk, &trusted, &public_values)
     });
     verified?;
+    // Ziren only logs a failed write.
+    anyhow::ensure!(whir_input.is_file(), "Ziren wrote no whir-input.json");
     eprintln!("native verification passed in {:?}", started.elapsed());
 
     // Keep the shrunk proof and keys so later exports can `replay` without proving.

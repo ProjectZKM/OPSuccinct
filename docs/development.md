@@ -26,7 +26,9 @@ cargo test --locked -p ziren-shrink-export --lib
 ## 2. Make a shrink proof
 
 Pick one source. Each writes `machine/`, `raw.bin` and `statement.json` to
-`$WORK/proof` and runs Ziren's native verifier first.
+`$WORK/proof` and runs Ziren's native verifier first. It also leaves
+`whir-input.json`, from which the test runners make the fixture of the WHIR
+component tests (`whir-component.py`).
 
 **A small guest** (proves from scratch; `10` is the guest's `u32` input):
 
