@@ -8,13 +8,13 @@
 //! the Metis revision `Cargo.lock` pins.
 use alloy_primitives::{B256, hex};
 use metis_protocol::{
-    BlockIDDomain, Hash, HeaderRoot, derive_block_id,
+    Hash, HeaderRoot, ProtocolVersion, derive_block_id,
     key_reveal::KeyRevealSidecar,
     normal::ReplayRecord,
     signature_batch::{SignaturePublicValues, append_auth_height, initial_auth_list_commitment},
 };
 use metis_signature::{
-    BLOCK_ID_DOMAIN, HeightInput, JOURNAL_BYTES, SIGNATURE_PROFILE_ID, SignatureInput, verify,
+    HeightInput, JOURNAL_BYTES, SIGNATURE_PROOF_VERSION, ScheduleWitness, SignatureInput, verify,
 };
 use serde_json::Value;
 use ssz::{Decode, Encode};
@@ -43,6 +43,27 @@ fn records_of(archive: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The schedule the histories were made under: version 1 and no upgrade.
+fn schedule() -> ScheduleWitness {
+    ScheduleWitness {
+        initial: 1,
+        upgrades: vec![],
+    }
+}
+
+/// The commitment `L1Settlement` holds for that schedule
+/// (`spec/testvectors/da/settlement-config.json`).
+fn schedule_commitment() -> B256 {
+    let v: Value =
+        serde_json::from_str(include_str!("../../da/tests/data/settlement-config.json")).unwrap();
+    serde_json::from_value(v["prefixes"][0]["scheduleCommitment"].clone()).unwrap()
+}
+
+/// What the program commits for `journal`: it and the schedule commitment.
+fn committed(journal: &[u8]) -> Vec<u8> {
+    [journal, schedule_commitment().as_slice()].concat()
+}
+
 /// The signed records of the six-height history.
 fn records() -> Vec<Vec<u8>> {
     records_of(include_bytes!(
@@ -59,14 +80,14 @@ fn key_reveal_input() -> SignatureInput {
     .map(|record| HeightInput::from_signed_record(record).unwrap())
     .collect();
     SignatureInput {
+        schedule: schedule(),
         journal: journal_of(&heights).encode().to_vec(),
         heights,
     }
 }
 
-/// Metis's journal for those heights. Its signature profile is the vector's
-/// own, not this program's.
-fn vector_journal() -> Vec<u8> {
+/// Metis's journal for those heights.
+fn journal() -> Vec<u8> {
     let v: Value = serde_json::from_str(include_str!(
         "../../da/tests/data/signature-public-values.json"
     ))
@@ -74,15 +95,9 @@ fn vector_journal() -> Vec<u8> {
     bytes(&v["journal"])
 }
 
-/// Metis's journal for those heights under this program's signature profile.
-fn journal() -> Vec<u8> {
-    let mut journal = vector_journal();
-    journal[64..96].copy_from_slice(SIGNATURE_PROFILE_ID.as_slice());
-    journal
-}
-
 fn input() -> SignatureInput {
     SignatureInput {
+        schedule: schedule(),
         journal: journal(),
         heights: records()
             .iter()
@@ -94,34 +109,29 @@ fn input() -> SignatureInput {
 /// The journal of `heights`, a sub-range of the history, as a Batch of its own.
 fn journal_of(heights: &[HeightInput]) -> SignaturePublicValues {
     use metis_protocol::normal::ReplayInputs;
-    let domain = BlockIDDomain(Hash(BLOCK_ID_DOMAIN));
     let records: Vec<ReplayInputs> = heights
         .iter()
         .map(|h| ReplayInputs::from_ssz_bytes(&h.record).unwrap())
         .collect();
     let (first, last) = (&records[0], &records[records.len() - 1]);
-    let network = B256::from(first.open.instance);
-    let source = B256::from(first.open.protocol_profile);
+    let network = B256::from(first.body.context.network_instance_id);
+    let version = first.body.context.protocol_version;
     let parent = B256::from(first.header.parent_id);
     let (start, end) = (first.header.height, last.header.height);
-    let mut auth = initial_auth_list_commitment(network, source, start, end, parent);
+    let mut auth = initial_auth_list_commitment(network, version, start, end, parent);
     for record in &records {
-        auth = append_auth_height(
-            auth,
-            record.header.height,
-            &record.auth_roots(domain).unwrap(),
-        )
-        .unwrap();
+        auth =
+            append_auth_height(auth, record.header.height, &record.auth_roots().unwrap()).unwrap();
     }
 
     SignaturePublicValues {
         network_instance_id: network,
-        source_profile_id: source,
-        signature_profile_id: SIGNATURE_PROFILE_ID,
+        protocol_version: version,
+        signature_proof_version: SIGNATURE_PROOF_VERSION,
         start_height: start,
         end_height: end,
         parent_block_id: parent,
-        last_block_id: derive_block_id(HeaderRoot(Hash(last.header.tree_hash_root().0)), domain)
+        last_block_id: derive_block_id(HeaderRoot(Hash(last.header.tree_hash_root().0)))
             .0
             .0
             .into(),
@@ -135,28 +145,16 @@ fn journal_of(heights: &[HeightInput]) -> SignaturePublicValues {
 #[test]
 fn proves_metis_journal() {
     let input = input();
-    assert_eq!(input.journal.len(), JOURNAL_BYTES);
+    assert_eq!(input.journal.len() + 32, JOURNAL_BYTES);
     let expected = SignaturePublicValues::decode(&input.journal).unwrap();
+    assert_eq!(expected.protocol_version, ProtocolVersion(1));
+    assert_eq!(expected.signature_proof_version, SIGNATURE_PROOF_VERSION);
 
-    // The pinned profile is this program's own tag. The vector's journal,
-    // which names another profile, is rejected.
+    // The journal, then the commitment to the schedule it was checked under.
     assert_eq!(
-        SIGNATURE_PROFILE_ID,
-        alloy_primitives::keccak256(b"METIS_SIGNATURE_PROFILE_ZIREN_V1")
+        verify(&input).unwrap().as_slice(),
+        committed(&input.journal)
     );
-    assert_eq!(expected.signature_profile_id, SIGNATURE_PROFILE_ID);
-    let mut other = input.clone();
-    other.journal = vector_journal();
-    assert_ne!(other.journal, input.journal);
-    assert!(verify(&other).is_err());
-
-    // The domain is the vector's.
-    let da: Value =
-        serde_json::from_str(include_str!("../../da/tests/data/manifest.json")).unwrap();
-    assert_eq!(bytes(&da["BlockDomain"]), BLOCK_ID_DOMAIN);
-    assert_eq!(&BLOCK_ID_DOMAIN[..14], b"METIS_BLOCK_ID");
-
-    assert_eq!(verify(&input).unwrap().as_slice(), input.journal);
 
     // Every height has the Bid's and the result's signature.
     assert!(input.heights.iter().all(|h| h.signatures.len() == 2));
@@ -171,7 +169,10 @@ fn proves_metis_journal() {
 fn proves_key_reveals() {
     let input = key_reveal_input();
     assert!(input.heights.iter().any(|h| h.reveals.len() == 16));
-    assert_eq!(verify(&input).unwrap().as_slice(), input.journal);
+    assert_eq!(
+        verify(&input).unwrap().as_slice(),
+        committed(&input.journal)
+    );
 }
 
 /// A sub-range is a Batch of its own, with its own initial commitment.
@@ -182,11 +183,12 @@ fn proves_sub_ranges() {
         let heights = all[from..to].to_vec();
         let journal = journal_of(&heights).encode().to_vec();
         let out = verify(&SignatureInput {
+            schedule: schedule(),
             journal: journal.clone(),
             heights,
         })
         .unwrap();
-        assert_eq!(out.as_slice(), journal);
+        assert_eq!(out.as_slice(), committed(&journal));
     }
 }
 
@@ -350,10 +352,10 @@ fn rejects_wrong_witnesses() {
     });
     rejects(
         "a record whose body is not its header's",
-        "record differs from committed Open, Selection or body",
+        "record differs from committed body",
         &|input| {
             let mut signed = ReplayRecord::decode_canonical(&records()[0]).unwrap();
-            signed.selection.signed_time += 1;
+            signed.replay.body.context.open_time += 1;
             input.heights[0].record = signed.replay_inputs().as_ssz_bytes();
         },
     );
@@ -367,6 +369,7 @@ fn rejects_another_journal() {
         let mut journal = expected;
         change(&mut journal);
         let error = verify(&SignatureInput {
+            schedule: schedule(),
             journal: journal.encode().to_vec(),
             heights: base.heights.clone(),
         });
@@ -376,14 +379,14 @@ fn rejects_another_journal() {
     let other = B256::repeat_byte(1);
     let outside = "record outside signature context";
     let end = "signature range endpoint or commitment mismatch";
-    rejects(
-        "another signature profile",
-        "unexpected signature profile",
-        &|j| j.signature_profile_id = other,
-    );
-    rejects("an unknown source profile", "", &|j| {
-        j.source_profile_id = other
+    rejects("another signature proof version", "", &|j| {
+        j.signature_proof_version.0 += 1
     });
+    rejects(
+        "a protocol version the schedule does not end at",
+        "",
+        &|j| j.protocol_version = ProtocolVersion(2),
+    );
     rejects("another network", outside, &|j| {
         j.network_instance_id = other
     });
@@ -402,13 +405,21 @@ fn rejects_another_journal() {
         j.auth_list_commitment = B256::ZERO
     });
 
-    // Only 208 bytes are a journal.
+    // Only 152 bytes are a journal.
     let mut longer = base.clone();
     longer.journal.push(0);
     assert!(verify(&longer).is_err());
     let mut shorter = base.clone();
     shorter.journal.pop();
     assert!(verify(&shorter).is_err());
+
+    // The schedule is committed, and must end at the journal's version.
+    let mut later = base.clone();
+    later.schedule.upgrades.push((u64::MAX, 2));
+    assert!(verify(&later).is_err());
+    let mut second = base.clone();
+    second.schedule.initial = 2;
+    assert!(verify(&second).is_err());
 }
 
 /// A height whose candidate reveals sixteen keys, the last with an invalid
@@ -435,7 +446,7 @@ fn negative_key_reveal_outcome() {
         append_auth_height(
             initial_auth_list_commitment(
                 journal.network_instance_id,
-                journal.source_profile_id,
+                journal.protocol_version,
                 journal.start_height,
                 journal.end_height,
                 journal.parent_block_id,
@@ -447,11 +458,15 @@ fn negative_key_reveal_outcome() {
     );
     let run = |height: &HeightInput| {
         verify(&SignatureInput {
+            schedule: schedule(),
             journal: journal.encode().to_vec(),
             heights: vec![height.clone()],
         })
     };
-    assert_eq!(run(&height).unwrap(), journal.encode());
+    assert_eq!(
+        run(&height).unwrap().as_slice(),
+        committed(&journal.encode())
+    );
 
     // The failing proof replaced: the sidecar no longer opens the commitment.
     let mut unbound = height.clone();

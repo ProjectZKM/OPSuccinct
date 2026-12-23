@@ -5,29 +5,32 @@
 //! obligations of the Batch and commit its fold, the `authListCommitment`.
 //! This program discharges them: for the heights of one Batch it checks
 //! every native signature and key-reveal proof of possession with Metis
-//! `SignatureBatchVerifier` and commits the 208-byte journal of the Batch
-//! (Metis `SignaturePublicValues`):
+//! `SignatureBatchVerifier` and commits [`JOURNAL_BYTES`] bytes: the 152-byte
+//! journal of the Batch (Metis `SignaturePublicValues`) and the commitment
+//! to the protocol schedule the records were read under.
 //!
 //! | Bytes | Field |
 //! | --- | --- |
 //! | 0..32 | `networkInstanceID` |
-//! | 32..64 | `sourceProfileID`, the source protocol profile of the records |
-//! | 64..96 | `signatureProfileID`, [`SIGNATURE_PROFILE_ID`] |
-//! | 96..104 | `startHeight`, big-endian |
-//! | 104..112 | `endHeight`, big-endian |
-//! | 112..144 | `parentBlockID` |
-//! | 144..176 | `lastBlockID` |
-//! | 176..208 | `authListCommitment` |
+//! | 32..36 | `protocolVersion` of the records, big-endian |
+//! | 36..40 | `signatureProofVersion`, [`SIGNATURE_PROOF_VERSION`], big-endian |
+//! | 40..48 | `startHeight`, big-endian |
+//! | 48..56 | `endHeight`, big-endian |
+//! | 56..88 | `parentBlockID` |
+//! | 88..120 | `lastBlockID` |
+//! | 120..152 | `authListCommitment` |
+//! | 152..184 | `scheduleCommitment` |
 //!
 //! Per height, in the order of the obligations, it checks that:
 //!
-//! - the record is of the journal's network and source profile, at the next
-//!   height, and the child of the previous BlockID, from `parentBlockID` on;
-//! - the record's Open, Selection and body are the ones its header commits to;
+//! - the record is of the journal's network and protocol version, at the next
+//!   height, at an execution time of that version under the schedule, and the
+//!   child of the previous BlockID, from `parentBlockID` on;
+//! - the record's body is the one its header commits to;
 //! - the winning Bid is signed by the supplied sequencer key and the result
-//!   by the supplied validator key, under the algorithms the source profile
-//!   allows. A key is
-//!   bound to its obligation by its KeyID, which the obligation names;
+//!   by the supplied validator key, under the algorithms the protocol version
+//!   allows. A key is bound to its obligation by its KeyID, which the
+//!   obligation names;
 //! - every key-reveal sidecar opens the reveal the candidate commits to, with
 //!   the outcome the record claims.
 //!
@@ -41,35 +44,31 @@
 //!
 //! # Pinned configuration
 //!
-//! The approved signature profile and the BlockID domain are constants of
-//! this crate, [`SIGNATURE_PROFILE_ID`] and [`BLOCK_ID_DOMAIN`]. They are
-//! compiled into the guest, so the program's key commits to them, and the
-//! settlement pins that key (`signatureVkeyCommitment`). Nothing else has to
-//! carry or compare them. A journal naming another signature profile is
-//! rejected.
-use alloy_primitives::{B256, b256};
-use anyhow::{Result, anyhow};
+//! The signature proof version is a constant of this crate,
+//! [`SIGNATURE_PROOF_VERSION`]. It is compiled into the guest, so the
+//! program's key commits to it, and the proof configuration of the settlement
+//! pins that key. A journal naming another version is rejected. The protocol
+//! schedule is an input and is committed.
+use anyhow::{Result, anyhow, ensure};
 use metis_protocol::{
-    BlockIDDomain, Hash, SigningKey,
+    SignatureProofVersion, SigningKey,
     key_reveal::KeyRevealSidecar,
     normal::{ReplayInputs, ReplayRecord},
-    signature_batch::{SignatureBatchVerifier, SignaturePublicValues},
+    signature_batch::{
+        SIGNATURE_PUBLIC_VALUES_BYTES, SignatureBatchVerifier, SignaturePublicValues,
+    },
 };
+pub use metis_schedule::ScheduleWitness;
 use serde::{Deserialize, Serialize};
 use ssz::{Decode, Encode};
 
-pub use metis_protocol::signature_batch::SIGNATURE_PUBLIC_VALUES_BYTES as JOURNAL_BYTES;
+/// Bytes the guest commits: Metis `SignaturePublicValues` and the schedule
+/// commitment.
+pub const JOURNAL_BYTES: usize = SIGNATURE_PUBLIC_VALUES_BYTES + 32;
 
-/// The signature profile this program is approved as:
-/// `keccak256("METIS_SIGNATURE_PROFILE_ZIREN_V1")`. The protocol leaves the
-/// value to the approved program. Any change to what the program accepts as a
-/// valid signature takes a new tag.
-pub const SIGNATURE_PROFILE_ID: B256 =
-    b256!("e45f7ae092d6c83da95e1f46a2fd074cf88bdbe26cae9416dc972670d496e952");
-
-/// The BlockID domain of the source profiles: the tag `METIS_BLOCK_ID`,
-/// right-padded with zeros (`BlockIDDomain` of Metis `genesis/profile.json`).
-pub const BLOCK_ID_DOMAIN: [u8; 32] = *b"METIS_BLOCK_ID\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// The signature proof version this program is approved as. Any change to
+/// what the program accepts as a valid signature takes a new version.
+pub const SIGNATURE_PROOF_VERSION: SignatureProofVersion = SignatureProofVersion::V1;
 
 /// The witnesses of one height.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -116,21 +115,28 @@ impl HeightInput {
 /// The signature guest's input. Nothing in it is trusted.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SignatureInput {
-    /// The journal to prove, [`JOURNAL_BYTES`] bytes.
+    /// The protocol schedule; committed after the journal.
+    pub schedule: ScheduleWitness,
+    /// The Metis `SignaturePublicValues` to prove, 152 bytes.
     pub journal: Vec<u8>,
     /// One per height of the Batch, from `startHeight` to `endHeight`.
     pub heights: Vec<HeightInput>,
 }
 
-/// Check every signature of the Batch and return the journal, which is
-/// `input.journal`. Any failed check is an error, so the guest panics and no
-/// proof exists.
+/// Check every signature of the Batch and return the bytes to commit:
+/// `input.journal` and the schedule commitment. Any failed check is an error,
+/// so the guest panics and no proof exists.
 pub fn verify(input: &SignatureInput) -> Result<[u8; JOURNAL_BYTES]> {
     let expected = SignaturePublicValues::decode(&input.journal)?;
+    let schedule = input.schedule.open()?;
+    ensure!(
+        expected.protocol_version == schedule.version,
+        "journal of another protocol version than the schedule's"
+    );
     let mut verifier = SignatureBatchVerifier::new(
         expected,
-        SIGNATURE_PROFILE_ID,
-        BlockIDDomain(Hash(BLOCK_ID_DOMAIN)),
+        SIGNATURE_PROOF_VERSION,
+        schedule.replay(expected.network_instance_id)?,
     )?;
     for height in &input.heights {
         let record = ReplayInputs::from_ssz_bytes(&height.record)
@@ -155,5 +161,8 @@ pub fn verify(input: &SignatureInput) -> Result<[u8; JOURNAL_BYTES]> {
         verifier.push(&record, &keys, &signatures, &reveals)?;
     }
 
-    Ok(verifier.finish()?.encode())
+    let mut out = [0; JOURNAL_BYTES];
+    out[..SIGNATURE_PUBLIC_VALUES_BYTES].copy_from_slice(&verifier.finish()?.encode());
+    out[SIGNATURE_PUBLIC_VALUES_BYTES..].copy_from_slice(schedule.commitment.as_slice());
+    Ok(out)
 }

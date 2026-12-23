@@ -1,57 +1,62 @@
 //! Metis test vectors `spec/testvectors/da/segment` (one record in one Zstd
-//! segment in one blob, with the challenge and evaluation Metis's Go
-//! publisher computed) and `spec/testvectors/da/pair` (two records over two
+//! segment in one blob) and `spec/testvectors/da/pair` (two records over two
 //! blobs), both of the Metis revision `Cargo.lock` pins. KZG commitments and
 //! proofs come from `c-kzg`.
 use alloy_primitives::B256;
-use alloy_sol_types::SolValue;
-use metis_da::{DaInput, DaPublicValues, Manifest, blob_hashes, kzg_witness, verify};
+use metis_da::{
+    DaInput, DaPublicValues, Manifest, ScheduleWitness, blob_hashes, kzg_witness, verify,
+};
 
 struct Vector {
     manifest: Manifest,
     hashes: Vec<B256>,
     batch: B256,
-    settlement: B256,
-    block_domain: B256,
-    point: B256,
-    claim: B256,
 }
 
 fn vector() -> Vector {
     let v: serde_json::Value = serde_json::from_str(include_str!("data/manifest.json")).unwrap();
-    let hash = |name: &str| -> B256 { v[name].as_str().unwrap().parse().unwrap() };
     Vector {
         manifest: serde_json::from_value(v["Manifest"].clone()).unwrap(),
         hashes: serde_json::from_value(v["BlobVersionedHashes"].clone()).unwrap(),
-        batch: hash("Batch"),
-        settlement: hash("Settlement"),
-        block_domain: hash("BlockDomain"),
-        point: hash("Point"),
-        claim: hash("Claim"),
+        batch: v["Batch"].as_str().unwrap().parse().unwrap(),
+    }
+}
+
+/// The schedule the vectors were made under: version 1 and no upgrade.
+fn schedule() -> ScheduleWitness {
+    ScheduleWitness {
+        initial: 1,
+        upgrades: vec![],
+    }
+}
+
+/// The commitment `L1Settlement` holds for that schedule
+/// (`spec/testvectors/da/settlement-config.json`).
+fn schedule_commitment() -> B256 {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("data/settlement-config.json")).unwrap();
+    serde_json::from_value(v["prefixes"][0]["scheduleCommitment"].clone()).unwrap()
+}
+
+fn input_of(manifest: &Manifest, blobs: &[u8]) -> DaInput {
+    let manifest = manifest.abi_encode();
+    let blobs = blobs.to_vec();
+    let kzg = kzg_witness(&manifest, &blobs).unwrap();
+    DaInput {
+        schedule: schedule(),
+        blob_hashes: blob_hashes(&kzg),
+        kzg,
+        manifest,
+        blobs,
     }
 }
 
 fn input(v: &Vector) -> DaInput {
-    with_instance(v, v.settlement.0)
-}
-
-/// The vector's input under another settlement instance, with the KZG proofs
-/// for that instance's challenges.
-fn with_instance(v: &Vector, instance: [u8; 32]) -> DaInput {
-    let manifest = v.manifest.abi_encode();
-    let blobs = include_bytes!("data/blob.bin").to_vec();
-    let kzg = kzg_witness(&manifest, instance, &blobs).unwrap();
+    let input = input_of(&v.manifest, include_bytes!("data/blob.bin"));
 
     // The hashes of the commitments are the vector's.
-    assert_eq!(blob_hashes(&kzg), v.hashes.concat());
-    DaInput {
-        blob_hashes: blob_hashes(&kzg),
-        kzg,
-        manifest,
-        settlement_instance: instance,
-        block_id_domain: v.block_domain.0,
-        blobs,
-    }
+    assert_eq!(input.blob_hashes, v.hashes.concat());
+    input
 }
 
 #[test]
@@ -59,45 +64,82 @@ fn public_values_match_metis_vector() {
     let v = vector();
     let public = verify(&input(&v)).unwrap();
     let m = &v.manifest;
-
-    // The challenge and evaluation are Metis's, so a proof at them verifies.
-    let position = metis_da_blob::Position {
-        network: m.networkInstanceId.0,
-        settlement: v.settlement.0,
-        batch: v.batch.0,
-        index: 0,
-    };
-    let bound = metis_da::bind(
-        &position,
-        include_bytes!("data/blob.bin"),
-        v.hashes[0].0,
-        usize::try_from(m.encodedLength).unwrap(),
-        &metis_da::fr::Domain::new(),
-    )
-    .unwrap();
-    assert_eq!((bound.point, bound.claim), (v.point.0, v.claim.0));
+    assert_eq!(m.id(), v.batch);
     assert_eq!(
         public,
         DaPublicValues {
-            network: m.networkInstanceId,
-            instance: v.settlement,
-            sourceProtocolProfile: source_profile(),
-            daCodecVersion: m.daCodecVersion,
-            blockIdDomain: v.block_domain,
+            network: m.network_instance_id,
+            scheduleCommitment: schedule_commitment(),
+            protocolVersion: 1,
+            daCodecVersion: 1,
             batch: v.batch,
-            startHeight: m.startHeight,
-            endHeight: m.endHeight,
-            parentBlockId: m.parentBlockId,
-            lastBlockId: m.lastBlockId,
-            replay: m.replayCommitment,
-            authListCommitment: m.authListCommitment,
+            startHeight: m.start_height,
+            endHeight: m.end_height,
+            startExecutionTime: m.start_execution_time,
+            endExecutionTime: m.end_execution_time,
+            parentBlockId: m.parent_block_id,
+            lastBlockId: m.last_block_id,
+            replay: m.replay_commitment,
+            authListCommitment: m.auth_list_commitment,
             blobCount: 1,
         }
     );
 
-    // Thirteen static words.
-    assert_eq!(public.encode().len(), 13 * 32);
+    // Fourteen static words.
+    assert_eq!(public.encode().len(), 14 * 32);
     assert_eq!(DaPublicValues::decode(&public.encode()).unwrap(), public);
+    let mut padded = public.encode();
+    padded.push(0);
+    assert!(DaPublicValues::decode(&padded).is_err());
+}
+
+/// The records are read under the rules of the schedule's last version, and
+/// a Batch whose execution times it gives another version is not of it.
+#[test]
+fn rejects_another_schedule() {
+    let v = vector();
+    let time = v.manifest.start_execution_time;
+    let with = |schedule: ScheduleWitness| {
+        verify(&DaInput {
+            schedule,
+            ..input(&v)
+        })
+    };
+
+    // An upgrade after the Batch: the schedule commits another prefix, and
+    // its last version is not the Batch's.
+    assert!(
+        with(ScheduleWitness {
+            initial: 1,
+            upgrades: vec![(time + 1, 2)],
+        })
+        .is_err()
+    );
+
+    // The records are of version 1.
+    assert!(
+        with(ScheduleWitness {
+            initial: 2,
+            upgrades: vec![],
+        })
+        .is_err()
+    );
+    assert!(
+        with(ScheduleWitness {
+            initial: 1,
+            upgrades: vec![(time, 2)],
+        })
+        .is_err()
+    );
+
+    // Not a schedule: versions must be consecutive and times increasing.
+    assert!(
+        with(ScheduleWitness {
+            initial: 1,
+            upgrades: vec![(time + 1, 3)],
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -111,7 +153,7 @@ fn rejects_altered_blob() {
 
     // A nonzero high byte of a field element.
     let mut changed = input(&v);
-    changed.blobs[32] = 1;
+    changed.blobs[32] = 0x40;
     assert!(verify(&changed).is_err());
 
     // Nonzero padding after the encoded length.
@@ -126,7 +168,7 @@ fn rejects_altered_blob() {
 }
 
 #[test]
-fn rejects_altered_manifest_or_context() {
+fn rejects_altered_manifest() {
     let v = vector();
     let with = |f: &dyn Fn(&mut Manifest)| {
         let mut m = v.manifest.clone();
@@ -136,41 +178,53 @@ fn rejects_altered_manifest_or_context() {
             ..input(&v)
         }
     };
-    for changed in [
-        with(&|m| m.replayCommitment = B256::repeat_byte(1)),
-        with(&|m| m.lastBlockId = B256::repeat_byte(1)),
-        with(&|m| m.parentBlockId = B256::repeat_byte(1)),
-        with(&|m| m.endHeight += 1),
-        with(&|m| m.encodedLength += 1),
-        with(&|m| m.daCodecVersion = 2),
-        with(&|m| m.authListCommitment = B256::repeat_byte(1)),
-        with(&|m| m.blobHashesRoot = B256::repeat_byte(1)),
-        with(&|m| m.networkInstanceId = B256::repeat_byte(1)),
+    for (what, changed) in [
+        (
+            "replay",
+            with(&|m| m.replay_commitment = B256::repeat_byte(1)),
+        ),
+        (
+            "last block",
+            with(&|m| m.last_block_id = B256::repeat_byte(1)),
+        ),
+        (
+            "parent",
+            with(&|m| m.parent_block_id = B256::repeat_byte(1)),
+        ),
+        ("end height", with(&|m| m.end_height += 1)),
+        ("start time", with(&|m| m.start_execution_time -= 1)),
+        ("end time", with(&|m| m.end_execution_time += 1)),
+        ("length", with(&|m| m.encoded_length += 1)),
+        (
+            "obligations",
+            with(&|m| m.auth_list_commitment = B256::repeat_byte(1)),
+        ),
+        (
+            "blob root",
+            with(&|m| m.blob_hashes_root = B256::repeat_byte(1)),
+        ),
+        (
+            "network",
+            with(&|m| m.network_instance_id = B256::repeat_byte(1)),
+        ),
         // A second blob position: the root and the blob count no longer match.
-        with(&|m| m.encodedLength += metis_da::BLOB_CAPACITY as u64),
-        with(&|m| m.encodedLength = 0),
-        DaInput {
-            block_id_domain: [1; 32],
-            ..input(&v)
-        },
+        (
+            "second blob",
+            with(&|m| m.encoded_length += metis_da::BLOB_CAPACITY as u64),
+        ),
+        ("no length", with(&|m| m.encoded_length = 0)),
     ] {
-        assert!(verify(&changed).is_err());
+        assert!(verify(&changed).is_err(), "{what}");
     }
 
-    // The settlement instance changes the challenge, so the proofs must change with it.
-    assert!(
-        verify(&DaInput {
-            settlement_instance: [9; 32],
-            ..input(&v)
-        })
-        .is_err()
-    );
-    let other = verify(&with_instance(&v, [9; 32])).unwrap();
-    assert_eq!(other.instance, B256::repeat_byte(9));
-
+    // The BatchID is part of every blob's challenge: the Manifest of another
+    // Batch over the same blob needs other proofs.
     let mut padded = input(&v);
     padded.manifest.push(0);
     assert!(verify(&padded).is_err());
+    let mut noncanonical = input(&v);
+    noncanonical.manifest[32] = 1;
+    assert!(verify(&noncanonical).is_err());
 }
 
 /// The ordered versioned hashes must be the ones the Manifest's root commits
@@ -199,7 +253,7 @@ fn rejects_other_blob_hashes() {
     // is not that hash's.
     let other = B256::repeat_byte(1);
     let mut manifest = v.manifest.clone();
-    manifest.blobHashesRoot = metis_da_blob::manifest::blob_hash_root(&[other]);
+    manifest.blob_hashes_root = metis_da_blob::manifest::blob_hash_root(&[other]);
     let changed = DaInput {
         manifest: manifest.abi_encode(),
         blob_hashes: other.to_vec(),
@@ -208,45 +262,24 @@ fn rejects_other_blob_hashes() {
     assert!(verify(&changed).is_err());
 }
 
-/// The source profile of the vector's record: Metis's development profile.
-fn source_profile() -> B256 {
-    let v: serde_json::Value =
-        serde_json::from_str(include_str!("data/signature-public-values.json")).unwrap();
-    v["values"]["SourceProfileID"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
 /// The two-blob vector: the stream fills the first blob and part of the
 /// second, and the Manifest's root is over both hashes in order.
 #[test]
 fn two_blob_batch() {
     let manifest: Manifest = serde_json::from_str(include_str!("data/pair/manifest.json")).unwrap();
 
-    // network, settlement, BatchID, the two versioned hashes, last blob length.
-    let context = &include_bytes!("data/pair/public.bin")[..164];
+    // network, settlement, BatchID, the two versioned hashes.
+    let context = include_bytes!("data/pair/public.bin");
     let word = |i: usize| B256::from_slice(&context[32 * i..32 * (i + 1)]);
     assert_eq!(manifest.id(), word(2));
-    let blobs = include_bytes!("data/pair/blob.bin").to_vec();
-    let encoded = manifest.abi_encode();
-    let kzg = kzg_witness(&encoded, word(1).0, &blobs).unwrap();
-    assert_eq!(blob_hashes(&kzg), context[96..160]);
-    let input = DaInput {
-        manifest: encoded,
-        blob_hashes: blob_hashes(&kzg),
-        settlement_instance: word(1).0,
-        block_id_domain: vector().block_domain.0,
-        blobs,
-        kzg,
-    };
+    let input = input_of(&manifest, include_bytes!("data/pair/blob.bin"));
+    assert_eq!(input.blob_hashes, context[96..160]);
     let public = verify(&input).unwrap();
     assert_eq!(public.blobCount, 2);
     assert_eq!((public.startHeight, public.endHeight), (1, 2));
     assert_eq!(public.batch, word(2));
-    assert_eq!(public.authListCommitment, manifest.authListCommitment);
-    assert_eq!(public.sourceProtocolProfile, source_profile());
+    assert_eq!(public.authListCommitment, manifest.auth_list_commitment);
+    assert_eq!(public.scheduleCommitment, schedule_commitment());
 
     // The hashes, the blobs and the openings are bound to their positions.
     let swap = |bytes: &mut Vec<u8>| {
@@ -272,7 +305,7 @@ fn two_blob_batch() {
     // The host side rejects blobs that are not the Manifest's.
     let mut other = input.blobs.clone();
     swap(&mut other);
-    assert!(kzg_witness(&input.manifest, word(1).0, &other).is_err());
+    assert!(kzg_witness(&input.manifest, &other).is_err());
 }
 
 #[test]
@@ -304,28 +337,22 @@ fn rejects_wrong_kzg() {
     assert!(verify(&changed).is_err());
 }
 
-/// The measuring Batch made from the two-blob vector verifies, with other
-/// commitments than the vector's.
+/// The challenge of a blob depends on the Batch, the position, the versioned
+/// hash and every byte of the blob.
 #[test]
-fn dense_batch_verifies() {
-    let manifest: Manifest = serde_json::from_str(include_str!("data/pair/manifest.json")).unwrap();
-    let context = &include_bytes!("data/pair/public.bin")[..164];
-    let instance: [u8; 32] = context[32..64].try_into().unwrap();
-    let blobs = include_bytes!("data/pair/blob.bin").to_vec();
-    let encoded = manifest.abi_encode();
-    let kzg = kzg_witness(&encoded, instance, &blobs).unwrap();
-    let input = DaInput {
-        manifest: encoded,
-        blob_hashes: blob_hashes(&kzg),
-        settlement_instance: instance,
-        block_id_domain: vector().block_domain.0,
-        blobs,
-        kzg,
+fn opening_binds_its_transcript() {
+    let v = vector();
+    let blob: &[u8; 131072] = include_bytes!("data/blob.bin");
+    let domain = metis_da::fr::Domain::new();
+    let open = |batch: B256, index: u32, blob: &[u8; 131072], hash: B256| {
+        metis_da::open(batch, index, blob, hash, &domain)
     };
-    let dense = metis_da::dense_batch(&input).unwrap();
-    let public = verify(&dense).unwrap();
-    assert_ne!(public.batch, manifest.id());
-    assert_ne!(public.replay, manifest.replayCommitment);
-    assert_eq!(public.blobCount, 2);
-    assert_eq!(public.lastBlockId, manifest.lastBlockId);
+    let base = open(v.batch, 0, blob, v.hashes[0]);
+    assert_eq!(base, open(v.batch, 0, blob, v.hashes[0]));
+    assert_ne!(base.0, open(B256::repeat_byte(1), 0, blob, v.hashes[0]).0);
+    assert_ne!(base.0, open(v.batch, 1, blob, v.hashes[0]).0);
+    assert_ne!(base.0, open(v.batch, 0, blob, B256::repeat_byte(1)).0);
+    let mut other = Box::new(*blob);
+    other[131071] ^= 1;
+    assert_ne!(base.0, open(v.batch, 0, &other, v.hashes[0]).0);
 }

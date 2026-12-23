@@ -4,11 +4,13 @@
 //! execution or candidate header and `h.history.json` where the height needs
 //! one. The range inputs carry the unsigned `ReplayInputs` of each record,
 //! as a Batch's blobs do.
-use crate::{HeightInput, L1Source, OutboxState, ParentInput, RollupConfig, Start};
+use crate::{
+    HeightInput, L1Source, OutboxState, ParentInput, RollupConfig, ScheduleWitness, Start,
+};
 use alloy_primitives::B256;
 use alloy_rlp::Header;
 use anyhow::{Context, Result};
-use metis_execution_stf::replay::RangeReplay;
+use metis_execution_stf::replay::{GenesisIdentity, RangeReplay};
 use metis_protocol::{
     l1::Authority,
     normal::{Head, ReplayInputs, ReplayRecord, WitnessSections},
@@ -62,11 +64,22 @@ impl Archive {
         Ok(RollupConfig {
             instance: hash("Instance")?,
             chain_id: manifest["ChainID"].as_u64().context("ChainID")?,
-            execution_profile: hash("ExecutionProfileID")?,
-            upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
             execution_genesis: 0,
             outbox: None,
             authority: self.authority()?,
+        })
+    }
+
+    /// The archive network's schedule: its Genesis protocol version, with no
+    /// upgrade.
+    pub fn schedule(&self) -> Result<ScheduleWitness> {
+        let manifest = self.json("manifest.json")?;
+        let version = manifest["ProtocolVersion"]
+            .as_u64()
+            .context("ProtocolVersion")?;
+        Ok(ScheduleWitness {
+            initial: version.try_into()?,
+            upgrades: vec![],
         })
     }
 
@@ -99,9 +112,19 @@ impl Archive {
     /// after `parent` and the last History supplied on the way, which a
     /// resumed range must supply again while that source is pending.
     pub fn replay_to(&self, parent: u64) -> Result<(RangeReplay, Option<String>)> {
-        let mut replay = RangeReplay::from_genesis(
-            self.genesis_head()?,
-            serde_json::from_value(self.json("manifest.json")?)?,
+        let config = self.config()?;
+        let opened = self.schedule()?.open()?;
+        let schedule = opened.replay(config.instance)?;
+        let head = self.genesis_head()?;
+        let mut replay = RangeReplay::from_witness_genesis(
+            schedule,
+            head.block_id.into(),
+            head,
+            GenesisIdentity {
+                instance: config.instance,
+                chain_id: config.chain_id,
+                protocol_version: opened.version,
+            },
             None,
             self.authority()?,
             metis_protocol::l1::Finality::External,
@@ -118,10 +141,10 @@ impl Archive {
             let record = ReplayInputs::from_ssz_bytes(&input.record)
                 .map_err(|e| anyhow::anyhow!("record SSZ: {e:?}"))?;
             replay.advance_unsigned(
+                schedule,
                 record,
                 &input.witness,
                 &input.header,
-                &[],
                 &[],
                 history.as_ref(),
             )?;
@@ -167,6 +190,7 @@ impl Archive {
                 count: c.count,
             }),
             published: L1Source::from(parent_replay.published()),
+            published_auth_version: parent_replay.published_auth_version().into(),
             source_frontier: sections.native_frontier.to_vec(),
             origin_nodes: nodes,
         })))
@@ -176,7 +200,7 @@ impl Archive {
     pub fn height(&self, h: u64) -> Result<HeightInput> {
         let r = self.signed_record(h)?;
         let record = r.replay_inputs().as_ssz_bytes();
-        let header = match (r.header.kind, r.body.predicate) {
+        let header = match (r.header.kind, r.body.predicate()) {
             (1, _) => self.read(&format!("{h}.header.rlp"))?.to_vec(),
             (3, 2) => self.read(&format!("{h}.candidate-header.rlp"))?.to_vec(),
             _ => vec![],
@@ -186,7 +210,6 @@ impl Archive {
             witness: self.read(&format!("{h}.witness.rlp"))?.to_vec(),
             header,
             requests: vec![],
-            release_code: vec![],
             history: self
                 .json(&format!("{h}.history.json"))
                 .ok()

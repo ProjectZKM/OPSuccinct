@@ -1,13 +1,17 @@
-//! The proof configuration as the document Metis's `SetProofConfig` script
-//! reads: the program keys and rollup configuration hash of a `ProofConfig`,
-//! which names no verifier, and the rollup configuration that hash is of,
-//! field by field as `RollupConfig` and `L1Authority` of
-//! `SettlementRange.sol`.
+//! The proof configuration as the document the deployment script of
+//! `MetisZirenVerifier` reads (`contracts/metis-verifier`): the program keys
+//! and configuration hash the verifier pins, and the configuration that hash
+//! is of, field by field as `MetisConfig` and `L1Authority` of
+//! `MetisConfig.sol`.
 //!
 //! Integers are decimal strings, since an epoch can be `u64::MAX`. An absent
 //! value is zero with its flag false, as it is hashed.
-use crate::db::Commitments;
-use alloy_primitives::hex;
+//!
+//! Also the hashes Metis `L1Settlement` knows the configuration by, as
+//! `MetisConfig.sol` computes them.
+use crate::contracts::Programs;
+use alloy_primitives::{B256, hex, keccak256};
+use alloy_sol_types::SolValue;
 use metis_protocol::l1::Authority;
 use metis_range::{RollupConfig, authority_words};
 use serde_json::{Value, json};
@@ -50,44 +54,84 @@ fn authority(a: &Authority) -> Value {
 }
 
 /// The document of the configuration requests are made under.
-pub fn document(c: &Commitments, r: &RollupConfig) -> Value {
-    let successor = r.outbox.and_then(|o| o.successor);
+pub fn document(p: &Programs, r: &RollupConfig) -> Value {
     json!({
-        "proofConfig": {
-            "aggregationVkey": c.aggregation_vkey,
-            "rangeVkeyCommitment": c.range_vkey,
-            "daVkeyCommitment": c.da_vkey,
-            "signatureVkeyCommitment": c.signature_vkey,
-            "rollupConfigHash": c.rollup_config_hash,
+        "programs": {
+            "aggregationVkey": p.aggregation_vkey,
+            "rangeVkeyCommitment": p.range_vkey,
+            "daVkeyCommitment": p.da_vkey,
+            "signatureVkeyCommitment": p.signature_vkey,
+            "configHash": p.config_hash,
         },
-        "rollupConfig": {
-            "instance": r.instance,
+        "config": {
             "chainId": r.chain_id.to_string(),
-            "executionProfile": r.execution_profile,
-            "hubUpgrades": [r.upgrades[0].to_string(), r.upgrades[1].to_string()],
             "executionGenesis": r.execution_genesis.to_string(),
-            "hasOutbox": r.outbox.is_some(),
-            "outboxInitial": r.outbox.map(|o| o.initial).unwrap_or_default(),
-            "hasSuccessor": successor.is_some(),
-            "successorActivationE": successor.map(|s| s.0).unwrap_or_default().to_string(),
-            "successorDomain": successor.map(|s| s.1).unwrap_or_default(),
             "authority": authority(&r.authority),
         },
     })
+}
+
+/// DA codec version of `L1Settlement`, which the DA program decodes.
+pub const DA_CODEC_VERSION: u32 = 1;
+
+/// `childProgramsCommitment` of `MetisConfig.sol`: the four words the
+/// aggregation guest commits after the settlement's public values.
+pub fn child_programs_commitment(p: &Programs) -> B256 {
+    keccak256(
+        (
+            keccak256("METIS_ZIREN_CHILD_PROGRAMS_V1"),
+            p.range_vkey,
+            p.da_vkey,
+            p.signature_vkey,
+            p.config_hash,
+        )
+            .abi_encode_params(),
+    )
+}
+
+/// Metis's `settlementProgramCommitment` of the programs verified by the
+/// Ziren verifier of `verifier_hash` (its `VERIFIER_HASH`): the `program`
+/// the settlement's owner approves the configuration with.
+pub fn program_commitment(p: &Programs, verifier_hash: B256) -> B256 {
+    keccak256(
+        (
+            keccak256("METIS_SETTLEMENT_PROGRAM_V1"),
+            p.aggregation_vkey,
+            child_programs_commitment(p),
+            verifier_hash,
+            keccak256("METIS_ZIREN_JOURNAL_V1"),
+        )
+            .abi_encode_params(),
+    )
+}
+
+/// Metis's `productionProofConfigHash`: the key of
+/// `L1Settlement.proofConfigs`, and `PROOF_CONFIG_HASH` of the service.
+pub fn proof_config_hash(protocol_version: u32, history_version: u32, program: B256) -> B256 {
+    keccak256(
+        (
+            keccak256("METIS_SETTLEMENT_PROFILE_CONFIG_V1"),
+            protocol_version,
+            DA_CODEC_VERSION,
+            keccak256("METIS_DA_BLOB_KZG_V1"),
+            keccak256("METIS_BLOB_ROOT_V1"),
+            history_version,
+            program,
+            keccak256("METIS_SETTLEMENT_PUBLIC_VALUES_V2"),
+        )
+            .abi_encode_params(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::inputs::rollup_config;
-    use alloy_primitives::{B256, b256};
-    use metis_range::Schedule;
+    use alloy_primitives::b256;
 
     const MANIFEST: &str = r#"{
         "Instance": "0x1111111111111111111111111111111111111111111111111111111111111111",
-        "ChainID": 1088,
-        "ExecutionProfileID": "0x2222222222222222222222222222222222222222222222222222222222222222",
-        "HubUpgrades": [5, 9]
+        "ChainID": 1088
     }"#;
 
     const AUTHORITY: &str = r#"{
@@ -120,31 +164,48 @@ mod tests {
         }
     }"#;
 
-    /// The document of the configuration whose hash `SettlementRange.sol`
-    /// and the range program pin, as Metis's `SetProofConfig` test reads it.
-    #[test]
-    fn document_of_the_vector_configuration() {
-        let rollup = rollup_config(
-            MANIFEST,
-            AUTHORITY,
-            7,
-            Some(Schedule {
-                initial: B256::repeat_byte(0x33),
-                successor: Some((20, B256::repeat_byte(0x44))),
-            }),
-        )
-        .unwrap();
-        let hash = b256!("f2607cd802b99cfe51f6a44954709f0ad32c48c9f141f70b2636692f12931f6c");
-        assert_eq!(rollup.hash(), hash);
-        let commitments = Commitments {
+    const CONFIG_HASH: B256 =
+        b256!("087cb237ebc7e7d7acd081e0d659c14c97573d9cb985f2998bbf0fc55c877c9d");
+
+    fn programs() -> Programs {
+        Programs {
+            aggregation_vkey: B256::repeat_byte(0xa1),
+            range_vkey: B256::repeat_byte(0xa2),
             da_vkey: B256::repeat_byte(0xa3),
             signature_vkey: B256::repeat_byte(0xa4),
-            range_vkey: B256::repeat_byte(0xa2),
-            aggregation_vkey: B256::repeat_byte(0xa1),
-            rollup_config_hash: hash,
-        };
+            config_hash: CONFIG_HASH,
+        }
+    }
+
+    /// The document of the configuration whose hash `MetisConfig.sol` and
+    /// the range program pin, as the deployment script's test reads it. The
+    /// Outbox domain is not part of it.
+    #[test]
+    fn document_of_the_vector_configuration() {
+        let rollup = rollup_config(MANIFEST, AUTHORITY, 7, Some(B256::repeat_byte(0x33))).unwrap();
+        assert_eq!(rollup.hash(), CONFIG_HASH);
         let expected: Value =
             serde_json::from_str(include_str!("../tests/data/proof-config.json")).unwrap();
-        assert_eq!(document(&commitments, &rollup), expected);
+        assert_eq!(document(&programs(), &rollup), expected);
+    }
+
+    /// The hashes of `testProofConfigHashVectors` of `MetisZirenVerifier`,
+    /// computed with `cast` from the words.
+    #[test]
+    fn proof_config_hash_vectors() {
+        let p = programs();
+        assert_eq!(
+            child_programs_commitment(&p),
+            b256!("13c5a26d70dde19c0899dbcd2f2a1f9c3210fce654f85f9cf27ce9a96e86bcc2")
+        );
+        let program = program_commitment(&p, B256::repeat_byte(0xa5));
+        assert_eq!(
+            program,
+            b256!("f96425438547bc55023a492ee631ed5e51a19631ebd2762ecd7a02186b42079a")
+        );
+        assert_eq!(
+            proof_config_hash(3, 2, program),
+            b256!("d6b4cd8b5cdcf4a9eff5aaba4538a514bec1bc5415b61eab705d9ad57d1022d3")
+        );
     }
 }

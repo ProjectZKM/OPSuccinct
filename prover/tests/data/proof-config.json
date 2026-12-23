@@ -1,22 +1,14 @@
 {
-  "proofConfig": {
+  "programs": {
     "aggregationVkey": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
     "rangeVkeyCommitment": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
     "daVkeyCommitment": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
     "signatureVkeyCommitment": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
-    "rollupConfigHash": "0xf2607cd802b99cfe51f6a44954709f0ad32c48c9f141f70b2636692f12931f6c"
+    "configHash": "0x087cb237ebc7e7d7acd081e0d659c14c97573d9cb985f2998bbf0fc55c877c9d"
   },
-  "rollupConfig": {
-    "instance": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "config": {
     "chainId": "1088",
-    "executionProfile": "0x2222222222222222222222222222222222222222222222222222222222222222",
-    "hubUpgrades": ["5", "9"],
     "executionGenesis": "7",
-    "hasOutbox": true,
-    "outboxInitial": "0x3333333333333333333333333333333333333333333333333333333333333333",
-    "hasSuccessor": true,
-    "successorActivationE": "20",
-    "successorDomain": "0x4444444444444444444444444444444444444444444444444444444444444444",
     "authority": {
       "preset": "1",
       "chainId": "754157",

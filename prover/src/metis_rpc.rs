@@ -45,6 +45,8 @@ pub struct ReplayInput {
     pub history: Option<String>,
     /// The L1 source published as of this height.
     pub published: L1Source,
+    /// The authentication version the state of this height holds it under.
+    pub published_auth_version: B256,
     /// History of the successor this height's record plans, while no NORMAL
     /// has published it.
     pub pending_history: Option<String>,
@@ -94,6 +96,7 @@ struct RawSource {
     /// Quantities on the wire; `L1Source` holds big-endian bytes.
     base_fee: U256,
     blob_fee: U256,
+    authentication_version: B256,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +131,7 @@ impl TryFrom<RawInput> for ReplayInput {
             header: raw.header.map(|h| h.to_vec()),
             candidate_header: raw.candidate_header.map(|h| h.to_vec()),
             history: raw.history.map(|h| bare(h.get())).transpose()?,
+            published_auth_version: p.authentication_version,
             published: L1Source {
                 finalized: p.finalized,
                 fork_version: p.fork_version.as_ref().try_into().context("fork version")?,
@@ -325,6 +329,7 @@ mod tests {
                 "state": format!("{:#x}", B256::repeat_byte(8)),
                 "time": "0x7",
                 "baseFee": "0x3b9aca00",
+                "authenticationVersion": "0x0000000000000000000000000000000000000000000000000000000000000001",
                 "blobFee": "0x0",
                 "input": "0xabcdef",
             },
@@ -418,7 +423,7 @@ mod tests {
         assert!(!parent.origin_nodes[0].is_empty());
 
         // The SSZ result header is fixed-size; the execution header is RLP.
-        assert_eq!(parent.header.len(), 177);
+        assert_eq!(parent.header.len(), 185);
         assert_eq!(parent.execution_header[0], 0xf9);
 
         // The previous protocol's shape, without the two headers.

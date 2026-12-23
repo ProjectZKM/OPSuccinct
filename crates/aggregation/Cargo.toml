@@ -8,9 +8,10 @@ repository = { workspace = true }
 
 [dependencies]
 metis-da = { path = "../da" }
+metis-da-blob = { workspace = true }
+metis-protocol = { workspace = true }
 alloy-primitives = { version = "1", default-features = false }
 alloy-sol-types = { version = "1", default-features = false }
-alloy-trie = { version = "0.9", default-features = false }
 serde = { workspace = true }
 sha2 = "0.10"
 anyhow = { workspace = true }
@@ -19,14 +20,10 @@ alloy-rlp = { version = "0.3", optional = true }
 
 [features]
 # Build history witnesses from Ethereum node responses (host side only).
-witness = ["dep:serde_json", "dep:alloy-rlp", "alloy-trie/std"]
-# `aggregate_proofs`, which leaves the publication of the Batches unchecked:
-# for tests only, never for a guest.
-unpublished = []
+witness = ["dep:serde_json", "dep:alloy-rlp"]
 
 [dev-dependencies]
-metis-aggregation = { path = ".", features = ["witness", "unpublished"] }
-metis-da-blob = { workspace = true }
+metis-aggregation = { path = ".", features = ["witness"] }
 metis-protocol = { workspace = true }
 serde_json = { workspace = true }
 ethereum_ssz = "0.10"

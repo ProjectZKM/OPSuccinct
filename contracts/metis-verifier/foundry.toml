@@ -1,0 +1,14 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+solc_version = "0.8.30"
+optimizer = true
+optimizer_runs = 200
+evm_version = "prague"
+fs_permissions = [{ access = "read", path = "./" }, { access = "read", path = "../../prover/tests/data" }]
+remappings = [
+  "@zkm-contracts/=../lib/zkm-contracts/contracts/src/",
+  "forge-std/=../lib/zkm-contracts/contracts/lib/forge-std/src/",
+]
+allow_paths = ["../lib/zkm-contracts"]

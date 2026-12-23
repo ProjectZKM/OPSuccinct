@@ -5,11 +5,8 @@
 //! and reports the cycle count. An optional first Gloas slot of that L1
 //! (at least 1) puts the facts from it on under Gloas.
 //!
-//! Every Batch has `blobs` blobs (default 6), all published: its
-//! `publishedBitmap` is full, in a settlement storage of `slots` other slots
-//! (default 1000) in a state of `accounts` other accounts (default 1000);
-//! these three follow the first Gloas slot on the command line
-//! (`18446744073709551615` for none).
+//! Every Batch has `blobs` blobs (default 6), which follows the first Gloas
+//! slot on the command line (`18446744073709551615` for none).
 //!
 //! A Batch has one DA proof, one signature proof and `ranges` range proofs.
 //! Sub-proofs are not verified (deferred proof verification is off), so this
@@ -21,15 +18,16 @@
 //!     guest/aggregation/target/mipsel-zkm-zkvm-elf/release/metis-aggregation-program 2 4 400
 //! ```
 use alloy_primitives::{B256, keccak256};
-use alloy_sol_types::{SolType, SolValue};
+use alloy_sol_types::SolValue;
 use metis_aggregation::{
-    AggregationInput, OutboxCheckpoint, RangePublicValues, SettlementPublicValues,
-    SignatureJournal, StateAnchor, aggregate, auth_init, history_facts_digest,
-    publication::full_bitmap,
-    replay_init,
-    witness::{SyntheticL1, SyntheticSettlement},
+    AggregationInput, OutboxCheckpoint, RangePublicValues, SignatureJournal, StateAnchor,
+    aggregate, history_facts_digest, witness::SyntheticL1,
 };
-use metis_da::{BLOB_CAPACITY, DaPublicValues, Manifest};
+use metis_da::DaPublicValues;
+use metis_protocol::{
+    ProtocolVersion, proof_artifact::initial_replay_commitment,
+    signature_batch::initial_auth_list_commitment,
+};
 use zkm_core_executor::{Executor, Program, ZKMContext};
 use zkm_pcs::ZKMCoreOpts;
 
@@ -54,59 +52,25 @@ fn anchor(height: u64) -> StateAnchor {
     }
 }
 
-/// Settlement state sizes: blobs per Batch, other storage slots, other accounts.
-struct State {
-    blobs: u32,
-    slots: usize,
-    accounts: usize,
-}
-
 /// Heights per Batch.
 const SIZE: u64 = 30;
 
-fn manifest(b: u64, blobs: u32) -> Manifest {
-    let (start, end) = (1 + b * SIZE, (b + 1) * SIZE);
-    Manifest {
-        networkInstanceId: h("network", 0),
-        daCodecVersion: 1,
-        authListCommitment: h("auth", start),
-        startHeight: start,
-        endHeight: end,
-        parentBlockId: h("block", start - 1),
-        lastBlockId: h("block", end),
-        replayCommitment: h("replay", start),
-        // The last blob is partly used.
-        encodedLength: u64::from(blobs) * BLOB_CAPACITY as u64 - 5,
-        blobHashesRoot: h("blobs", start),
-    }
-}
+/// Protocol version of the settlement.
+const VERSION: u32 = 1;
 
-/// `batches` Batches of `SIZE` heights, each split into `ranges` range proofs.
-/// The history checkpoint is the last of `l1_blocks` L1 blocks, and `gloas`
-/// the first Gloas slot. Every Batch has `state.blobs` blobs published in
-/// full, among `state.slots` other storage slots and `state.accounts` other
-/// accounts.
-fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -> AggregationInput {
-    let settlement = alloy_primitives::Address::repeat_byte(0x5e);
-    let full = full_bitmap(state.blobs).expect("1 to 256 blobs");
-    let published = SyntheticSettlement::new(
-        settlement,
-        (0..batches)
-            .map(|b| (manifest(b, state.blobs).id(), full))
-            .collect(),
-        state.slots,
-        state.accounts,
-    );
-    let (state_root, publications) = published.witness(&(0..batches as usize).collect::<Vec<_>>());
+/// `batches` Batches of `SIZE` heights and `blobs` blobs, each split into
+/// `ranges` range proofs. The history checkpoint is the last of `l1_blocks`
+/// L1 blocks, and `gloas` the first Gloas slot.
+fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, blobs: u32) -> AggregationInput {
     let mut input = AggregationInput {
         da_vkey: [1; 8],
         signature_vkey: [3; 8],
         range_vkey: [2; 8],
-        settlement: settlement.into(),
-        publications,
+        instance: h("instance", 0).0,
+        proof_config_hash: h("proof config", 0).0,
         ..Default::default()
     };
-    let l1 = SyntheticL1::with_state(l1_blocks, gloas, &[], state_root);
+    let l1 = SyntheticL1::with_gloas(l1_blocks, gloas);
 
     // Every range starts from the source of slot 0 and switches to its own,
     // the sources spread over the L1 blocks below the checkpoint.
@@ -116,39 +80,42 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -
         let (start, end) = (1 + b * SIZE, (b + 1) * SIZE);
         let da = DaPublicValues {
             network: h("network", 0),
-            instance: h("instance", 0),
-            sourceProtocolProfile: h("source", 0),
+            scheduleCommitment: h("schedule", 0),
+            protocolVersion: VERSION,
             daCodecVersion: 1,
-            blockIdDomain: h("domain", 0),
-            batch: manifest(b, state.blobs).id(),
+            batch: h("batch", start),
             startHeight: start,
             endHeight: end,
+            startExecutionTime: 1000 + 2 * start,
+            endExecutionTime: 1000 + 2 * end,
             parentBlockId: h("block", start - 1),
             lastBlockId: h("block", end),
             replay: h("replay", start),
             authListCommitment: h("auth", start),
-            blobCount: state.blobs,
+            blobCount: blobs,
         };
         input.signatures.push(
             SignatureJournal {
                 network: da.network,
-                source_profile: da.sourceProtocolProfile,
-                signature_profile: h("signature profile", 0),
+                protocol_version: VERSION,
+                signature_proof_version: 1,
                 start_height: start,
                 end_height: end,
                 parent_block_id: da.parentBlockId,
                 last_block_id: da.lastBlockId,
                 auth_list_commitment: da.authListCommitment,
+                schedule_commitment: da.scheduleCommitment,
             }
             .encode(),
         );
+
         // The replay accumulator and the obligations commitment run from the
         // Batch's start values to the ones its Manifest commits.
         let mut before = (
-            replay_init(da.network, start, end, da.parentBlockId),
-            auth_init(
+            initial_replay_commitment(da.network, start, end, da.parentBlockId),
+            initial_auth_list_commitment(
                 da.network,
-                da.sourceProtocolProfile,
+                ProtocolVersion(VERSION),
                 start,
                 end,
                 da.parentBlockId,
@@ -168,10 +135,10 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, state: &State) -
             input.ranges.push(
                 RangePublicValues {
                     network: da.network,
-                    instance: da.instance,
-                    profile: h("profile", 0),
+                    scheduleCommitment: da.scheduleCommitment,
+                    protocolVersion: VERSION,
                     batch: da.batch,
-                    rollupConfigHash: h("rollup", 0),
+                    configHash: h("config", 0),
                     startHeight: s,
                     endHeight: e,
                     accumulatorBefore: before.0,
@@ -212,22 +179,11 @@ fn main() -> anyhow::Result<()> {
         l1_blocks >= batches * ranges + 2,
         "an L1 block per range proof, and two more"
     );
-    let state = State {
-        blobs: args.next().map_or(Ok(6), |a| a.parse())?,
-        slots: args.next().map_or(Ok(1000), |a| a.parse())?,
-        accounts: args.next().map_or(Ok(1000), |a| a.parse())?,
-    };
-    anyhow::ensure!((1..=133).contains(&state.blobs), "1 <= blobs <= 133");
+    let blobs: u32 = args.next().map_or(Ok(6), |a| a.parse())?;
+    anyhow::ensure!((1..=256).contains(&blobs), "1 <= blobs <= 256");
     let elf = std::fs::read(&elf_path)?;
 
-    let input = input(batches, ranges, l1_blocks, gloas, &state);
-    let nodes = |proof: &Vec<Vec<u8>>| proof.len();
-    let p = &input.publications;
-    println!(
-        "publications: account proof of {} nodes; per Batch one storage proof of {} nodes",
-        nodes(&p.account_proof),
-        nodes(&p.bitmaps[0]),
-    );
+    let input = input(batches, ranges, l1_blocks, gloas, blobs);
     let expected = aggregate(&input, |_, _| {})?;
 
     let context = ZKMContext::builder()
@@ -238,10 +194,8 @@ fn main() -> anyhow::Result<()> {
     executor.write_vecs(&[bincode::serialize(&input)?]);
     executor.run_fast()?;
 
-    let committed =
-        <SettlementPublicValues as SolType>::abi_decode(&executor.state.public_values_stream)?;
     anyhow::ensure!(
-        committed == expected,
+        executor.state.public_values_stream == expected.encode(),
         "guest public values differ from metis_aggregation::aggregate"
     );
     println!(
@@ -266,23 +220,18 @@ mod tests {
     /// natively: one DA and one signature proof per Batch, then the ranges.
     #[test]
     fn synthetic_settlement_aggregates_natively() {
-        let state = State {
-            blobs: 6,
-            slots: 50,
-            accounts: 50,
-        };
         for gloas in [u64::MAX, 5] {
-            let input = input(2, 3, 20, gloas, &state);
+            let input = input(2, 3, 20, gloas, 6);
             assert_eq!(
                 (input.da.len(), input.signatures.len(), input.ranges.len()),
                 (2, 2, 6)
             );
-            assert_eq!(input.publications.bitmaps.len(), 2);
             let mut verified = Vec::new();
-            let values = aggregate(&input, |vkey, _| verified.push(vkey[0])).unwrap();
+            let out = aggregate(&input, |vkey, _| verified.push(vkey[0])).unwrap();
             assert_eq!(verified, [1, 1, 3, 3, 2, 2, 2, 2, 2, 2]);
-            assert_eq!(values.parent, anchor(0));
-            assert_eq!(values.post, anchor(60));
+            assert_eq!(out.values.parent, anchor(0));
+            assert_eq!(out.values.post, anchor(60));
+            assert_eq!(out.encode().len(), 32 * 32);
         }
     }
 }

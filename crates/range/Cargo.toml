@@ -10,6 +10,7 @@ repository = { workspace = true }
 metis-aggregation = { path = "../aggregation" }
 metis-execution-stf = { workspace = true }
 metis-protocol = { workspace = true }
+metis-schedule = { path = "../schedule" }
 alloy-primitives = { version = "1", default-features = false, features = ["serde"] }
 alloy-sol-types = { version = "1", default-features = false }
 ethereum_ssz = "0.10"
@@ -26,7 +27,7 @@ archive = ["dep:flate2", "dep:tar", "dep:alloy-rlp"]
 
 [dev-dependencies]
 metis-range = { path = ".", features = ["archive"] }
-metis-aggregation = { path = "../aggregation", features = ["witness", "unpublished"] }
+metis-aggregation = { path = "../aggregation", features = ["witness"] }
 metis-da-blob = { workspace = true }
 metis-da = { path = "../da" }
 metis-signature = { path = "../signature" }

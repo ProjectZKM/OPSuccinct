@@ -71,8 +71,7 @@ fn input(archive_path: &std::path::Path, parent: u64, last: u64) -> anyhow::Resu
     };
     Ok(RangeInput {
         config: archive.config()?,
-        settlement_instance: B256::repeat_byte(0x11),
-        settlement_profile: B256::repeat_byte(0x22),
+        schedule: archive.schedule()?,
         batch: B256::repeat_byte(0xba),
         accumulator_before: B256::repeat_byte(0xac),
         auth_before: B256::repeat_byte(0xab),

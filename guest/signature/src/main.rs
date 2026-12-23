@@ -2,7 +2,8 @@
 //!
 //! Input (`ZKMStdin`): `write(&SignatureInput)`.
 //!
-//! Output: the 208-byte journal of the Batch, committed raw.
+//! Output: the 184 bytes of the Batch (`metis_signature::JOURNAL_BYTES`),
+//! committed raw.
 #![no_main]
 zkm_zkvm::entrypoint!(main);
 

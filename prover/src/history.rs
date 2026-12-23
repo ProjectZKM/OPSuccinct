@@ -57,6 +57,17 @@ fn number(block: &Value) -> Result<u64> {
     Ok(u64::from_str_radix(digits, 16)?)
 }
 
+/// The registry's network, instance and History version: with a finalized
+/// block, what a checkpoint ID is of.
+pub async fn identity(l1: &DynProvider, registry: Address) -> Result<(B256, B256, u32)> {
+    let registry = IHistoryRegistry::new(registry, l1);
+    Ok((
+        registry.network().call().await?,
+        registry.instance().call().await?,
+        registry.historyVersion().call().await?,
+    ))
+}
+
 /// Build the witness of `facts`, the merged encoded facts of a settlement in
 /// ascending order, under `checkpoint`. `gloas_slot` is the first Gloas slot
 /// of L1 (`metis_range::gloas_slot`).
@@ -69,11 +80,7 @@ pub async fn witness(
     gloas_slot: u64,
 ) -> Result<HistoryWitness> {
     let registry = IHistoryRegistry::new(registry, l1);
-    let (network, instance, profile) = (
-        registry.network().call().await?,
-        registry.instance().call().await?,
-        registry.historyProfile().call().await?,
-    );
+    let (network, instance, version) = identity(l1, *registry.address()).await?;
 
     // The finalized block of the checkpoint: its light-client header holds
     // the branch from an executed block's hash to the block body.
@@ -89,7 +96,7 @@ pub async fn witness(
         &bootstrap["data"]["header"],
         network,
         instance,
-        profile,
+        version,
         checkpoint.epoch,
         gloas_slot,
     )
@@ -102,7 +109,7 @@ pub async fn witness(
             finalized.header.slot,
             finalized.header.root(),
             finalized.header.state_root.into(),
-            profile,
+            version,
         ) == checkpoint.id,
         "Beacon block at slot {slot} is not the registered checkpoint {}",
         checkpoint.id

@@ -11,11 +11,11 @@ in-memory state.
 >
 > - It needs a Metis whose `L1Settlement` and node have the interface under
 >   [What it needs from Metis](#what-it-needs-from-metis).
-> - One Batch has been settled against this interface of the settlement, on
->   a devnet and in [shrink mode](e2e.md#settled-in-two-transactions), and
->   none with Groth16: the Groth16 settlements recorded in
->   [docs/e2e.md](e2e.md) were sent against an earlier one. What is tested
->   is listed under [Tests](#tests).
+> - No `acceptRange` has been sent on a network against this interface of
+>   the settlement. The settlements recorded in [docs/e2e.md](e2e.md) were
+>   sent against earlier ones, the last of them in
+>   [shrink mode](e2e.md#settled-in-two-transactions). What is tested is
+>   listed under [Tests](#tests).
 > - L1 is scanned only up to the `safe` (or `finalized`) block; there is no
 >   reorg rollback.
 > - A node that recovered a height from DA cannot serve the signature proof
@@ -24,12 +24,14 @@ in-memory state.
 ## What it needs from Metis
 
 - **The settlement.** `L1Settlement` with
-  `acceptRange(SettlementClaim, bytes)` and one proof configuration
-  (`proofConfig`). The claim is the IDs of the Batches in
-  height order, the replay commitment, the history checkpoint and the post
-  anchor. [Settlement proof](settlement.md#acceptance) describes what the
-  contract checks and how it builds the 13 public values
-  (`proofPublicValues`) the aggregation guest commits.
+  `acceptRange(proofConfigHash, SettlementClaim, bytes)` and an enabled
+  proof configuration whose verifier is a
+  [`MetisZirenVerifier`](../contracts/metis-verifier/) of the service's
+  programs. The claim is the IDs of the Batches in height order, their range
+  of heights and execution times, the replay commitment, the history
+  checkpoint and the post anchor. [Settlement proof](settlement.md#acceptance)
+  describes what the contract checks and how it builds the public values the
+  aggregation guest commits.
 - **The node.** A Metis node with the replay RPC: `metis_getReplayInput`,
   `metis_getReplayWitness`, `metis_getReplayParent`, `metis_getReplayConfig`.
   - A range proof that does not start at Genesis resumes from two openings
@@ -43,8 +45,10 @@ in-memory state.
     that reason and, after `MAX_ATTEMPTS` failures, is not asked again.
     Point `METIS_RPC` at a node that installed the heights with their
     signatures.
-- **The Beacon node.** The history witness relies on it serving
-  `light_client/bootstrap` for the checkpoint's block root.
+- **The Beacon node.** The standard Beacon API with the light-client
+  endpoints: `light_client/bootstrap` for the history witness and
+  `light_client/finality_update` for registering checkpoints. No debug
+  endpoint and no historical state is read.
 
 ## Loop
 
@@ -52,45 +56,47 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
 [lock](#one-service-per-settlement):
 
 1. **Index L1** (`prover/src/l1.rs`): `BatchRegistered(batchID, manifest)`,
-   `DAPublished(batchID, offset, count)` and `HistoryRegistry`
+   `DAPublished(batchID, groupIndex)` and `HistoryRegistry`
    `CheckpointRegistered`, up to `L1_BLOCK_TAG`. A publication is the blob
-   transaction that emitted `DAPublished`: its blobs are the Batch's at
-   positions `offset..offset + count`, and their versioned hashes are read
+   transaction that emitted `DAPublished`: its blobs are the Batch's from
+   position `6 × groupIndex` on, and their versioned hashes are read
    from the transaction (`eth_getTransactionByHash`).
 2. **Read the Accepted cursor** (`currentAnchor()`) and cancel requests it
    has settled.
 3. **Plan the frontier**: registered Batches contiguous from the cursor
    (`startHeight`, `parentBlockId`) whose blob positions are all published,
    that is whose `publishedBitmap` is `(1 << N) - 1` for the
-   `N = ceil(encodedLength / 126976)` blobs of the Manifest, fewest blobs
+   `N = ceil(encodedLength / 130048)` blobs of the Manifest, fewest blobs
    first, at most `MAX_SETTLEMENT_BATCHES` and together at most
-   `MAX_SETTLEMENT_HEIGHTS` consensus heights from the cursor. The
-   settlement checks only that a Batch is registered; that every position is
-   published is checked here and by the proof.
+   `MAX_SETTLEMENT_HEIGHTS` consensus heights from the cursor. The frontier
+   stops before a Batch whose execution times the settlement gives another
+   protocol version than the proof configuration's
+   ([protocol versions](#protocol-versions)). The settlement checks only
+   that a Batch is registered; that every position is published is checked
+   here and by the proof.
 4. **Ask for proofs**: per frontier Batch one DA proof, one signature proof
    and range proofs of at most `RANGE_PROOF_HEIGHTS` heights over it.
 5. **Ask for an aggregation** once `MIN_SETTLEMENT_BATCHES` leading Batches
    have all their proofs, or `MAX_SETTLEMENT_DELAY` seconds after the proofs
    of the first of them were complete, or at once when the group ends at a
-   profile change and cannot grow. It names the latest registered
-   checkpoint, or `HISTORY_CHECKPOINT_ID` if that is set. It waits while that checkpoint is
-   older than the newest L1 source the range proofs used, or than the
-   publication that completed the bitmap of one of the Batches: the proof
-   reads the bitmaps in the state the checkpoint proves, its own block's
-   before Gloas and the block below it from Gloas on. A group ends where the
-   source protocol profile changes; the profile of a Batch is the one its DA
-   proof commits.
+   Batch of another protocol version and cannot grow. It names the latest
+   registered checkpoint, or `HISTORY_CHECKPOINT_ID` if that is set. While
+   that checkpoint is older than the newest L1 source the range proofs used,
+   it registers a later one or waits for one
+   ([history checkpoints](#history-checkpoints)).
 6. **Prove** queued requests while fewer than `MAX_CONCURRENT_PROOFS` run,
    aggregations first. Each input is first checked natively (DA check,
    signature verification, range replay, aggregation), so a bad Batch never
    reaches the prover.
 7. **Settle**: for the finished aggregation that starts at the cursor, the
-   service reads `proofPublicValues(claim)` from the settlement
-   and, with a real backend, requires them to be the bytes the proof
-   commits. Then `acceptRange(claim, proof)` is simulated and
-   sent. In mock mode the configuration's four values are not compared, and
-   the pair `(values, keccak256(values))` is first pinned on
-   `DevelopmentProofFixtures`, which is the settlement's verifier there.
+   service builds the public values the settlement will build, from the
+   claim and the settlement's state (its anchor, its schedule commitment and
+   the Batches' bitmaps), and with a real backend requires the proof to
+   commit them, followed by the four words of the configuration's verifier.
+   Then `acceptRange(proofConfigHash, claim, proof)` is simulated and
+   sent. In mock mode the pair `(values, keccak256(values))` is first pinned
+   on `DevelopmentProofFixtures`, which is the configuration's verifier
+   there.
    A sent `acceptRange` whose receipt has not come is waited for over the
    next passes, for 10 minutes. Then it is replaced: sent again under the
    same nonce, at fees an eighth higher or the current estimate if that is
@@ -123,9 +129,9 @@ was decides whether it counts:
   passes. They are kept in memory: a restart starts them over.
 - An aggregation is counted under its checkpoint, so a later checkpoint
   starts over.
-- Requests are planned, counted and started under the four program keys and
-  the rollup configuration hash, so upgrading a program retires the old rows
-  and their failure counts.
+- Requests are planned, counted and started under the four program keys,
+  the configuration hash and the proof configuration, so upgrading a
+  program retires the old rows and their failure counts.
 - An aggregation proof stored under another `AGGREGATION_PROOF_MODE` is
   cancelled when the service comes to send it, and asked for again.
 
@@ -140,17 +146,54 @@ the next one can start at once. One that was killed or crashed does not: its
 lock can be taken over once it has gone unrefreshed for 30 seconds, so start
 the next one that much later.
 
+### Protocol versions
+
+A service settles under one proof configuration (`PROOF_CONFIG_HASH`), and a
+proof configuration is of one protocol version. The service reads the
+settlement's schedule up to that version at start, checks it against the
+commitment the settlement holds for the version, and gives it to every
+guest.
+
+A Batch is of one version: the settlement registers it only if its first and
+last execution time have the same one. The frontier ends at the first Batch
+of another version. For the Batches from there on, run a service with that
+version's proof configuration, its own database and its own prover key: it
+settles nothing while
+the cursor is below its first Batch, and goes on from there once the
+service of the earlier version has settled the last Batch of its own.
+
+### History checkpoints
+
+An aggregation is proven under one registered checkpoint that is not older
+than the newest L1 source its range proofs used. When the latest registered
+one is older, the service registers a new one (`REGISTER_CHECKPOINTS`, on by
+default) the way Metis's `tools/genesis/register-checkpoint.mjs` does:
+
+1. It reads `light_client/finality_update` of the Beacon node: an attested
+   header, the finalized header and the branch between them.
+2. It looks for the L1 block whose parent Beacon root (EIP-4788) is the
+   attested header's root, scanning the Beacon roots contract by timestamp.
+   Until L1 holds that root, it waits.
+3. If the checkpoint is not registered yet, it sends
+   `registerFinalizedCheckpoint` from the prover's key. Registration is open
+   to anyone, so the key needs no role for it, only gas.
+
+Nothing is sent while a settlement or its `prepare` is on its way, and the
+registered checkpoint is used once the index has it, under `L1_BLOCK_TAG`.
+With `REGISTER_CHECKPOINTS=false` the service waits for a checkpoint someone
+else registers.
+
 ## Proofs of a settlement
 
 | Proof | Per | Input | Commits |
 | --- | --- | --- | --- |
-| DA | Batch | The settlement instance, the BlockID domain, `abi.encode(Manifest)`, the ordered blob versioned hashes, the blobs, a KZG commitment and proof per blob | The Batch, its heights and BlockIDs, its replay and obligations commitments, its blob count |
-| Signature | Batch | The 208-byte journal the Manifest gives, and per height the unsigned record, the keys, signatures and key-reveal sidecars of the node's signed record | The journal |
-| Range | at most `RANGE_PROOF_HEIGHTS` heights of a Batch | The unsigned records and Witnesses, the start (Genesis, or the parent's headers and openings), and the Batch's replay accumulator and obligations commitment before the range | Both anchors, both commitments before and after, the History Facts digest |
-| Aggregation | settlement | The public values of every sub-proof, the History Facts, the history witness and the publication witness. The sub-proofs are written in the order the guest verifies them: every DA proof, every signature proof, every range proof | The 13 settlement fields |
+| DA | Batch | The protocol schedule, `abi.encode(Manifest)`, the ordered blob versioned hashes, the blobs, a KZG commitment and proof per blob | The Batch, its heights, execution times and BlockIDs, its replay and obligations commitments, its blob count, the schedule commitment and protocol version |
+| Signature | Batch | The protocol schedule, the 152-byte journal the Manifest gives, and per height the unsigned record, the keys, signatures and key-reveal sidecars of the node's signed record | The journal and the schedule commitment |
+| Range | at most `RANGE_PROOF_HEIGHTS` heights of a Batch | The protocol schedule, the unsigned records and Witnesses, the start (Genesis, or the parent's headers and openings), and the Batch's replay accumulator and obligations commitment before the range | Both anchors, both commitments before and after, the History Facts digest, the configuration hash, the schedule commitment and protocol version |
+| Aggregation | settlement | The settlement instance, the proof configuration hash, the public values of every sub-proof, the History Facts and the history witness. The sub-proofs are written in the order the guest verifies them: every DA proof, every signature proof, every range proof | The 28 words of the settlement's public values, then the three key commitments and the configuration hash |
 
-The obligations commitment of a Batch starts at
-`auth_init(network, sourceProfile, startHeight, endHeight, parentBlockId)`;
+The obligations commitment of a Batch starts at Metis's
+`initial_auth_list_commitment(network, protocolVersion, startHeight, endHeight, parentBlockId)`;
 a range that starts inside a Batch takes the commitment after the earlier
 heights, folded from their records. The aggregation guest requires the chain
 of a Batch's range proofs to end at the Manifest's `authListCommitment`,
@@ -160,8 +203,8 @@ which the DA proof and the signature journal also commit.
 
 | Data | From |
 | --- | --- |
-| Batches, publications and their blob hashes, checkpoints, Accepted cursor, the proof configuration | L1 execution RPC (`L1_RPC`) |
-| Publication witness | `L1_RPC` `eth_getProof` of the settlement at the checkpoint's execution block, 100 storage keys per request (see [L1 node requirements](#l1-node-requirements)) |
+| Batches, publications and their blob hashes, checkpoints, Accepted cursor, the proof configuration and its verifier, the protocol schedule | L1 execution RPC (`L1_RPC`) |
+| A checkpoint to register | Beacon API `/eth/v1/beacon/light_client/finality_update`, and the Beacon roots contract through `L1_RPC` |
 | History witness | Beacon API and `L1_RPC`, see [Witness and cost](l1-anchor.md#witness-and-cost) |
 | Blobs | Beacon API (`L1_BEACON_RPC`) `/eth/v1/beacon/blobs/{root}`; every blob's KZG commitment is recomputed and must hash to the wanted versioned hash |
 | Signed and unsigned records, witnesses, execution headers, L1 History, published and pending L1 sources, parent openings, Genesis files | Metis node (`METIS_RPC`): `metis_getReplayInput`, `metis_getReplayWitness`, `metis_getReplayParent`, `metis_getReplayConfig` |
@@ -176,20 +219,8 @@ plans the same successor and has no History of its own. Everything taken
 from the node is checked by the programs, natively here and again in the
 guests.
 
-### L1 node requirements
-
-The publication witness is the settlement's account and
-`publishedBitmap[batchID]` of each Batch (the mapping at storage slot 10),
-proven at the checkpoint's execution block. That block is finalized and can
-be older than the state a default node keeps, so `L1_RPC` must be an archive
-node, or keep enough state history, or checkpoints must be registered often
-enough. reth answers `eth_getProof` only for the newest block by default
-(error 4444, `distance to target block exceeds maximum proof window`): start
-it with `--rpc.eth-proof-window` set to cover the oldest checkpoint a
-settlement may use.
-
-The service trusts neither witness: the aggregation check verifies every
-proof and every hash of them before a proof is asked for.
+The service does not trust the history witness: the aggregation check
+verifies every hash of it before a proof is asked for.
 
 ## Run
 
@@ -204,9 +235,10 @@ Before the first run:
   name it with `ZKM_GUEST_TOOLCHAIN` (the default is `zkm`).
 - Have a Postgres database. The service creates its tables.
 - Have the settlement authorize the sender (`L1Settlement.setProver`).
-- With a real backend, have the settlement accept a proof configuration of
-  the four ELFs you built
-  ([Changing the proof configuration](#changing-the-proof-configuration)).
+- Have the settlement's upgrade owner approve a proof configuration whose
+  verifier pins the four ELFs you built
+  ([Changing the proof configuration](#changing-the-proof-configuration)),
+  and give its hash as `PROOF_CONFIG_HASH`.
 
 ```sh
 guest/build.sh da && guest/build.sh signature && guest/build.sh range && guest/build.sh aggregation
@@ -237,6 +269,7 @@ Settings are environment variables, read from `.env` too, or flags
 | `L1_BEACON_RPC` | required | L1 Beacon REST API |
 | `METIS_RPC` | required | Metis node JSON-RPC with the replay RPC |
 | `SETTLEMENT_ADDRESS` | required | `L1Settlement` (the proxy) |
+| `PROOF_CONFIG_HASH` | required | The proof configuration to settle under: a key of `L1Settlement.proofConfigs` |
 | `PROVER_PRIVATE_KEY` | required | Key of an authorized prover, the sender of `acceptRange` |
 | `PIN_PRIVATE_KEY` | none | Required with `mock`: the key that pins proofs on `DevelopmentProofFixtures` (its deployer) |
 | `L1_START_BLOCK` | 0 | First L1 block to scan: the settlement's deployment block |
@@ -248,29 +281,37 @@ Settings are environment variables, read from `.env` too, or flags
 | `SPOOL_DIR` | none | Required with `spool` |
 | `NETWORK_PROOF_TIMEOUT_SECS` | no limit | Give up on one proof and ask again; every backend but `mock` |
 | `SHRINK_EXPORT_DIR` | none | Shrink mode: where to leave every shrink proof for the verifier build |
-| `SHRINK_VERIFIER` | `rangeVerifier` | Shrink mode: the shrink verifier, when `rangeVerifier` is a gateway |
+| `SHRINK_VERIFIER` | the adapter's `verifier()` | Shrink mode: the shrink verifier, when the adapter's Ziren verifier is a gateway |
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
-| `MAX_SETTLEMENT_BATCHES` | 64 | Most Batches per settlement, at most the settlement's `MAX_SETTLED_BATCHES` |
-| `MAX_SETTLEMENT_HEIGHTS` | 1024 | Most consensus heights one settlement advances, at most the settlement's `MAX_SETTLED_HEIGHTS` |
+| `MAX_SETTLEMENT_BATCHES` | 64 | Most Batches per settlement, at most the settlement's `MAX_BATCHES` |
+| `MAX_SETTLEMENT_HEIGHTS` | 1024 | Most consensus heights one settlement advances. The settlement sets no limit |
 | `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
 | `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
 | `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
 | `LOOP_INTERVAL` | 30 | Seconds between passes |
-| `EXECUTION_GENESIS` | 0 | Execution height of Metis Genesis, part of the rollup configuration |
+| `EXECUTION_GENESIS` | 0 | Execution height of Metis Genesis, part of the configuration hash |
 | `HISTORY_CHECKPOINT_ID` | the latest registered | The history checkpoint to settle under |
+| `REGISTER_CHECKPOINTS` | `true` | Register a finalized checkpoint when no registered one is late enough |
 
 The four ELFs are read from `DA_ELF`, `SIGNATURE_ELF`, `RANGE_ELF` and
 `AGGREGATION_ELF` (default: where `guest/build.sh` leaves them), in every
 mode. The service sets them up for their keys and logs, as `programs set
-up`, the range, DA and signature key commitments, the aggregation key and
-the rollup config hash. It then reads the settlement's configuration
-(`proofConfig`) and stops if it is withdrawn, or, with a real backend, if any
-of its five values differs: a proof under other programs would be rejected.
-It also reads the limits of one settlement, `MAX_SETTLED_BATCHES` and
-`MAX_SETTLED_HEIGHTS`, and stops if `MAX_SETTLEMENT_BATCHES` is more than the
-first or `MAX_SETTLEMENT_HEIGHTS` more than the second.
-Mock mode makes no proof and does not compare the values.
+up`, the range, DA and signature key commitments, the aggregation key, the
+configuration hash and the proof configuration. At start it stops if:
+
+- the settlement has no proof configuration `PROOF_CONFIG_HASH`, or it is
+  disabled;
+- the settlement's upgrades do not give the schedule commitment it holds for
+  the configuration's protocol version;
+- the History registry registers checkpoints of another history version
+  than the configuration takes;
+- `MAX_SETTLEMENT_BATCHES` is more than the settlement's `MAX_BATCHES`;
+- with a real backend, the configuration's verifier is not a
+  `MetisZirenVerifier` of that hash, or any of its five values differs from
+  the service's: a proof under other programs would be rejected.
+
+Mock mode makes no proof and does not read the verifier's values.
 
 The network backend needs:
 
@@ -366,16 +407,16 @@ Groth16 or PLONK:
    few KB, and stays under the pool's limit
    ([figures](e2e.md#the-shrink-mode-of-the-service)). The selector is the start of the verifier's
    `VERIFIER_HASH()`, which differs with the Ziren version and the build,
-   so the service reads it from the verifier when it sends: from
-   `rangeVerifier`, or from `SHRINK_VERIFIER` when `rangeVerifier` is a
+   so the service reads it from the verifier when it sends: from the
+   adapter's `verifier()`, or from `SHRINK_VERIFIER` when that is a
    gateway. `prepare` goes to the same address.
 
-The settlement's `rangeVerifier` must reach a shrink verifier built for
-the service's Ziren version: directly, or through a `ZKMVerifierGateway`
+The adapter of the proof configuration must reach a shrink verifier built
+for the service's Ziren version: directly, or through a `ZKMVerifierGateway`
 holding its route. The verifier pins the shrink key, the recursion root
 and the proof's shape, which are the same for every program of a Ziren
-version, and takes the program as `programVKey`: the settlement passes
-the aggregation key of its proof configuration. So it is built once per
+version, and takes the program as `programVKey`: the adapter passes
+its aggregation key. So it is built once per
 Ziren version, from one shrink proof of any program. With
 `SHRINK_EXPORT_DIR` set, the service leaves every shrink proof there as
 `shrink.bin`, `application_vk.bin` and `public_values.bin`:
@@ -392,8 +433,8 @@ the selector from and sends nothing; the proof stays stored and the service
 tries again on every pass of its loop. A verifier that is there and reverts
 `prepare`, or a settlement that reverts `acceptRange` with it, is a refusal
 ([failures](#failures)): after 15 minutes of it the proof is given up and
-made again. So point the service at the verifier, and the settlement or its
-gateway at it, before the proof is made or in one step.
+made again. So deploy the verifier before the adapter that names it, and
+have the configuration approved before the proof is made.
 
 - A shrink proof stored by a service from before the two packets is not
   sent: its request is cancelled and the aggregation is proven again.
@@ -440,24 +481,22 @@ measurements.
 
 ## Changing the proof configuration
 
-`L1Settlement` keeps one proof configuration and replaces it at once: there
-is no time in which the old and the new one are both accepted.
-[Upgrades](upgrade.md) describes when it has to be replaced and the steps.
-For the service it means:
+`L1Settlement` holds proof configurations by hash, and several can be
+enabled at once. [Upgrades](upgrade.md) describes when a new one is needed
+and the steps. For the service it means:
 
-- At start it logs its five values as `programs set up` and, with a real
-  backend, stops if they differ from the settlement's configuration.
-- Requests are keyed by the program keys and the rollup config hash, so work
-  done under the old ones is not reused; unsettled Batches are proven again.
-- A service that is running when the configuration is replaced makes no
-  settlement: its aggregation's public values no longer equal
-  `proofPublicValues`, so the proof is not sent.
-- While the configuration is withdrawn (`withdrawProofConfig`), no range is
-  accepted and no service starts.
-- The verifier is a value of the configuration too. The service does not
-  keep its address: it reads `rangeVerifier` when it sends a proof, so a
-  verifier replaced with the same program keys is followed without a
-  restart.
+- It settles under `PROOF_CONFIG_HASH` only. A new configuration is a new
+  value of it and a restart.
+- At start it logs its values as `programs set up` and, with a real backend,
+  stops if they differ from the ones the configuration's verifier pins.
+- Requests are keyed by the program keys, the configuration hash and the
+  proof configuration, so work done under another one is not reused;
+  unsettled Batches are proven again.
+- The configuration can be disabled under a running service
+  (`disableProofConfig`). The service reads it when it sends a proof and
+  sends nothing while it is disabled.
+- A verifier cannot be replaced under a hash: the adapter is immutable and
+  the settlement never reuses a hash.
 
 ## Database
 
@@ -470,6 +509,8 @@ Migrations in `prover/migrations/` run at startup:
 - `03_batch_rejected.sql` adds `requests.batch_rejected`, which marks a
   failure that is the Batch's own.
 - `04_lock_owner.sql` adds `chain_locks.owner`.
+- `05_proof_config.sql` names the proof configuration in `requests`. Rows
+  from before name none and are ignored.
 
 A migration that ran is checked against its file at every start, so a
 database made before a file changed has to be made again.
@@ -480,9 +521,6 @@ database made before a file changed has to be made again.
 cargo test -p metis-prover   # CI runs the unit tests only: --lib
 # With the database tests, and the L1 index part of the anvil test:
 TEST_DATABASE_URL=postgres://... cargo test -p metis-prover
-# Publication witness of a deployed L1Settlement, from a live execution node:
-METIS_LIVE_L1=http://... METIS_LIVE_SETTLEMENT=0x... \
-    cargo test -p metis-prover --lib live_publication_witness -- --ignored --nocapture
 ```
 
 - `prover/tests/node.rs` serves a Metis history archive through a mock of the
@@ -491,12 +529,13 @@ METIS_LIVE_L1=http://... METIS_LIVE_SETTLEMENT=0x... \
   height without a signed record fails the signature input.
 - `prover/tests/l1.rs` deploys Metis's compiled `L1Settlement` behind a
   transparent proxy, `HistoryRegistry` and `DevelopmentProofFixtures` on a
-  local `anvil` (it needs `anvil`, `cast` and the Metis checkout's
+  local `anvil` (it needs `anvil`, `cast`, `forge` and the Metis checkout's
   `contracts/out` beside this repository, and says so when one is missing):
-  the startup check against the genesis configuration, the configuration
-  replaced through the proxy admin, withdrawn and set again, the bytes compared before
-  a submission, a two-blob Batch published in two blob transactions, the
-  index of it and its bitmap witness.
+  the startup reads, a `MetisZirenVerifier` deployed, approved through the
+  proxy admin and disabled, a checkpoint registered against a stub of the
+  Beacon roots contract, a seven-blob Batch published in two groups, the
+  public values the service builds accepted by a real `acceptRange`, and
+  the index of all of it.
 - `prover/tests/db.rs` runs against Postgres when `TEST_DATABASE_URL` is set.
 - `prover/tests/spool.rs` (ignored) has `spool-prove` answer for a prover
   that dies.

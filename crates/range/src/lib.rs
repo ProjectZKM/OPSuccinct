@@ -8,18 +8,19 @@
 //!
 //! The records carry no signatures. The replay authenticates everything else
 //! about a record against the parent state: its height, parent, network and
-//! profiles, the validator and the winning sequencer as the parent state
-//! binds them, the auction, the selection and the result. It returns, per
-//! height, the roots of the signature obligations this leaves open: the
+//! protocol version, the validator and the winning sequencer as the parent
+//! state binds them, the auction, the selection and the result. It returns,
+//! per height, the roots of the signature obligations this leaves open: the
 //! winning Bid by the sequencer's key, the result by the validator's key,
-//! and the key-reveal proofs of possession. The guest folds them into a rolling commitment, as it folds
-//! the records into the replay accumulator: `authAfter` is `authBefore`
-//! extended by Metis `append_auth_height(auth, height, roots)` for every
-//! height. `authBefore` is an input and is committed as given. A range proof
-//! therefore shows a transition only on the condition that those obligations
-//! are signed; aggregation requires the fold of a whole Batch to run from the
-//! Batch's initial commitment to the `authListCommitment` the signature
-//! program proved signatures for.
+//! and the key-reveal proofs of possession. The guest folds them into a
+//! rolling commitment, as it folds the records into the replay accumulator:
+//! `authAfter` is `authBefore` extended by Metis
+//! `append_auth_height(auth, height, roots)` for every height. `authBefore`
+//! is an input and is committed as given. A range proof therefore shows a
+//! transition only on the condition that those obligations are signed;
+//! aggregation requires the fold of a whole Batch to run from the Batch's
+//! initial commitment to the `authListCommitment` the signature program
+//! proved signatures for.
 //!
 //! L1 sources are not authenticated by the replay either: it runs with Metis
 //! `Finality::External`, which checks only that a source's fields are those
@@ -28,7 +29,8 @@
 //! exactly:
 //!
 //! - the parent state, committed as `parent`;
-//! - the rollup configuration, committed as [`RollupConfig::hash`];
+//! - the configuration, committed as [`RollupConfig::hash`];
+//! - the protocol schedule, committed as `scheduleCommitment`;
 //! - that the obligations folded into `authAfter` are signed;
 //! - that the execution block of every L1 source it used is finalized
 //!   Ethereum history. The sources are committed as History Facts (see
@@ -36,31 +38,30 @@
 //!   checkpoint registered on L1. A range proof is sound only together with
 //!   those checks.
 //!
-//! The source protocol profile is pinned here. The replay computes the
-//! protocol and execution profiles of every height from the protocol's
-//! profile definition, which is compiled into `metis-execution-stf`, and the
-//! Hub upgrade heights of the rollup configuration, and rejects a record
-//! whose `open.protocol_profile` or `open.execution_profile` is another
-//! (`signed instance or profile mismatch`). Since the records are the ones
-//! the DA proof read, the source profile the DA proof commits is that
-//! profile; this guest does not commit it again.
+//! The rules of a record are the ones Metis compiles for the protocol
+//! version the schedule gives at the record's execution time. The schedule
+//! is an input ([`ScheduleWitness`]): the prefix through the version of the
+//! proof. The replay rejects a record of another version, and
+//! `L1Settlement` supplies the `scheduleCommitment` it holds for the version
+//! of the settlement, so a proof under another schedule does not settle.
 //!
-//! `instance`, `profile` and `batch` are settlement context that the replay
-//! does not use. They are committed as given; aggregation checks `instance`
-//! and `batch` against the DA proof of the Batch and commits `profile`.
+//! `batch` is settlement context that the replay does not use. It is
+//! committed as given; aggregation checks it against the DA proof of the
+//! Batch.
 use alloy_primitives::{B256, Bytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, anyhow, ensure};
 use metis_aggregation::{
     Fact, OutboxCheckpoint, RangePublicValues, StateAnchor, history_facts_digest,
 };
-use metis_execution_stf::replay::{GenesisIdentity, OutboxSchedule, ParentState, RangeReplay};
+use metis_execution_stf::replay::{GenesisIdentity, ParentState, RangeReplay};
 use metis_protocol::{
     bridge::Checkpoint,
     l1::{Anchor, Authority, BLOB_FORKS, BeaconPreset, Finality},
     normal::{Head, ReplayInputs},
     signature_batch::append_auth_height,
 };
+pub use metis_schedule::ScheduleWitness;
 use serde::{Deserialize, Serialize};
 use ssz::Decode;
 use std::collections::BTreeSet;
@@ -68,14 +69,14 @@ use std::collections::BTreeSet;
 #[cfg(feature = "archive")]
 pub mod archive;
 
-/// Domain tag of [`RollupConfig::hash`], as in `SettlementRange.sol`.
-pub const ROLLUP_CONFIG_TAG: &[u8] = b"METIS_ROLLUP_CONFIG_V1";
+/// Domain tag of [`RollupConfig::hash`], as in `MetisConfig.sol`.
+pub const ROLLUP_CONFIG_TAG: &[u8] = b"METIS_ZIREN_CONFIG_V1";
 
-/// Domain tag of [`authority_hash`], as in `SettlementRange.sol`.
+/// Domain tag of [`authority_hash`], as in `MetisConfig.sol`.
 pub const L1_AUTHORITY_TAG: &[u8] = b"METIS_L1_AUTHORITY_V1";
 
 alloy_sol_types::sol! {
-    /// One fork of [`AuthorityWords`]: `L1BlobFork` of `SettlementRange.sol`.
+    /// One fork of [`AuthorityWords`]: `L1BlobFork` of `MetisConfig.sol`.
     struct BlobForkWords {
         bool hasTime;
         uint64 time;
@@ -85,7 +86,7 @@ alloy_sol_types::sol! {
     }
 
     /// The words [`authority_hash`] hashes, as [`authority_words`] gives
-    /// them: the tag and `L1Authority` of `SettlementRange.sol`.
+    /// them: the tag and `L1Authority` of `MetisConfig.sol`.
     struct AuthorityWords {
         bytes32 tag;
         uint8 preset;
@@ -113,7 +114,7 @@ const _: () = assert!(BLOB_FORKS == 7);
 /// The hash of an L1 authority, a word of [`RollupConfig::hash`]:
 /// `keccak256` over the ABI encoding of the tag and the fields the replay
 /// reads, 52 words, an absent value as a zero word. `l1AuthorityHash` of
-/// `SettlementRange.sol` computes the same.
+/// `MetisConfig.sol` computes the same.
 ///
 /// It is of the parsed authority, so the fields of `authority.json` that the
 /// replay does not read, the order of its keys and its spacing do not change
@@ -157,74 +158,45 @@ pub fn authority_words(a: &Authority) -> AuthorityWords {
     }
 }
 
-/// The Metis network configuration a replay runs under: the Genesis manifest
-/// identity, the execution Genesis height, the Outbox domain schedule and the
-/// L1 authority.
+/// The Metis network configuration a replay runs under, apart from the
+/// protocol schedule: the network, the execution chain and Genesis height,
+/// the Outbox domain and the L1 authority.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollupConfig {
-    /// Metis network instance ID.
+    /// Metis network instance ID. Committed as `network`.
     pub instance: B256,
     pub chain_id: u64,
-    pub execution_profile: B256,
-    /// Hub upgrade heights, `[0, 0]` for none.
-    pub upgrades: [u64; 2],
     /// Execution height of Genesis.
     pub execution_genesis: u64,
-    /// Outbox domain schedule, if the network has an Outbox.
-    pub outbox: Option<Schedule>,
+    /// Outbox domain, if the network has an Outbox. Not part of
+    /// [`Self::hash`]: `L1Settlement` requires the identity of a present
+    /// Outbox checkpoint to be its own `outboxDomain`.
+    pub outbox: Option<B256>,
     /// The L1 authority, as parsed from `authority.json`.
     pub authority: Authority,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Schedule {
-    pub initial: B256,
-    /// Activation height and domain of the successor.
-    pub successor: Option<(u64, B256)>,
-}
-
 impl RollupConfig {
-    /// The `rollupConfigHash` the range guest commits and a Metis
-    /// `ProofConfig` holds:
+    /// The `configHash` the range guest commits and the verifier adapter of
+    /// a proof configuration pins:
     ///
-    /// `keccak256(abi.encode(keccak256(ROLLUP_CONFIG_TAG), instance, chainId,
-    /// executionProfile, upgrades[0], upgrades[1], executionGenesis,
-    /// hasOutbox, outboxInitial, hasSuccessor, successorHeight,
-    /// successorDomain, authorityHash))`, absent values zero.
+    /// `keccak256(abi.encode(keccak256(ROLLUP_CONFIG_TAG), chainId,
+    /// executionGenesis, authorityHash))`.
     ///
     /// | Word | Type | Value |
     /// | --- | --- | --- |
-    /// | `instance` | bytes32 | Metis network instance ID |
     /// | `chainId` | uint64 | Execution chain ID |
-    /// | `executionProfile` | bytes32 | Execution profile ID of the Genesis manifest |
-    /// | `upgrades[0]`, `upgrades[1]` | uint64 | Hub upgrade heights, zero for none |
     /// | `executionGenesis` | uint64 | Execution height of Genesis |
-    /// | `hasOutbox`, `outboxInitial` | bool, bytes32 | Whether there is an Outbox, and its initial domain (`L1Settlement.outboxDomain`) |
-    /// | `hasSuccessor`, `successorHeight`, `successorDomain` | bool, uint64, bytes32 | The scheduled successor domain (`outboxActivationE`, `successorOutboxDomain`) |
     /// | `authorityHash` | bytes32 | [`authority_hash`] of the L1 authority |
     ///
-    /// Thirteen words, 416 bytes. `rollupConfigHash` of `SettlementRange.sol`
-    /// computes the same.
+    /// Four words, 128 bytes. `configHash` of `MetisConfig.sol` computes the
+    /// same.
     pub fn hash(&self) -> B256 {
-        let outbox = self.outbox.unwrap_or(Schedule {
-            initial: B256::ZERO,
-            successor: None,
-        });
-        let (activation, successor) = outbox.successor.unwrap_or_default();
         keccak256(
             (
                 keccak256(ROLLUP_CONFIG_TAG),
-                self.instance,
                 self.chain_id,
-                self.execution_profile,
-                self.upgrades[0],
-                self.upgrades[1],
                 self.execution_genesis,
-                self.outbox.is_some(),
-                outbox.initial,
-                outbox.successor.is_some(),
-                activation,
-                successor,
                 authority_hash(&self.authority),
             )
                 .abi_encode_params(),
@@ -256,6 +228,9 @@ pub struct ParentInput {
     pub outbox: Option<OutboxState>,
     /// L1 source the parent CL state publishes.
     pub published: L1Source,
+    /// The authentication version the parent CL state holds that source
+    /// under.
+    pub published_auth_version: B256,
     /// CL frontier opening the `L1_ANCHOR` leaf against the parent consensus root.
     pub source_frontier: Vec<u8>,
     /// Execution trie nodes of the parent's latest L1Origin record.
@@ -326,7 +301,6 @@ pub struct HeightInput {
     /// Execution header (NORMAL) or candidate header, else empty.
     pub header: Vec<u8>,
     pub requests: Vec<Vec<u8>>,
-    pub release_code: Vec<Vec<u8>>,
     /// JSON L1 History authenticating a new source, if the height needs one.
     pub history: Option<String>,
 }
@@ -335,10 +309,8 @@ pub struct HeightInput {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RangeInput {
     pub config: RollupConfig,
-    /// Settlement instance ID, committed as given.
-    pub settlement_instance: B256,
-    /// Settlement profile ID, committed as given.
-    pub settlement_profile: B256,
+    /// The protocol schedule; committed as `scheduleCommitment`.
+    pub schedule: ScheduleWitness,
     /// BatchID of the Batch the heights belong to, committed as given.
     pub batch: B256,
     /// Batch replay accumulator before the first height.
@@ -454,16 +426,8 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
     let config = &input.config;
     let authority = config.authority.clone();
     let gloas_slot = gloas_slot(&authority);
-    let identity = GenesisIdentity {
-        instance: config.instance,
-        chain_id: config.chain_id,
-        execution_profile: config.execution_profile,
-        upgrades: config.upgrades,
-    };
-    let schedule = config.outbox.map(|s| OutboxSchedule {
-        initial: s.initial,
-        successor: s.successor,
-    });
+    let opened = input.schedule.open()?;
+    let schedule = opened.replay(config.instance)?;
     let mut facts = BTreeSet::new();
     let mut range = match &input.start {
         Start::Genesis { head, evidence } => {
@@ -475,19 +439,29 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
             );
             let evidence: serde_json::Value =
                 serde_json::from_str(evidence).context("Genesis evidence JSON")?;
-            RangeReplay::from_genesis(
-                head,
-                identity,
+
+            // The head is committed as `parent`, which `L1Settlement` holds:
+            // its BlockID needs no other source.
+            RangeReplay::from_witness_genesis(
                 schedule,
+                head.block_id.into(),
+                head,
+                GenesisIdentity {
+                    instance: config.instance,
+                    chain_id: config.chain_id,
+                    protocol_version: schedule.plan().initial_version(),
+                },
+                config.outbox,
                 authority,
                 Finality::External,
                 &evidence,
             )?
         }
         Start::Parent(resume) => RangeReplay::from_parent(
-            identity,
-            config.execution_genesis,
             schedule,
+            config.chain_id,
+            config.execution_genesis,
+            config.outbox,
             authority,
             Finality::External,
             ParentState {
@@ -499,6 +473,7 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
                     count: c.count,
                 }),
                 published: (&resume.published).into(),
+                published_auth_version: resume.published_auth_version.0,
                 source_frontier: &resume.source_frontier,
                 origin_nodes: resume
                     .origin_nodes
@@ -531,11 +506,11 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
         let record = ReplayInputs::from_ssz_bytes(&height.record)
             .map_err(|e| anyhow!("record SSZ: {e:?}"))?;
         let (_, roots) = range.advance_unsigned(
+            schedule,
             record,
             &height.witness,
             &height.header,
             &bytes(&height.requests),
-            &bytes(&height.release_code),
             history.as_ref(),
         )?;
         accumulator = replay_step(accumulator, range.head().h, &height.record)?;
@@ -550,24 +525,14 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
 
     let post = state_anchor(range.head(), range.outbox());
 
-    // As `L1Settlement.acceptRange` requires of a present Outbox: its domain
-    // is the configured one at the post execution height.
-    let domain = config.outbox.map(|s| match s.successor {
-        Some((activation, next)) if post.executionHeight >= activation => next,
-        _ => s.initial,
-    });
-    ensure!(
-        !post.outbox.present || domain == Some(post.outbox.identity),
-        "Outbox domain differs from the configured one"
-    );
     let facts: Vec<Vec<u8>> = facts.into_iter().collect();
     Ok(RangeOutput {
         public_values: RangePublicValues {
             network: config.instance,
-            instance: input.settlement_instance,
-            profile: input.settlement_profile,
+            scheduleCommitment: opened.commitment,
+            protocolVersion: opened.version.0,
             batch: input.batch,
-            rollupConfigHash: config.hash(),
+            configHash: config.hash(),
             startHeight: parent.consensusHeight + 1,
             endHeight: post.consensusHeight,
             accumulatorBefore: input.accumulator_before,
@@ -616,8 +581,8 @@ mod tests {
     }
 
     /// The hashes are of `cast abi-encode` of the same words, computed
-    /// independently of this crate, and are also pinned for metis
-    /// `l1AuthorityHash` (`testL1AuthorityHashVectors`).
+    /// independently of this crate, and are also pinned for
+    /// `l1AuthorityHash` of `MetisConfig.sol` (`testL1AuthorityHashVectors`).
     #[test]
     fn authority_hash_vectors() {
         let authority = vector_authority();
@@ -659,52 +624,38 @@ mod tests {
         assert_ne!(authority_hash(&other), full);
     }
 
-    /// As [`authority_hash_vectors`], pinned for metis `rollupConfigHash`
-    /// (`testRollupConfigHashVectors`).
+    /// Every field of the configuration hash is bound, the authority by its
+    /// hash. The network and the Outbox domain are not part of it.
     #[test]
-    fn rollup_config_hash_vectors() {
+    fn config_hash_binds_its_words() {
         let config = RollupConfig {
             instance: B256::repeat_byte(0x11),
             chain_id: 1088,
-            execution_profile: B256::repeat_byte(0x22),
-            upgrades: [5, 9],
             execution_genesis: 7,
-            outbox: Some(Schedule {
-                initial: B256::repeat_byte(0x33),
-                successor: Some((20, B256::repeat_byte(0x44))),
-            }),
+            outbox: Some(B256::repeat_byte(0x33)),
             authority: vector_authority(),
         };
-        assert_eq!(
-            config.hash(),
-            b256!("f2607cd802b99cfe51f6a44954709f0ad32c48c9f141f70b2636692f12931f6c")
+        let words = (
+            keccak256(ROLLUP_CONFIG_TAG),
+            1088u64,
+            7u64,
+            authority_hash(&config.authority),
         );
+        assert_eq!(config.hash(), keccak256(words.abi_encode_params()));
 
-        // No successor: its flag, height and domain are zero.
-        let mut no_successor = config.clone();
-        no_successor.outbox.as_mut().unwrap().successor = None;
-        assert_eq!(
-            no_successor.hash(),
-            b256!("49793b9bef05d8b6f0b69241ad361d29a7e1595918640159364a8cb40fd5d028")
-        );
-
-        // No Outbox and no Hub upgrade.
-        let bare = RollupConfig {
-            upgrades: [0, 0],
-            outbox: None,
-            ..config.clone()
-        };
-        assert_eq!(
-            bare.hash(),
-            b256!("399891dc9b38c016dc6f5341523fa8fd747456f460de75e70de48844af30eed3")
-        );
-
-        // Every field is bound, the authority by its hash.
         let mut other = config.clone();
         other.authority.slot_seconds = 2;
         assert_ne!(other.hash(), config.hash());
         let mut other = config.clone();
         other.execution_genesis += 1;
         assert_ne!(other.hash(), config.hash());
+        let mut other = config.clone();
+        other.chain_id += 1;
+        assert_ne!(other.hash(), config.hash());
+
+        let mut same = config.clone();
+        same.instance = B256::repeat_byte(0x12);
+        same.outbox = None;
+        assert_eq!(same.hash(), config.hash());
     }
 }

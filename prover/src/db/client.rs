@@ -336,9 +336,9 @@ impl Db {
         let ids: Vec<Vec<u8>> = batch_ids.iter().map(|b| b.to_vec()).collect();
         let (id,): (i64,) = sqlx::query_as(
             "INSERT INTO requests (req_type, status, mode, start_height, end_height, batch_ids,
-                 history_checkpoint_id, da_vkey, range_vkey, aggregation_vkey, rollup_config_hash,
-                 l1_chain_id, settlement_address, signature_vkey)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+                 history_checkpoint_id, da_vkey, range_vkey, aggregation_vkey, config_hash,
+                 l1_chain_id, settlement_address, signature_vkey, proof_config_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
         )
         .bind(req_type)
         .bind(RequestStatus::Unrequested)
@@ -350,10 +350,11 @@ impl Db {
         .bind(c.da_vkey.as_slice())
         .bind(c.range_vkey.as_slice())
         .bind(c.aggregation_vkey.as_slice())
-        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.config_hash.as_slice())
         .bind(self.chain_id)
         .bind(&self.settlement)
         .bind(c.signature_vkey.as_slice())
+        .bind(c.proof_config_hash.as_slice())
         .fetch_one(&self.pool)
         .await?;
         Ok(id)
@@ -372,8 +373,8 @@ impl Db {
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND req_type = $3 AND end_height > $4
                  AND status IN ({UNREQUESTED}, {WITNESS_GENERATION}, {PROVE}, {COMPLETE}, {RELAYED})
-                 AND da_vkey = $5 AND range_vkey = $6 AND aggregation_vkey = $7 AND rollup_config_hash = $8
-                 AND signature_vkey = $9 AND mode = {mode}
+                 AND da_vkey = $5 AND range_vkey = $6 AND aggregation_vkey = $7 AND config_hash = $8
+                 AND signature_vkey = $9 AND proof_config_hash = $10 AND mode = {mode}
              ORDER BY start_height, id"
         ))
         .bind(self.chain_id)
@@ -383,8 +384,9 @@ impl Db {
         .bind(c.da_vkey.as_slice())
         .bind(c.range_vkey.as_slice())
         .bind(c.aggregation_vkey.as_slice())
-        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.config_hash.as_slice())
         .bind(c.signature_vkey.as_slice())
+        .bind(c.proof_config_hash.as_slice())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -409,7 +411,8 @@ impl Db {
                  AND start_height = $4 AND end_height = $5 AND batch_ids = $6 AND status = {FAILED}
                  AND attempts > 0 AND history_checkpoint_id IS NOT DISTINCT FROM $7
                  AND da_vkey = $8 AND range_vkey = $9 AND aggregation_vkey = $10
-                 AND rollup_config_hash = $11 AND signature_vkey = $12 AND mode = {mode}"
+                 AND config_hash = $11 AND signature_vkey = $12 AND proof_config_hash = $13
+                 AND mode = {mode}"
         ))
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -421,8 +424,9 @@ impl Db {
         .bind(c.da_vkey.as_slice())
         .bind(c.range_vkey.as_slice())
         .bind(c.aggregation_vkey.as_slice())
-        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.config_hash.as_slice())
         .bind(c.signature_vkey.as_slice())
+        .bind(c.proof_config_hash.as_slice())
         .fetch_one(&self.pool)
         .await?;
         Ok(n)
@@ -439,7 +443,8 @@ impl Db {
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND batch_ids = $3
                  AND status = {FAILED} AND batch_rejected
                  AND da_vkey = $4 AND range_vkey = $5 AND aggregation_vkey = $6
-                 AND rollup_config_hash = $7 AND signature_vkey = $8 AND mode = {mode}"
+                 AND config_hash = $7 AND signature_vkey = $8 AND proof_config_hash = $9
+                 AND mode = {mode}"
         ))
         .bind(self.chain_id)
         .bind(&self.settlement)
@@ -447,8 +452,9 @@ impl Db {
         .bind(c.da_vkey.as_slice())
         .bind(c.range_vkey.as_slice())
         .bind(c.aggregation_vkey.as_slice())
-        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.config_hash.as_slice())
         .bind(c.signature_vkey.as_slice())
+        .bind(c.proof_config_hash.as_slice())
         .fetch_one(&self.pool)
         .await?;
         Ok(n)
@@ -460,8 +466,8 @@ impl Db {
         Ok(sqlx::query_as(&format!(
             "SELECT {REQUEST_COLUMNS} FROM requests
              WHERE l1_chain_id = $1 AND settlement_address = $2 AND status = {UNREQUESTED}
-                 AND da_vkey = $3 AND range_vkey = $4 AND aggregation_vkey = $5 AND rollup_config_hash = $6
-                 AND signature_vkey = $7 AND mode = {mode}
+                 AND da_vkey = $3 AND range_vkey = $4 AND aggregation_vkey = $5 AND config_hash = $6
+                 AND signature_vkey = $7 AND proof_config_hash = $8 AND mode = {mode}
              ORDER BY req_type = {AGGREGATION} DESC, start_height, req_type, id LIMIT 1"
         ))
         .bind(self.chain_id)
@@ -469,8 +475,9 @@ impl Db {
         .bind(c.da_vkey.as_slice())
         .bind(c.range_vkey.as_slice())
         .bind(c.aggregation_vkey.as_slice())
-        .bind(c.rollup_config_hash.as_slice())
+        .bind(c.config_hash.as_slice())
         .bind(c.signature_vkey.as_slice())
+        .bind(c.proof_config_hash.as_slice())
         .fetch_optional(&self.pool)
         .await?)
     }

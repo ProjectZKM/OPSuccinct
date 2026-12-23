@@ -135,7 +135,7 @@ pub fn checkpoint(
     light_header: &Value,
     network: B256,
     instance: B256,
-    profile: B256,
+    version: u32,
     epoch: u64,
     gloas_slot: u64,
 ) -> Result<Checkpoint> {
@@ -168,7 +168,7 @@ pub fn checkpoint(
     Ok(Checkpoint {
         network: network.0,
         instance: instance.0,
-        profile: profile.0,
+        version,
         epoch,
         header,
         execution,
@@ -338,7 +338,7 @@ impl SyntheticL1 {
             checkpoint: Checkpoint {
                 network: [0x41; 32],
                 instance: [0x42; 32],
-                profile: [0x43; 32],
+                version: 1,
                 epoch: checkpoint / 32,
                 header: self.beacons[checkpoint as usize].clone(),
                 execution: keccak256(&self.headers[top]).0,
@@ -382,134 +382,5 @@ impl SyntheticL1 {
             .rev()
             .map(|slot| self.beacons[slot as usize].clone())
             .collect()
-    }
-}
-
-/// RLP of an account, as the state trie holds it.
-pub fn account_rlp(nonce: u64, balance: U256, storage_root: B256, code_hash: B256) -> Vec<u8> {
-    let mut payload = Vec::new();
-    nonce.encode(&mut payload);
-    balance.encode(&mut payload);
-    storage_root.as_slice().encode(&mut payload);
-    code_hash.as_slice().encode(&mut payload);
-    let mut account = Vec::new();
-    alloy_rlp::Header {
-        list: true,
-        payload_length: payload.len(),
-    }
-    .encode(&mut account);
-    account.extend_from_slice(&payload);
-    account
-}
-
-/// Root of the trie of `leaves` (hashed key, RLP value), and the proof of each
-/// key of `targets`: the nodes on its path, root first.
-fn trie(mut leaves: Vec<(B256, Vec<u8>)>, targets: &[B256]) -> (B256, Vec<Vec<Vec<u8>>>) {
-    use alloy_trie::{HashBuilder, Nibbles, proof::ProofRetainer};
-    leaves.sort();
-    let paths: Vec<Nibbles> = targets.iter().map(Nibbles::unpack).collect();
-    let mut builder = HashBuilder::default().with_proof_retainer(ProofRetainer::new(paths.clone()));
-    for (key, value) in &leaves {
-        builder.add_leaf(Nibbles::unpack(key), value);
-    }
-    let root = builder.root();
-    let nodes = builder.take_proof_nodes();
-    let proofs = paths
-        .iter()
-        .map(|path| {
-            nodes
-                .matching_nodes_sorted(path)
-                .into_iter()
-                .map(|(_, node)| node.to_vec())
-                .collect()
-        })
-        .collect();
-    (root, proofs)
-}
-
-/// A synthetic L1 state holding an `L1Settlement` that published Batches,
-/// among other accounts and storage slots that only give the tries their
-/// depth.
-pub struct SyntheticSettlement {
-    pub address: alloy_primitives::Address,
-    /// Per Batch: its ID and the value of `publishedBitmap[BatchID]`.
-    batches: Vec<(B256, U256)>,
-    slots: Vec<(B256, Vec<u8>)>,
-    other_accounts: usize,
-}
-
-impl SyntheticSettlement {
-    /// `batches` with their published bitmaps, in a storage of `other_slots`
-    /// more slots and a state of `other_accounts` more accounts. A zero
-    /// bitmap has no slot, as in a contract's storage.
-    pub fn new(
-        address: alloy_primitives::Address,
-        batches: Vec<(B256, U256)>,
-        other_slots: usize,
-        other_accounts: usize,
-    ) -> Self {
-        use crate::publication::{PUBLISHED_BITMAP_SLOT, mapping_slot};
-        let mut slots: Vec<(B256, Vec<u8>)> = (0..other_slots)
-            .map(|i| {
-                let slot = keccak256(("slot", i as u64).abi_encode());
-                (slot, alloy_rlp::encode(U256::from(i + 1)))
-            })
-            .collect();
-        for (id, bitmap) in &batches {
-            if !bitmap.is_zero() {
-                slots.push((
-                    mapping_slot(*id, PUBLISHED_BITMAP_SLOT),
-                    alloy_rlp::encode(bitmap),
-                ));
-            }
-        }
-
-        Self {
-            address,
-            batches,
-            slots,
-            other_accounts,
-        }
-    }
-
-    /// The state root, and the witness of the Batches at `indices`, in that
-    /// order.
-    pub fn witness(&self, indices: &[usize]) -> (B256, crate::PublicationWitness) {
-        use crate::publication::{PUBLISHED_BITMAP_SLOT, mapping_slot};
-
-        // The slots to prove, in the order the witness holds their proofs.
-        let targets: Vec<B256> = indices
-            .iter()
-            .map(|index| keccak256(mapping_slot(self.batches[*index].0, PUBLISHED_BITMAP_SLOT)))
-            .collect();
-        let leaves = self
-            .slots
-            .iter()
-            .map(|(slot, value)| (keccak256(slot), value.clone()))
-            .collect();
-        let (storage_root, bitmaps) = trie(leaves, &targets);
-
-        let account = account_rlp(1, U256::ZERO, storage_root, keccak256(b"code"));
-        let key = keccak256(self.address);
-        let mut accounts: Vec<(B256, Vec<u8>)> = (0..self.other_accounts)
-            .map(|i| {
-                let other = keccak256(("account", i as u64).abi_encode());
-                (
-                    other,
-                    account_rlp(i as u64, U256::from(i), other, keccak256(b"")),
-                )
-            })
-            .collect();
-        accounts.push((key, account.clone()));
-        let (state_root, mut account_proof) = trie(accounts, &[key]);
-
-        (
-            state_root,
-            crate::PublicationWitness {
-                account,
-                account_proof: account_proof.remove(0),
-                bitmaps,
-            },
-        )
     }
 }

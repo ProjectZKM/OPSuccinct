@@ -87,7 +87,7 @@ block's state, and registers
 
 ```text
 id = keccak256(abi.encode(keccak256("METIS_HISTORY_CHECKPOINT_V1"),
-                          network, instance, epoch, slot, blockRoot, stateRoot, historyProfile))
+                          network, instance, epoch, slot, blockRoot, stateRoot, historyVersion))
 ```
 
 Anyone can register, and a registration is permanent. The guest does not know
@@ -100,7 +100,7 @@ accepted only if every field of the preimage is the registered one, including
 
 The witness (`HistoryWitness`), none of it trusted:
 
-- the registry's network, instance and profile, and the checkpoint's epoch;
+- the registry's network, instance and history version, and the checkpoint's epoch;
 - the checkpoint block's Beacon header;
 - the checkpoint L1 block hash, with its SSZ branch to the header's
   `body_root`;
@@ -232,11 +232,22 @@ settlement is proven, and under whatever checkpoint is registered by then.
 The price is the proof work, which grows with the distance from the checkpoint
 to the oldest anchor (see [Witness and cost](#witness-and-cost)).
 
+Metis's specification gives the other method for checkpoints of history
+version 1: membership of an earlier Beacon block under the checkpoint's state
+root, through the state's block roots and historical summaries
+([proof design](https://github.com/metisl2/metis/blob/main/docs/design/da-settlement/proof.md)).
+These programs take the same checkpoints, registered the same way under the
+same IDs, and authenticate history under them along the execution chain. A
+proof configuration of these programs names history version 1 for the
+checkpoints it takes, not for that method.
+
 ## Limits
 
 - **The checkpoint must cover the anchors.** The checkpoint L1 block must be
-  at or above every fact's execution block. The prover waits for a later registered checkpoint
-  while the newest fact's slot is above the latest one's.
+  at or above every fact's execution block. While the newest fact's slot is
+  above the latest registered checkpoint's, the prover service registers the
+  Beacon node's latest finalized checkpoint, or waits for someone else's
+  ([checkpoints](prover.md#history-checkpoints)).
 - **Withheld payloads are tested on made-up data only.** The Gloas test
   vector has a payload in every slot. The rule that a payload's
   `parentBeaconBlockRoot` is the parent of the Beacon block that committed it
@@ -279,15 +290,6 @@ measurements.
 
 `Finality` is not in Metis yet (see the [range guest](guest/range.md)).
 
-## The checkpoint block's state
-
-The checkpoint's execution header, the first of the chain above, also gives
-the L1 state root. The aggregation guest uses it once more: it proves there
-that every blob of every Batch of the settlement is published in
-`L1Settlement`'s storage, so `acceptRange` needs no Manifest. See
-[Publications](guest/aggregation.md#publications).
-For this the checkpoint must not be older than the last publication either.
-
 ## Witness and cost
 
 The prover service builds the witness
@@ -295,7 +297,7 @@ The prover service builds the witness
 
 | Part | From |
 | --- | --- |
-| Registry network, instance, profile | `HistoryRegistry` on L1 |
+| Registry network, instance, history version | `HistoryRegistry` on L1 |
 | Checkpoint epoch and slot | The indexed `CheckpointRegistered` event |
 | Checkpoint Beacon header, checkpoint L1 block hash and its branch | Beacon API `/eth/v1/beacon/headers/{slot}`, then `/eth/v1/beacon/light_client/bootstrap/{root}` |
 | Execution headers | L1 RPC `eth_getBlockByHash`, `eth_getBlockByNumber` |

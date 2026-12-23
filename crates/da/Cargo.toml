@@ -9,6 +9,7 @@ repository = { workspace = true }
 [dependencies]
 metis-da-blob = { workspace = true }
 metis-protocol = { workspace = true }
+metis-schedule = { path = "../schedule" }
 alloy-primitives = { version = "1", default-features = false }
 alloy-sol-types = { version = "1", default-features = false }
 serde = { workspace = true }

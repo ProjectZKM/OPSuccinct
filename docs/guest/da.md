@@ -8,55 +8,56 @@ commits to.
 
 | Part | Where |
 | --- | --- |
-| Checks and public values | [`crates/da`](../../crates/da/src/lib.rs), on Metis `metis-da-blob` `BatchManifest::bind_replay` |
+| Checks and public values | [`crates/da`](../../crates/da/src/lib.rs), on Metis `metis-da-blob` `BatchManifest::bind_stream_with` |
 | Guest entrypoint | [`src/main.rs`](../../guest/da/src/main.rs) |
 | Execution in the Ziren executor | [`host`](../../host/bin/execute_da.rs) `execute-da` |
 
 ## What it checks
 
-- The Manifest decodes from its canonical ABI encoding; BatchID is
-  `keccak256(abi.encode(keccak256("METIS_BATCH_V1"), manifest))`; the codec is
-  the development version 1.
-- The ordered versioned hashes of the input fold to the Manifest's
-  `blobHashesRoot` (Metis `blob_hash_root`), and there are exactly
-  `ceil(encodedLength / 126976)` of them, one per blob (version byte `0x01`).
-- Every field element has a zero high byte; only the last blob is partly used,
-  and its padding is zero.
-- Per blob: `z = HashToField(METIS_KZG_BINDING_V1, network, settlement instance,
-  BatchID, index, versioned hash, keccak256(blob))` and `y`, the blob
-  polynomial at `z` (barycentric, bit-reversed roots of unity).
+- The protocol schedule of the input opens: its upgrades are in order, and
+  its commitment and last version are committed
+  ([protocol versions](../settlement.md#protocol-versions)).
+- The Manifest decodes from its canonical ABI encoding, eight words; BatchID
+  is Metis `batchId` over them; the codec is version 1.
+- The ordered versioned hashes of the input have the Manifest's
+  `blobHashesRoot` (Metis `blob_hash_root`, over groups of six), and there
+  are exactly `ceil(encodedLength / 130048)` of them, one per blob (version
+  byte `0x01`).
+- Every field element has its two high bits clear, as Metis's packing of
+  127 bytes into four elements leaves them; only the last blob is partly
+  used, and its padding is zero.
+- Per blob: a challenge `z` hashed from the BatchID, the blob's index, its
+  versioned hash and `keccak256(blob)`, and `y`, the blob polynomial at `z`
+  (barycentric, bit-reversed roots of unity).
 - Per blob: the KZG commitment is the one its versioned hash commits to
   (`0x01 ‖ sha256(commitment)[1..]`; the point must be on the curve and in the
   subgroup), and the KZG proof opens it to `y` at `z`. All openings of the
   Batch are checked with one batched pairing check (the equation and
   challenge of `kzg-rs` `verify_kzg_proof_batch`, Ethereum trusted setup).
   Since `z` depends on the whole blob, a proof for other data fails.
-- The BatchStream is `LE32(length) ‖ Segments ‖ public keys`, the length
-  being that of the Segments. They each decode exactly (NONE or Zstd, no
-  compression dictionary, bounded window), within the 16 MiB limit of a
-  Segment and of a Batch, with exact record counts.
-- The public keys are `LE32(count)`, then per key
-  `LE16(algorithm) ‖ KeyID ‖ LE32(length) ‖ key`, in strictly ascending
-  KeyID order, with nothing after the last. Every key a NORMAL record's key
-  reveals name is among them with the algorithm the record expects, which
-  the source profile allows; each is a well-formed key of that algorithm
-  whose KeyID is the one it is listed under; and none is listed that no
-  record names. Their bytes count towards the Batch limit.
-- Each record is a canonical SSZ `ReplayInputs` (a record without its
-  signatures) whose Open, Selection and body are the ones its header commits
-  to, at heights `startHeight..=endHeight` in order, of the Manifest's network,
-  with one source protocol profile and one execution profile across the Batch,
-  the child of the previous BlockID starting at `parentBlockId`; the last
-  BlockID is `lastBlockId` and the accumulator equals `replayCommitment`.
-- The signature obligations of the records (Metis `ReplayInputs::auth_roots`),
-  folded from `initial_auth_list_commitment(network, source profile, start,
-  end, parentBlockId)` with `append_auth_height` per height, equal
-  `authListCommitment`.
+- The stream the blobs carry is the one the Manifest commits to. This is
+  Metis's own check, `BatchManifest::bind_stream_with`, under the rules of
+  the schedule's last version: the segments decode exactly (NONE or Zstd),
+  within the limits of a segment and of a Batch; the public keys are the
+  ones the records' key reveals name, and no other; each record is a
+  canonical SSZ `ReplayInputs` whose body is the one its header commits to,
+  at heights `startHeight..=endHeight` in order, of the Manifest's network
+  and of that protocol version, the child of the previous BlockID starting
+  at `parentBlockId`, with execution times from `startExecutionTime` to
+  `endExecutionTime`; the last BlockID is `lastBlockId`, the accumulator
+  equals `replayCommitment`, and the fold of the records' signature
+  obligations equals `authListCommitment`.
+
+The blob authentication is this repository's: Metis's `bind_replay` checks a
+blob against its versioned hash with `c-kzg`, which does not build for the
+zkVM, so the program opens each blob with the patched `kzg-rs` and gives
+Metis the unpacked stream.
 
 `L1Settlement.acceptRange` does not open blobs. The BatchID commits to
 `blobHashesRoot`, `publishDA` sets a bit of `publishedBitmap[BatchID]` for
-every blob it checked against that root, and the aggregation guest requires
-all `blobCount` bits.
+every blob it checked against that root, and the aggregation guest commits
+to all `blobCount` bits, which the settlement compares with the bitmap it
+holds.
 
 ## Input
 
@@ -64,37 +65,31 @@ Read in this order (`ZKMStdin`):
 
 | # | Call | Value |
 | --- | --- | --- |
-| 1 | `write(&[u8; 32])` | Settlement instance ID (public) |
-| 2 | `write(&[u8; 32])` | BlockID domain of the source profile (public) |
-| 3 | `write_vec` | `abi.encode(BatchManifest)` |
-| 4 | `write_vec` | The versioned hash of every blob, 32 bytes each, in Batch order |
-| 5 | `write_vec` | All blobs, 131072 bytes each, in the same order |
-| 6 | `write_vec` | Per blob, its 48-byte KZG commitment and the 48-byte proof at its `z` |
+| 1 | `write(&ScheduleWitness)` | The protocol schedule: the initial version and the upgrades up to the Batch's version |
+| 2 | `write_vec` | `abi.encode(BatchManifest)` |
+| 3 | `write_vec` | The versioned hash of every blob, 32 bytes each, in Batch order |
+| 4 | `write_vec` | All blobs, 131072 bytes each, in the same order |
+| 5 | `write_vec` | Per blob, its 48-byte KZG commitment and the 48-byte proof at its `z` |
 
 ## Output
 
-`abi.encode(DaPublicValues)`, 13 words:
+`abi.encode(DaPublicValues)`, 14 words:
 
 | Field | Value |
 | --- | --- |
 | `network` | The Manifest's network instance ID |
-| `instance` | Settlement instance ID, as given; the KZG challenges bind it |
-| `sourceProtocolProfile` | The protocol profile every record names |
+| `scheduleCommitment` | The commitment to the schedule, as `L1Settlement` holds it for the version |
+| `protocolVersion` | The schedule's last version, which every record names |
 | `daCodecVersion` | 1 |
-| `blockIdDomain` | As given |
 | `batch` | BatchID |
-| `startHeight`, `endHeight`, `parentBlockId`, `lastBlockId` | The Manifest's |
+| `startHeight`, `endHeight`, `startExecutionTime`, `endExecutionTime`, `parentBlockId`, `lastBlockId` | The Manifest's |
 | `replay` | `replayCommitment` |
 | `authListCommitment` | The Manifest's, equal to the fold of the records' obligations |
-| `blobCount` | Number of blobs, `ceil(encodedLength / 126976)` |
+| `blobCount` | Number of blobs, `ceil(encodedLength / 130048)` |
 
 The aggregation guest ([`guest/aggregation`](aggregation.md)) checks them
-against the signature proof, the range proofs, the adjacent Batches and the
-settlement's `publishedBitmap`. The settlement profile is not part of them:
-nothing here depends on it. The BlockID domain needs no separate check: the
-Manifest fixes `parentBlockId` and `lastBlockId`, and another domain derives
-other BlockIDs, so the chain would not end at `lastBlockId`. Aggregation
-still requires one domain across the Batches of a settlement.
+against the signature proof, the range proofs and the adjacent Batches, and
+commits to the publication of all `blobCount` blobs.
 
 ## Build and run
 
@@ -104,21 +99,16 @@ Needs the `zkm` Rust toolchain and clang (for `blst`, a C dependency of
 ```sh
 guest/build.sh da
 cargo run --release -p metis-host --bin execute-da -- \
-    guest/da/target/mipsel-zkm-zkvm-elf/release/metis-da-program [archive [dense]]
+    guest/da/target/mipsel-zkm-zkvm-elf/release/metis-da-program [archive]
 ```
 
 `execute-da` checks the committed bytes against `metis_da::verify`. Without an
-archive it runs the Metis `spec/testvectors/da/segment` vector (one record, one
-Zstd Segment, one blob), with KZG proofs from `c-kzg`. With Metis
-`spec/testvectors/settlement-capacity/history.tar.gz` it runs that archive's
-Batch (39 heights, 133 blobs, the 16 MiB maximum) with the commitments and
-proofs Metis's Go publisher computed. That Batch's records are mostly zero
-bytes (2232 of its 544768 field elements are not zero); with `dense` as a
-third argument, `execute-da` replaces the transactions of every record's
-candidate with pseudo-random bytes of the same length and recomputes the
-commitments and proofs with `c-kzg`.
+archive it runs the Metis `spec/testvectors/da/segment` vector (one blob).
+With Metis `spec/testvectors/settlement-capacity/history.tar.gz` it runs the
+larger Batch of that archive (39 heights, 133 blobs) under the versioned
+hashes its publisher recorded. KZG commitments and proofs come from `c-kzg`.
 Native tests: `cargo test -p metis-da`; they also reject a changed commitment
-or proof, and proofs made for another settlement instance.
+or proof, another schedule, and a Batch of another protocol version.
 
 Patches and forks in this workspace:
 
@@ -137,24 +127,39 @@ Patches and forks in this workspace:
 
 ## Cost
 
-The figures below were measured before records lost their signatures and
-gained the obligations commitment; they have not been measured again (the
-one-blob vector now costs 6.08M in all). The
-blob and KZG parts are unchanged. Replay now also derives each record's
-obligation roots, which hashes the candidate once more per height.
-
-In the Ziren executor:
+In the Ziren executor (2026-12-23):
 
 | Batch | Blobs | Cycles | Blob checks | KZG batch check | Decode and replay |
 | --- | --- | --- | --- | --- | --- |
-| Metis `spec/testvectors/da/segment` | 1 | 5.8M | 0.5M | 4.2M | 0.2M |
-| Metis `settlement-capacity` | 133 | 142.1M | 65.3M | 12.0M | 64.0M |
-| Metis `settlement-capacity`, `dense` | 133 | 179.4M | 102.1M | 12.5M | 64.0M |
+| Metis `spec/testvectors/da/segment` | 1 | 6.9M | | | |
+| Metis `settlement-capacity`, its larger Batch | 133 | 1,687.6M | 81.5M | 12.0M | 1,594.0M |
 
 Blob checks are the challenge, the 4096-point evaluation, `keccak256(blob)`,
-the payload, the versioned hash and point decoding. The rest of the one-blob
-run is mostly the evaluation domain (1.0M, once per Batch). Per part, on the
-`dense` Batch:
+the payload, the versioned hash and point decoding.
+
+Decode and replay is Metis's `bind_stream_with`, on 17.2 MB of records:
+
+| Part | Cycles |
+| --- | --- |
+| Signature obligations of the records (`auth_roots`) | 466.9M |
+| Keys the records' key reveals name (`normal_reveal_keys`) | 462.4M |
+| Canonical-SSZ check of a record (`as_ssz_bytes() == bytes`) | 365.7M |
+| Encoding a record again for its hash | 224.6M |
+| Record hashes | 32.5M |
+| Record SSZ decoding | 18.2M |
+| Segment decoding | 18.1M |
+| Body commitments | 3.5M |
+
+The first two each decode a record's candidate, encode it again and compare
+it; SSZ encodes a byte list a byte at a time, and the comparison is bytewise
+on this target. Before the program used Metis's check it had its own replay,
+which encoded no record again; on a Batch of the same size that part cost
+64M, measured before records carried signature obligations. Nothing has been
+done yet to bring Metis's path down in the zkVM.
+
+The figures below are of the blob and KZG parts, which are this
+repository's, on that earlier Batch and its `dense` form (the same Batch
+carrying pseudo-random bytes):
 
 | Part | Cycles |
 | --- | --- |
@@ -165,20 +170,10 @@ run is mostly the evaluation domain (1.0M, once per Batch). Per part, on the
 | KZG: two pairings | 4.1M |
 | KZG: challenge powers (`kzg-rs` `compute_r_powers`) | 2.5M |
 | KZG: both linear combinations | 5.9M |
-| Segment decoding | 16.8M |
-| Record hashes | 27.5M |
-| Record SSZ decoding | 18.1M |
-| Record canonical-SSZ check | 0.5M |
-
-On the Batch as recorded, the evaluation is 18.9M (zero elements are skipped)
-and the linear combinations 5.4M; the other parts are the same.
 
 With the previous evaluation (batch inversion, five `uint256_mulmod` calls
-per element, software addition), `kzg-rs` `verify_kzg_proof_batch` and
-`as_ssz_bytes() == bytes` as the canonical check, the recorded Batch cost
-1218.8M cycles, the `dense` one 1316.9M and the one-blob vector 22.7M.
-Unchanged Metis `bind_replay` with software keccak and ark-ff costs 130.8M
-on the one-blob vector.
+per element, software addition) and `kzg-rs` `verify_kzg_proof_batch`, these
+parts cost about 1.2B cycles on that Batch.
 
 What makes the difference:
 
@@ -187,11 +182,10 @@ What makes the difference:
   call of the BLS12-381 base field addition precompile (the sum of two scalars
   does not reach that modulus). The terms `v_i/(z/ω_i - 1)` are summed as one
   fraction, so there is one inversion per blob and no batch inversion. Blob
-  elements, whose high byte is zero, are used without reduction; roots of unity
+  elements, whose two high bits are zero, are used without reduction; roots of unity
   are computed once per Batch; zero elements are skipped. The 512-bit challenge
-  is reduced with three multiplications. `tests/equivalence.rs` checks the
-  results equal Metis `Position::bind` and `bind_replay` byte for byte, and
-  ark-ff.
+  is reduced with three multiplications. `tests/field.rs` checks the
+  results against ark-ff.
 - `alloy_primitives::keccak256` runs on the keccak sponge precompile
   (`native-keccak` feature, `native_keccak256` in `src/main.rs`). The challenge
   transcript is hashed with two such calls rather than the streaming hasher,
@@ -207,20 +201,8 @@ What makes the difference:
   the group order on the same precompiles (15.5M before, in the 7.2M now).
   `tests/kzg.rs` checks the decisions and the decoding against `kzg-rs` and
   `bls12_381`.
-- The replay commitment is reimplemented in
-  [`crates/da`](../../crates/da/src/replay.rs): each record is hashed with one
-  `keccak256` call, on the precompile. Metis `ReplayAccumulator` uses the
-  streaming `Keccak256`; with it the maximum Batch cost 4.91B cycles, 4.14B of
-  them for decoding and replay. `tests/equivalence.rs` checks the digests equal
-  Metis's.
-- The canonical-SSZ check of a record encodes it without `original_input`
-  and compares the fixed part and the body with the input around that field,
-  instead of encoding the whole record again (376M cycles before: `as_ssz_bytes` appends `original_input` a byte per
-  call, 232M, and the comparison of unaligned buffers is bytewise, 144M).
-  `original_input` is not compared: with equal offsets, decoding took it from
-  the range the encoding puts it in, and a byte list decodes and encodes
-  unchanged. `tests/equivalence.rs` checks the result equals
-  `as_ssz_bytes() == bytes`.
+- Metis's `ReplayAccumulator` hashes each record with one `keccak256` call,
+  which the guest runs on the precompile.
 
 Precompile calls on the `dense` Batch: 2.23M `uint256_mulmod`, 0.57M base
 field operations and 97 thousand G1 additions and doublings, where the

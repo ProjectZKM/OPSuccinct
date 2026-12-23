@@ -138,8 +138,8 @@ pub struct Checkpoint {
     pub network: [u8; 32],
     /// `HistoryRegistry.instance`.
     pub instance: [u8; 32],
-    /// `HistoryRegistry.historyProfile`.
-    pub profile: [u8; 32],
+    /// `HistoryRegistry.historyVersion`.
+    pub version: u32,
     /// Finalized checkpoint epoch the registry registered the block under.
     pub epoch: u64,
     /// Header of the finalized Beacon block.
@@ -175,7 +175,7 @@ pub struct HistoryWitness {
 
 /// The ID `HistoryRegistry.registerFinalizedCheckpoint` registers:
 /// `keccak256(abi.encode(keccak256(CHECKPOINT_TAG), network, instance, epoch,
-/// slot, blockRoot, stateRoot, historyProfile))`.
+/// slot, blockRoot, stateRoot, historyVersion))`.
 pub fn checkpoint_id(
     network: B256,
     instance: B256,
@@ -183,7 +183,7 @@ pub fn checkpoint_id(
     slot: u64,
     block_root: B256,
     state_root: B256,
-    profile: B256,
+    version: u32,
 ) -> B256 {
     keccak256(
         (
@@ -194,7 +194,7 @@ pub fn checkpoint_id(
             slot,
             block_root,
             state_root,
-            profile,
+            version,
         )
             .abi_encode_params(),
     )
@@ -344,26 +344,8 @@ pub fn authenticate_history(
         head.slot,
         block_root,
         head.state_root.into(),
-        checkpoint.profile.into(),
+        checkpoint.version,
     ))
-}
-
-impl HistoryWitness {
-    /// The header of the checkpoint L1 block: the one whose hash the
-    /// checkpoint's Beacon block commits ([`authenticate_history`] checks that
-    /// commitment). Checked here against that hash too, so that a caller
-    /// does not rest on where the header sits in the witness.
-    pub fn checkpoint_block(&self) -> Result<&[u8]> {
-        let header = self
-            .headers
-            .first()
-            .context("no checkpoint L1 block header")?;
-        ensure!(
-            keccak256(header) == B256::from(self.checkpoint.execution),
-            "not the header of the checkpoint L1 block"
-        );
-        Ok(header)
-    }
 }
 
 /// `parentHash` and `parentBeaconBlockRoot` of an RLP execution header: its
@@ -391,7 +373,7 @@ pub fn header_links(raw: &[u8]) -> Result<(B256, B256)> {
 
 /// Split the first RLP item off `bytes`: its payload and what follows. The
 /// item must be a list if `list`, else a string.
-pub(crate) fn rlp_item(bytes: &[u8], list: bool) -> Result<(&[u8], &[u8])> {
+fn rlp_item(bytes: &[u8], list: bool) -> Result<(&[u8], &[u8])> {
     let (&tag, rest) = bytes.split_first().context("empty RLP")?;
     let (short, long) = if list { (0xc0, 0xf7) } else { (0x80, 0xb7) };
     if !list && tag < 0x80 {

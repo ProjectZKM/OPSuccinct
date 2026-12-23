@@ -95,16 +95,24 @@ was run; where it names something below, read it as of that day:
 
 | In the record | Now |
 | --- | --- |
-| Named proof configurations, approved in turn, the previous one accepted in an overlap until it retires (`approveProofConfig`, `retireProofConfig`, `currentProofConfig`, `previousProofConfig`, `PROOF_CONFIG_NAME`) | One proof configuration without a name. `setProgramKeys` or `setProofConfig` replaces it at once and `withdrawProofConfig` clears it. There is no overlap: a proof under the replaced one is rejected |
-| `acceptRange(configName, claim, proof)` | `acceptRange(claim, proof)` |
-| A claim that names the Batches by one commitment | A claim that lists the Batch IDs, at most 64 over at most 1,024 heights. The contract commits to the list |
-| `rangeVerifier` as an immutable of the implementation, so the real verifier needed a new implementation (step 4) | The verifier is a value of the proof configuration. A new verifier is set with the program keys and the implementation stays |
-| A proof configuration of five values | Six: the verifier and those five |
+| Named proof configurations, approved in turn, the previous one accepted in an overlap until it retires (`approveProofConfig`, `retireProofConfig`, `currentProofConfig`, `previousProofConfig`, `PROOF_CONFIG_NAME`) | Proof configurations by `proofConfigHash`, any number enabled at once. `approveProofConfig` adds one and `disableProofConfig` stops one for good. The service settles under its `PROOF_CONFIG_HASH` |
+| `acceptRange(configName, claim, proof)` | `acceptRange(proofConfigHash, claim, proof)` |
+| A claim that names the Batches by one commitment | A claim that lists the Batch IDs, at most 64, with their range of heights and execution times. The contract commits to the list |
+| `rangeVerifier` as an immutable of the implementation, a Ziren verifier, so the real verifier needed a new implementation (step 4) | The verifier of a proof configuration is a `MetisZirenVerifier`, which calls the Ziren verifier |
+| A proof configuration of five values in the settlement | The five values are immutables of that verifier, and the settlement holds its address, a protocol version and a history version |
+| Public values that include the program keys | 28 words without them. The aggregation program commits the keys after those words, and the verifier appends its own |
+| Blob coverage proven from the settlement's storage at the checkpoint's block (`eth_getProof`) | A commitment to the full bitmaps among the public values, which the settlement compares with the bitmaps it holds. No state proof, so no L1 node that keeps old state |
+| Blobs published by offset; 126,976 bytes a blob; at most 133 blobs a Batch | Blobs published in groups of six; 130,048 bytes a blob; at most 256 blobs a Batch |
+| Checkpoints registered by Metis's tools | Also by the service, when none is late enough |
 
 [Settlement](settlement.md#proof-configuration) and
-[Upgrades](upgrade.md) describe the contract as it is.
-[The shrink mode of the service](#the-shrink-mode-of-the-service) ran
-against it with real proofs, and settled one Batch; for what no run did, see
+[Upgrades](upgrade.md) describe the contract as it is. No run with real
+proofs has been made against it yet: the four programs run in the Ziren
+executor on Metis's vectors, and the service's settlement is accepted by the
+contract on a local L1 with pinned fixtures (`prover/tests/l1.rs`).
+[The shrink mode of the service](#the-shrink-mode-of-the-service) settled
+one Batch against the interface before it: one proof configuration without
+a name and `acceptRange(claim, proof)`. For what no run did, see
 [Not covered](#not-covered).
 
 ## Result
@@ -319,8 +327,8 @@ with that order.
   serves state for about the last 128 blocks, here about four minutes. A
   checkpoint older than that makes the aggregation's input unavailable; the
   service keeps asking and goes on when a later checkpoint is registered.
-  [L1 node requirements](prover.md#l1-node-requirements) says what
-  production needs.
+  The programs no longer read that state
+  ([The settlement since](#the-settlement-since)).
 
 ## Not covered
 
@@ -340,11 +348,12 @@ By any run:
 - A multisig or timelock as upgrade owner with the real verifier.
 - reth as the L1 execution node.
 - The proving network backend.
-- A Groth16 settlement with the claim that lists the Batch IDs.
-- The one proof configuration: a settlement that is accepted after
-  `setProgramKeys`, a rejected proof under the replaced configuration, and
-  `withdrawProofConfig`. Metis's contract tests and this repository's
-  `settlement_on_anvil` cover them without real proofs.
+- Any settlement with a real proof against the settlement contract as it is
+  now: through a `MetisZirenVerifier`, under a `proofConfigHash`, with the
+  publication commitment. Metis's contract tests and this repository's
+  `settlement_on_anvil` cover the contract's side without real proofs.
+- A protocol upgrade: two services, one per version.
+- A checkpoint registered by the service on a network with a Beacon chain.
 
 ## Gas under Osaka
 

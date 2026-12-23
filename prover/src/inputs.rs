@@ -27,19 +27,18 @@ use crate::{
 };
 use alloy_primitives::B256;
 use anyhow::{Context, Result, ensure};
-use metis_aggregation::{
-    AggregationInput, OutboxCheckpoint, SignatureJournal, StateAnchor, auth_init, replay_init,
-};
+use metis_aggregation::{AggregationInput, OutboxCheckpoint, StateAnchor};
 use metis_protocol::{
-    BlockIDDomain, Hash,
+    ProtocolVersion,
     normal::{Head, ReplayInputs},
-    signature_batch::append_auth_height,
+    proof_artifact::initial_replay_commitment,
+    signature_batch::{SignaturePublicValues, append_auth_height, initial_auth_list_commitment},
 };
 use metis_range::{
-    HeightInput, OutboxState, ParentInput, RangeInput, RollupConfig, Schedule, Start, replay,
-    replay_step,
+    HeightInput, OutboxState, ParentInput, RangeInput, RollupConfig, ScheduleWitness, Start,
+    replay, replay_step,
 };
-use metis_signature::{BLOCK_ID_DOMAIN, SIGNATURE_PROFILE_ID, SignatureInput};
+use metis_signature::{SIGNATURE_PROOF_VERSION, SignatureInput};
 use ssz::{Decode, Encode};
 use zkm_sdk::ZKMStdin;
 
@@ -48,28 +47,34 @@ use zkm_sdk::ZKMStdin;
 pub struct Settlement {
     pub network: B256,
     pub instance: B256,
-    pub profile: B256,
+    /// The proof configuration settlements are made under.
+    pub proof_config_hash: B256,
+    /// The protocol schedule through the version of that configuration, as
+    /// `L1Settlement` holds it.
+    pub schedule: ScheduleWitness,
+    /// That version: the last of the schedule.
+    pub version: u32,
+    /// `L1Settlement.scheduleCommitments` of that version.
+    pub schedule_commitment: B256,
     /// Execution height of Metis Genesis (not on L1; configured).
     pub execution_genesis: u64,
-    pub outbox: Option<Schedule>,
+    /// `L1Settlement.outboxDomain`, if the settlement has an Outbox.
+    pub outbox: Option<B256>,
 }
 
 /// The replay configuration of the network: of the text of its
 /// `manifest.json` and `authority.json`, the execution height of its Genesis
-/// and the Outbox schedule of its settlement.
+/// and the Outbox domain of its settlement.
 pub fn rollup_config(
     manifest: &str,
     authority: &str,
     execution_genesis: u64,
-    outbox: Option<Schedule>,
+    outbox: Option<B256>,
 ) -> Result<RollupConfig> {
     let manifest: serde_json::Value = serde_json::from_str(manifest).context("manifest JSON")?;
-    let hash = |key: &str| -> Result<B256> { Ok(serde_json::from_value(manifest[key].clone())?) };
     Ok(RollupConfig {
-        instance: hash("Instance")?,
+        instance: serde_json::from_value(manifest["Instance"].clone()).context("Instance")?,
         chain_id: manifest["ChainID"].as_u64().context("ChainID")?,
-        execution_profile: hash("ExecutionProfileID")?,
-        upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
         execution_genesis,
         outbox,
         authority: serde_json::from_str(authority).context("authority JSON")?,
@@ -114,7 +119,7 @@ pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
     let input = rpc.replay_input(h).await?;
     let witness = rpc.replay_witness(h, &input).await?;
     let record = unsigned_record(h, &input.replay)?;
-    let header = match (record.header.kind, record.body.predicate) {
+    let header = match (record.header.kind, record.body.predicate()) {
         (1, _) => input
             .header
             .context("node did not return the execution header")?,
@@ -131,10 +136,9 @@ pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
             witness,
             header,
             requests: vec![],
-            release_code: vec![],
             history: input.history,
         },
-        record.open.publication_plan,
+        record.body.context.publication_plan,
     ))
 }
 
@@ -143,7 +147,7 @@ pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub history: String,
-    /// `open.publication_plan` of the record that left it pending.
+    /// `publication_plan` of the record that left it pending.
     pub plan: [u8; 32],
 }
 
@@ -199,12 +203,13 @@ async fn start_after(
         execution_header: opened.execution_header,
         outbox,
         published: at.published,
+        published_auth_version: at.published_auth_version,
         source_frontier: opened.source_frontier,
         origin_nodes: opened.origin_nodes,
     }));
     let pending = at.pending_history.map(|history| Pending {
         history,
-        plan: record.open.publication_plan,
+        plan: record.body.context.publication_plan,
     });
     Ok((start, pending))
 }
@@ -237,23 +242,18 @@ pub struct Fold {
 
 /// The [`Fold`] of `batch` after `records`, the unsigned records of its
 /// heights from `batch.start` on (none for the start of the Batch itself).
-/// `source_profile` is the source protocol profile of the Batch's records.
+/// `version` is the protocol version of the Batch's records.
 ///
 /// The obligations of a record are the roots Metis `ReplayInputs::auth_roots`
 /// derives from it, as the DA program folds them. The range program derives
 /// the same roots from the parent roles, and aggregation requires the chain
 /// of a Batch to run from its start to the Manifest's commitments.
-pub fn fold(
-    network: B256,
-    source_profile: B256,
-    batch: &BatchInfo,
-    records: &[Vec<u8>],
-) -> Result<Fold> {
-    let domain = BlockIDDomain(Hash(BLOCK_ID_DOMAIN));
-    let mut accumulator = replay_init(network, batch.start, batch.end, batch.parent_block_id);
-    let mut auth = auth_init(
+pub fn fold(network: B256, version: u32, batch: &BatchInfo, records: &[Vec<u8>]) -> Result<Fold> {
+    let mut accumulator =
+        initial_replay_commitment(network, batch.start, batch.end, batch.parent_block_id);
+    let mut auth = initial_auth_list_commitment(
         network,
-        source_profile,
+        ProtocolVersion(version),
         batch.start,
         batch.end,
         batch.parent_block_id,
@@ -261,11 +261,11 @@ pub fn fold(
     for (h, bytes) in (batch.start..).zip(records) {
         let record = unsigned_record(h, bytes)?;
         ensure!(
-            B256::from(record.open.protocol_profile) == source_profile,
-            "height {h} is of another source protocol profile than its Batch"
+            record.body.context.protocol_version.0 == version,
+            "height {h} is of another protocol version than the proof configuration's"
         );
         accumulator = replay_step(accumulator, h, bytes)?;
-        auth = append_auth_height(auth, h, &record.auth_roots(domain)?)?;
+        auth = append_auth_height(auth, h, &record.auth_roots()?)?;
     }
 
     Ok(Fold { accumulator, auth })
@@ -321,8 +321,7 @@ pub async fn range_input(
             start_after(rpc, config, accepted_height, outbox_state(&accepted.outbox)).await?;
         let native = replay(&RangeInput {
             config: rollup.clone(),
-            settlement_instance: settlement.instance,
-            settlement_profile: settlement.profile,
+            schedule: settlement.schedule.clone(),
             batch: batch.id,
             accumulator_before: B256::ZERO,
             auth_before: B256::ZERO,
@@ -341,14 +340,11 @@ pub async fn range_input(
     for h in batch.start..start {
         earlier.push(rpc.replay_input(h).await?.replay);
     }
-    let first = earlier.first().unwrap_or(&heights[0].record);
-    let source_profile = unsigned_record(batch.start, first)?.open.protocol_profile;
-    let before = fold(settlement.network, source_profile.into(), batch, &earlier)?;
+    let before = fold(settlement.network, settlement.version, batch, &earlier)?;
 
     Ok(RangeInput {
         config: rollup.clone(),
-        settlement_instance: settlement.instance,
-        settlement_profile: settlement.profile,
+        schedule: settlement.schedule.clone(),
         batch: batch.id,
         accumulator_before: before.accumulator,
         auth_before: before.auth,
@@ -378,51 +374,55 @@ impl std::fmt::Display for SignedRecordUnavailable {
 
 impl std::error::Error for SignedRecordUnavailable {}
 
-/// The signature guest input of the Batch of `manifest`: its journal, and
-/// per height the witnesses its signed record holds. `records` are, for the
-/// heights `startHeight..=endHeight` in order, the signed record and the
-/// unsigned one the node serves (`record` and `replay` of
-/// `metis_getReplayInput`). A height without a signed record fails with
+/// The signature guest input of the Batch of `manifest` under `schedule`:
+/// its journal, and per height the witnesses its signed record holds.
+/// `records` are, for the heights `startHeight..=endHeight` in order, the
+/// signed record and the unsigned one the node serves (`record` and `replay`
+/// of `metis_getReplayInput`). A height without a signed record fails with
 /// [`SignedRecordUnavailable`].
 pub fn signature_input(
     manifest: &metis_da::Manifest,
+    schedule: &ScheduleWitness,
     records: &[(Option<Vec<u8>>, Vec<u8>)],
 ) -> Result<SignatureInput> {
     ensure!(
-        manifest.startHeight <= manifest.endHeight
-            && (manifest.endHeight - manifest.startHeight) as usize + 1 == records.len(),
+        manifest.start_height <= manifest.end_height
+            && (manifest.end_height - manifest.start_height) as usize + 1 == records.len(),
         "one record per height of the Batch"
     );
     let mut heights = Vec::with_capacity(records.len());
-    let mut source_profile = None;
-    for (h, (signed, unsigned)) in (manifest.startHeight..).zip(records) {
+    for (h, (signed, unsigned)) in (manifest.start_height..).zip(records) {
         let signed = signed
             .as_deref()
             .ok_or(SignedRecordUnavailable { height: h })?;
         let input = metis_signature::HeightInput::from_signed_record(signed)
             .with_context(|| format!("height {h}: signed record"))?;
+
         // The obligations are those of the record the blobs carry.
         ensure!(
             input.record == *unsigned,
             "height {h}: the node's signed record is not its unsigned record with signatures"
         );
-        let record = unsigned_record(h, &input.record)?;
-        source_profile.get_or_insert(B256::from(record.open.protocol_profile));
         heights.push(input);
     }
 
-    let journal = SignatureJournal {
-        network: manifest.networkInstanceId,
-        source_profile: source_profile.context("Batch without heights")?,
-        signature_profile: SIGNATURE_PROFILE_ID,
-        start_height: manifest.startHeight,
-        end_height: manifest.endHeight,
-        parent_block_id: manifest.parentBlockId,
-        last_block_id: manifest.lastBlockId,
-        auth_list_commitment: manifest.authListCommitment,
+    let journal = SignaturePublicValues {
+        network_instance_id: manifest.network_instance_id,
+        protocol_version: schedule.open()?.version,
+        signature_proof_version: SIGNATURE_PROOF_VERSION,
+        start_height: manifest.start_height,
+        end_height: manifest.end_height,
+        parent_block_id: manifest.parent_block_id,
+        last_block_id: manifest.last_block_id,
+        auth_list_commitment: manifest.auth_list_commitment,
     }
-    .encode();
-    Ok(SignatureInput { journal, heights })
+    .encode()
+    .to_vec();
+    Ok(SignatureInput {
+        schedule: schedule.clone(),
+        journal,
+        heights,
+    })
 }
 
 /// The signed and the unsigned record of every height of the Batch of
@@ -432,45 +432,44 @@ pub async fn batch_records(
     manifest: &metis_da::Manifest,
 ) -> Result<Vec<(Option<Vec<u8>>, Vec<u8>)>> {
     let mut records = Vec::new();
-    for h in manifest.startHeight..=manifest.endHeight {
+    for h in manifest.start_height..=manifest.end_height {
         let at = rpc.replay_input(h).await?;
         records.push((at.record, at.replay));
     }
     Ok(records)
 }
 
-/// The DA guest input of a Batch: `manifest` is `abi.encode(Manifest)`,
-/// `hashes` the versioned hashes of its blobs as published, in Batch order,
-/// and `blobs` those blobs. The KZG commitments and proofs are computed here.
+/// The DA guest input of a Batch under `schedule`: `manifest` is
+/// `abi.encode(BatchManifest)`, `hashes` the versioned hashes of its blobs
+/// as published, in Batch order, and `blobs` those blobs. The KZG
+/// commitments and proofs are computed here.
 pub fn da_input(
+    schedule: &ScheduleWitness,
     manifest: Vec<u8>,
-    settlement_instance: B256,
     hashes: &[B256],
     blobs: Vec<u8>,
 ) -> Result<metis_da::DaInput> {
-    let kzg = metis_da::kzg_witness(&manifest, settlement_instance.0, &blobs)?;
+    let kzg = metis_da::kzg_witness(&manifest, &blobs)?;
     let blob_hashes = metis_da::blob_hashes(&kzg);
     ensure!(
         blob_hashes == hashes.concat(),
         "the blobs are not the ones published for the Batch"
     );
     Ok(metis_da::DaInput {
+        schedule: schedule.clone(),
         manifest,
         blob_hashes,
-        settlement_instance: settlement_instance.0,
-        block_id_domain: BLOCK_ID_DOMAIN,
         blobs,
         kzg,
     })
 }
 
-/// The DA guest's stdin, in the order it reads: the settlement instance, the
-/// BlockID domain, `abi.encode(Manifest)`, the ordered blob versioned hashes,
-/// the blobs, the KZG commitment and proof pairs.
+/// The DA guest's stdin, in the order it reads: the protocol schedule,
+/// `abi.encode(BatchManifest)`, the ordered blob versioned hashes, the
+/// blobs, the KZG commitment and proof pairs.
 pub fn da_stdin(input: metis_da::DaInput) -> ZKMStdin {
     let mut stdin = ZKMStdin::new();
-    stdin.write(&input.settlement_instance);
-    stdin.write(&input.block_id_domain);
+    stdin.write(&input.schedule);
     stdin.write_vec(input.manifest);
     stdin.write_vec(input.blob_hashes);
     stdin.write_vec(input.blobs);
@@ -506,20 +505,23 @@ pub struct ChildKeys {
     pub range: [u32; 8],
 }
 
-/// The aggregation input of `batches` (in height order), without its
-/// history and publication witnesses, and the sub-proofs in the order the
-/// guest verifies them and so in the order they are written to its stdin:
-/// every DA proof, then every signature proof, then every range proof.
+/// The aggregation input of `batches` (in height order) for the settlement
+/// `instance` under `proof_config_hash`, without its history witness, and
+/// the sub-proofs in the order the guest verifies them and so in the order
+/// they are written to its stdin: every DA proof, then every signature
+/// proof, then every range proof.
 pub fn aggregation_parts(
     keys: &ChildKeys,
-    settlement: alloy_primitives::Address,
+    instance: B256,
+    proof_config_hash: B256,
     batches: Vec<BatchProofs>,
 ) -> (AggregationInput, Vec<(Vec<u8>, Sub)>) {
     let mut input = AggregationInput {
         da_vkey: keys.da,
         signature_vkey: keys.signature,
         range_vkey: keys.range,
-        settlement: settlement.into(),
+        instance: instance.0,
+        proof_config_hash: proof_config_hash.0,
         ..Default::default()
     };
     let (mut da, mut signatures, mut ranges) = (Vec::new(), Vec::new(), Vec::new());
@@ -599,17 +601,21 @@ mod tests {
                 .map(|r| proven(&format!("range{b}.{r}")))
                 .collect(),
         };
-        let settlement = alloy_primitives::Address::repeat_byte(0x5e);
+        let (instance, proof_config) = (B256::repeat_byte(0x5e), B256::repeat_byte(0x6f));
         let (input, subproofs) = aggregation_parts(
             &keys,
-            settlement,
+            instance,
+            proof_config,
             vec![batch(0, 2), batch(1, 1), batch(2, 3)],
         );
         assert_eq!(
             (input.da_vkey, input.signature_vkey, input.range_vkey),
             ([1; 8], [2; 8], [3; 8])
         );
-        assert_eq!(input.settlement, [0x5e; 20]);
+        assert_eq!(
+            (input.instance, input.proof_config_hash),
+            ([0x5e; 32], [0x6f; 32])
+        );
         let text = |bytes: &[Vec<u8>]| -> Vec<String> {
             bytes
                 .iter()
@@ -645,14 +651,17 @@ mod tests {
         assert_eq!(order, expected);
     }
 
-    /// The DA stdin is the six items the guest reads, in its order.
+    /// The DA stdin is the five items the guest reads, in its order.
     #[test]
     fn da_stdin_is_in_the_guest_read_order() {
+        let schedule = ScheduleWitness {
+            initial: 1,
+            upgrades: vec![(1000, 2)],
+        };
         let input = metis_da::DaInput {
-            manifest: vec![1; 320],
+            schedule: schedule.clone(),
+            manifest: vec![1; 256],
             blob_hashes: vec![2; 64],
-            settlement_instance: [3; 32],
-            block_id_domain: [4; 32],
             blobs: vec![5; 16],
             kzg: vec![6; 192],
         };
@@ -660,9 +669,8 @@ mod tests {
         assert_eq!(
             stdin.buffer,
             vec![
-                bincode::serialize(&[3u8; 32]).unwrap(),
-                bincode::serialize(&[4u8; 32]).unwrap(),
-                vec![1; 320],
+                bincode::serialize(&schedule).unwrap(),
+                vec![1; 256],
                 vec![2; 64],
                 vec![5; 16],
                 vec![6; 192],
@@ -675,27 +683,27 @@ mod tests {
     /// check, and blobs other than the published ones are refused.
     #[test]
     fn da_input_of_a_published_batch() {
-        use alloy_sol_types::SolValue;
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../../crates/da/tests/data/manifest.json")).unwrap();
         let manifest: metis_da::Manifest = serde_json::from_value(v["Manifest"].clone()).unwrap();
         let hashes: Vec<B256> = serde_json::from_value(v["BlobVersionedHashes"].clone()).unwrap();
-        let instance: B256 = v["Settlement"].as_str().unwrap().parse().unwrap();
         let blobs = include_bytes!("../../crates/da/tests/data/blob.bin").to_vec();
-        let input = da_input(manifest.abi_encode(), instance, &hashes, blobs.clone()).unwrap();
+        let schedule = ScheduleWitness {
+            initial: 1,
+            upgrades: vec![],
+        };
+        let input = da_input(&schedule, manifest.abi_encode(), &hashes, blobs.clone()).unwrap();
         assert_eq!(input.blob_hashes, hashes.concat());
-
-        // The vector's BlockID domain is the one the programs pin.
-        assert_eq!(
-            B256::from(input.block_id_domain),
-            v["BlockDomain"].as_str().unwrap().parse::<B256>().unwrap()
-        );
         let public = metis_da::verify(&input).unwrap();
         assert_eq!(public.batch, manifest.id());
         assert_eq!(public.blobCount, 1);
-        assert_eq!(public.authListCommitment, manifest.authListCommitment);
+        assert_eq!(public.authListCommitment, manifest.auth_list_commitment);
+        assert_eq!(
+            public.scheduleCommitment,
+            schedule.open().unwrap().commitment
+        );
 
         let other = [B256::repeat_byte(1)];
-        assert!(da_input(manifest.abi_encode(), instance, &other, blobs).is_err());
+        assert!(da_input(&schedule, manifest.abi_encode(), &other, blobs).is_err());
     }
 }
