@@ -11,12 +11,11 @@ in-memory state.
 >
 > - It needs a Metis whose `L1Settlement` and node have the interface under
 >   [What it needs from Metis](#what-it-needs-from-metis).
-> - No `acceptRange` has been sent against this interface of the settlement.
->   The service has proven one Batch against it and simulated the settlement,
->   in [shrink mode](e2e.md#the-shrink-mode-of-the-service); the Groth16
->   settlements recorded in [docs/e2e.md](e2e.md) were sent against an
->   earlier one, with the same four guests. What is tested is listed under
->   [Tests](#tests).
+> - One Batch has been settled against this interface of the settlement, on
+>   a devnet and in [shrink mode](e2e.md#settled-in-two-transactions), and
+>   none with Groth16: the Groth16 settlements recorded in
+>   [docs/e2e.md](e2e.md) were sent against an earlier one. What is tested
+>   is listed under [Tests](#tests).
 > - L1 is scanned only up to the `safe` (or `finalized`) block; there is no
 >   reorg rollback.
 > - A node that recovered a height from DA cannot serve the signature proof
@@ -415,7 +414,8 @@ gateway at it, before the proof is made or in one step.
   with that verifier.
 - The two transactions were measured on a local node
   ([figures](../contracts/ziren-shrink-verifier/README.md#two-transactions)).
-  The service has not yet sent them in a run.
+  The service has settled a Batch with them on a devnet
+  ([run](e2e.md#settled-in-two-transactions)).
 - A GPU server with the device compact shrink made an aggregation proof and
   shrank it in 14 s, and the packet is 204,126 bytes
   ([run](e2e.md#the-shrink-mode-of-the-service)). An older server proves the
@@ -433,9 +433,9 @@ gateway at it, before the proof is made or in one step.
 - The log line `shrunk` carries the duration, the sizes of the two packets
   and the profile ID.
 
-The settlement cannot be sent as one ordinary transaction yet: it fits the
+The settlement cannot be sent as one ordinary transaction: it fits the
 gas a transaction may use, but it is larger than a node's transaction pool
-takes. [The run](e2e.md#the-shrink-mode-of-the-service) has the
+takes. That is why it is sent as two. [The runs](e2e.md#the-shrink-mode-of-the-service) have the
 measurements.
 
 ## Changing the proof configuration
