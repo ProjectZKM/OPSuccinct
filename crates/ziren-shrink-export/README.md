@@ -1,6 +1,6 @@
 # Shrink export
 
-OPSuccinct-owned codec and trusted verifier-data exporter for
+The ziren-metis codec and trusted verifier-data exporter for
 `CompactShrink<Keccak256Suite>`. Cargo pins Ziren directly; PCS/prover have no
 exporter dependency.
 

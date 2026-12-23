@@ -1,7 +1,7 @@
 # Ziren shrink Solidity verifier
 
 This component verifies `CompactShrink<Keccak256Suite>` proofs directly on an
-EVM chain. Ziren owns the Rust shrinker; OPSuccinct owns the Solidity backend, codec,
+EVM chain. Ziren owns the Rust shrinker; ziren-metis owns the Solidity backend, codec,
 trusted machine exporter and Python/Yul generator.
 
 | Part | Role |
@@ -194,7 +194,7 @@ build and representative proof. See [verification cost](../../docs/settlement.md
 the figures measured on a settlement.
 
 Follow [the shrink verifier guide](../../docs/shrink-verifier.md) to produce a shrink proof with
-Ziren, export it with OPSuccinct, compile the Solidity verifier and run verification
+Ziren, export it with ziren-metis, compile the Solidity verifier and run verification
 on a local EVM. Compiler plans, proof packets and deployment records stay external.
 
 ## Design

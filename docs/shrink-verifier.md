@@ -4,7 +4,7 @@ The steps below prove a guest with the pinned Ziren, export the shrink proof,
 build the Solidity verifier, then deploy and verify it on a local EVM.
 
 You need Python 3.11+, solc 0.8.30, Foundry (`anvil`) and the Rust toolchain of
-the pinned Ziren revision. Run every command from the OPSuccinct root. All
+the pinned Ziren revision. Run every command from the ziren-metis root. All
 outputs go under `$WORK`, which must be outside the repository.
 
 ```sh

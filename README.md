@@ -1,8 +1,8 @@
-# OPSuccinct
+# ziren-metis
 
-OPSuccinct contains the proposed Metis validity bridge and the Solidity verifier for
+ziren-metis contains the proposed Metis validity bridge and the Solidity verifier for
 Ziren compact shrink proofs. Ziren supplies the proof system through a pinned
-Cargo dependency; OPSuccinct supplies the exporter, on-chain verifier and bridge design.
+Cargo dependency; ziren-metis supplies the exporter, on-chain verifier and bridge design.
 
 | Read | Purpose |
 | --- | --- |
