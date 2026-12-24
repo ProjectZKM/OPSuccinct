@@ -271,9 +271,21 @@ deploy_verifier() {
   create "0x$(code entry)${args#0x}"
 }
 
+# A creation whose gas was estimated before the devnet's Gloas fork and that is
+# mined after it runs out of gas, since creations cost state gas from there.
+# The next estimate is right.
 create() {
-  cast send --private-key "$KEY" --json --create "$1" < /dev/null |
-    jq -er 'select(.status == "0x1").contractAddress' || die "a contract creation failed"
+  local attempt address
+
+  for attempt in 1 2 3; do
+    if address=$(cast send --private-key "$KEY" --json --create "$1" < /dev/null |
+      jq -er 'select(.status == "0x1").contractAddress'); then
+      echo "$address"
+      return
+    fi
+  done
+
+  die "a contract creation failed"
 }
 
 # program_hash PROOF: the verification program of the Ziren version a saved
