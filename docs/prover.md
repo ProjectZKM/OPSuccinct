@@ -14,9 +14,7 @@ state.
 > - It needs a Metis whose `L1Settlement` and node have the interface under
 >   [What it needs from Metis](#what-it-needs-from-metis).
 > - It has settled against this interface only on a devnet, in
->   [shrink mode](e2e.md#under-a-proof-configuration). The Groth16
->   settlements in [docs/e2e.md](e2e.md) were sent against an earlier
->   interface. [Tests](#tests) lists what is covered.
+>   [shrink mode](e2e.md#result). [Tests](#tests) lists what is covered.
 > - L1 is scanned only up to the `safe` (or `finalized`) block. There is no
 >   reorg rollback.
 > - A node that recovered a height from DA cannot serve the signature proof
@@ -68,9 +66,8 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
      Manifest.
 
    Among Batches at the same height the one with the fewest blobs comes
-   first. The frontier holds at most `MAX_SETTLEMENT_BATCHES` Batches and
-   `MAX_SETTLEMENT_HEIGHTS` consensus heights from the cursor. It stops
-   before a Batch of another protocol version than the proof
+   first. The frontier holds at most `MAX_SETTLEMENT_BATCHES` Batches. It
+   stops before a Batch of another protocol version than the proof
    configuration's ([protocol versions](#protocol-versions)).
 
    The settlement checks only that a Batch is registered. Full publication
@@ -304,7 +301,6 @@ Settings are environment variables (also read from `.env`) or flags
 | `RANGE_PROOF_HEIGHTS` | 10 | Most heights per range proof |
 | `MIN_SETTLEMENT_BATCHES` | 1 | Settle once this many leading Batches are proven |
 | `MAX_SETTLEMENT_BATCHES` | 64 | Most Batches per settlement, at most the settlement's `MAX_BATCHES` |
-| `MAX_SETTLEMENT_HEIGHTS` | 1024 | Most consensus heights one settlement advances. The settlement sets no limit |
 | `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
 | `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
 | `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
@@ -332,6 +328,36 @@ stops if:
   the service's: a proof under other programs would be rejected.
 
 Mock mode makes no proof and does not read the verifier's values.
+
+### CUDA backend
+
+Proves on a GPU through Ziren's GPU server (`zkm-gpu-server`). The service
+sends it one request per proof and waits for the answer.
+
+```sh
+PROVER_BACKEND=cuda
+CUDA_RUN_DOCKER=0                              # the server runs already
+CUDA_ENDPOINT=http://127.0.0.1:50600/twirp/    # where it listens
+```
+
+- Without `CUDA_RUN_DOCKER=0` the SDK starts the server itself, in a Docker
+  container. Without `CUDA_ENDPOINT` it expects the server on port 3000.
+- The server must be of the same Ziren version as the service: its image
+  is built for one.
+- The server has no authentication. Publish it on the loopback, or behind
+  a tunnel.
+- The server makes the compressed proofs and, in shrink mode, shrinks the
+  aggregation proof on the device. For Groth16 or PLONK it wraps the proof
+  and the service finishes it on its own CPUs, with the circuit files under
+  `~/.zkm/circuits`. The Ziren verifier on L1 must be the one of those
+  files and of this Ziren version, or the proof is made and then refused.
+- The server needs host memory as well as device memory: about 20 GB idle,
+  and more with the size of the proof. With 80 GB it proved a Batch of 133
+  blobs and not one of 256 ([run](e2e.md#a-full-batch)).
+- `MAX_CONCURRENT_PROOFS` (default 1) is the number of requests the server
+  is given at once.
+
+[`scripts/e2e/run.sh`](../scripts/e2e/run.sh) runs the service this way.
 
 ### Network backend
 
@@ -406,7 +432,7 @@ Groth16 or PLONK.
 
 The proof is sent in two transactions. One would fit the gas limit, but at
 204,126 bytes it is larger than the 131,072 bytes a node's transaction pool
-takes ([measurements](e2e.md#the-shrink-mode-of-the-service)).
+takes.
 
 ### Steps
 
@@ -495,10 +521,9 @@ have the configuration approved before the proof is made.
   packets and the profile ID.
 
 Measurements: [two transactions on a local node](../contracts/ziren-shrink-verifier/README.md#two-transactions),
-[a Batch settled on a devnet](e2e.md#settled-in-two-transactions). A GPU
-server with the device compact shrink made an aggregation proof and shrank
-it in 14 s ([run](e2e.md#the-shrink-mode-of-the-service)). An older server
-shrinks on its own CPUs, which takes minutes.
+[a Batch settled on a devnet](e2e.md#result). A GPU server with the device
+compact shrink made an aggregation proof and shrank it in 14 s. An older
+server shrinks on its own CPUs, which takes minutes.
 
 ## Changing the proof configuration
 

@@ -1,7 +1,8 @@
 # ziren-metis
 
-ziren-metis contains the proposed Metis validity bridge and the Solidity verifier for
-Ziren compact shrink proofs. Ziren supplies the proof system through a pinned
+ziren-metis contains the proposed [Metis](https://github.com/metisl2/metis) validity
+bridge and the Solidity verifier for [Ziren](https://github.com/ProjectZKM/Ziren)
+compact shrink proofs. Ziren supplies the proof system through a pinned
 Cargo dependency; ziren-metis supplies the exporter, on-chain verifier and bridge design.
 
 | Read | Purpose |

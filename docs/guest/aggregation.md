@@ -21,7 +21,7 @@ The settlement contract sees neither, only the public values.
 > - It is built against a Metis branch that is not in Metis `main` yet (see
 >   the [range guest](range.md)).
 > - It has settled on a devnet with a shrink proof
->   ([the run](../e2e.md#under-a-proof-configuration)), not on a public
+>   ([the run](../e2e.md#result)), not on a public
 >   network.
 > - A Gloas L1 that withholds payloads is tested on made-up data only
 >   ([Limits](../l1-anchor.md#limits)).

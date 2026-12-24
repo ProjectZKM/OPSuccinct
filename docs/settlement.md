@@ -119,7 +119,7 @@ An authorized prover calls `acceptRange` ([`L1Settlement.sol`](https://github.co
 
 Any failure, including a rejected proof, reverts with `InvalidRange`.
 
-The contract does not limit the heights of one settlement. The service does (`MAX_SETTLEMENT_HEIGHTS`). That bounds the range proofs one aggregation verifies and the L1 history its checkpoint has to reach back over.
+Neither the contract nor the service limits the heights of one settlement. They are bounded only through the Batches: at most 64, each as large as its blobs hold.
 
 ### Public values
 
@@ -255,29 +255,44 @@ The settlement calls the adapter with a static call. That works because verifyin
 
 ### Verification cost
 
-**Compact shrink, through the adapter.** A settlement of one Batch on a local devnet (2026-12-24, [run](e2e.md#under-a-proof-configuration)):
+Measured on a local devnet on 2026-12-24, through the adapter. Each mode
+settled the same two settlements: one Batch, then two Batches in one
+`acceptRange`.
 
-| Transaction | Gas |
-| --- | --- |
-| `prepare` (first packet) | 12,434,189 |
-| `acceptRange` (second packet) | 7,828,376 |
+**Compact shrink** ([run](e2e.md#result)):
+
+| | Settlement 1 | Settlement 2 |
+| --- | --- | --- |
+| Batches | 1 (heights 1..=2) | 2 (heights 3..=4 and 5) |
+| Range proofs | 1 | 3, one a height (`RANGE_PROOF_HEIGHTS=1`) |
+| `prepare`, gas used | 12,451,592 | 12,344,082 |
+| `acceptRange`, gas used | 7,848,856 | 7,752,600 |
+| First packet | 85,380 B | 85,380 B |
+| Second packet | 121,726 B | 120,190 B |
+| `latestAcceptedHeight` after | 2 | 5 |
 
 The proof is sent in two transactions because one packet of 204,740 bytes is more than a node's transaction pool takes. [The verifier's README](../contracts/ziren-shrink-verifier/README.md) breaks the gas down.
 
-**Groth16.** These figures are from an earlier settlement contract (2026-12-11), whose `acceptRange` called the Ziren verifier directly and whose claim was one word shorter. They have not been measured again with the adapter.
+**Groth16** (`scripts/e2e/run.sh` with `PROOF_MODE=groth16`):
 
-| Settlement | Verifier | Gas | Calldata |
-| --- | --- | --- | --- |
-| 1 Batch | Groth16 (`ZKMVerifierGroth16`) | 1,296,983 | 900 bytes |
-| 3 Batches, one `acceptRange` | Groth16 | 1,219,760 | 964 bytes |
-| 1 Batch | Development fixture, no proof verified | 1,090,547 | 644 bytes |
-| 3 Batches, one `acceptRange` | Development fixture | 1,013,325 | 708 bytes |
+| | Settlement 1 | Settlement 2 |
+| --- | --- | --- |
+| Batches | 1 (heights 1..=2) | 2 (heights 3..=4 and 5) |
+| Range proofs | 1 | 3, one a height (`RANGE_PROOF_HEIGHTS=1`) |
+| `acceptRange`, gas used | 1,313,448 | 1,232,349 |
+| Calldata | 932 B | 964 B |
+| `latestAcceptedHeight` after | 2 | 5 |
 
-The gas is for the whole transaction. Each further Batch adds 32 bytes of calldata and one storage read. The proof does not grow.
+The Groth16 aggregation proof took 101 s and 124 s to make, against 13 s for a shrink proof.
 
-A devnet that runs Gloas is past Osaka on its execution chain, and its gas is not Osaka's. A Groth16 settlement that took 1,288,193 gas on such a devnet took 507,750 on an Osaka node ([measurement](e2e.md#gas-under-osaka)).
+The Groth16 verifier was the `ZKMVerifierGroth16` of the SDK's circuit files, with its `VK_ROOT` set to that of the pinned Ziren. The files were of an earlier release whose recursion keys differ. With the root unchanged the proof was made and `acceptRange` reverted.
 
-**Not measured:** publication (`publishDA`) at representative Batch sizes, proving time and cost of full Batches, and a settlement on a network with an Outbox.
+In both modes:
+
+- The gas is for the whole transaction, on the devnet's fork. That fork is past Osaka, so it is not what a mainnet transaction costs.
+- The gas does not grow with the Batches. Each further Batch adds 32 bytes of calldata and one storage read, and the proof stays the same size.
+
+**Not measured:** publication (`publishDA`) at representative Batch sizes, a Groth16 settlement of a full Batch, a PLONK settlement, and a settlement on a network with an Outbox.
 
 ## Settling several Batches
 
@@ -288,4 +303,4 @@ The service settles when either holds:
 - `MIN_SETTLEMENT_BATCHES` leading Batches have their proofs;
 - `MAX_SETTLEMENT_DELAY` seconds have passed since the first Batch's proofs were complete.
 
-It takes at most `MAX_SETTLEMENT_BATCHES` Batches over at most `MAX_SETTLEMENT_HEIGHTS` consensus heights. In practice proving capacity is the tighter bound: every Batch needs its own DA, signature and range proofs.
+It takes at most `MAX_SETTLEMENT_BATCHES` Batches. In practice proving capacity is the tighter bound: every Batch needs its own DA, signature and range proofs.
