@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 metis-range = { path = "../../crates/range" }
 # Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
 alloy-sol-types = { version = "1", default-features = false }
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
 alloy-primitives = { version = "1", default-features = false, features = ["native-keccak"] }
@@ -41,6 +41,15 @@ p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 ark-bls12-381 = { git = "https://github.com/ziren-patches/algebra", branch = "patch-ark-bls12-381-0.6.0-ziren-v2.0.0" }
 # The Fp2 arithmetic of ark-bls12-381 on the Ziren precompiles, through the hooks of this ark-ff.
 ark-ff = { git = "https://github.com/ziren-patches/algebra", branch = "patch-ark-ff-0.6.0-ziren-v2.0.0" }
+
+# One `zkm-zkvm` and one `zkm-lib` in the program. The precompile patches name
+# Ziren by a tag or by its default branch, which would link their own copies
+# of `zkm-lib`; this sends every one of them to the revision pinned above
+# (scripts/check-dependencies.py). A patch must name another source than the
+# one it replaces, which the doubled slash provides.
+[patch."https://github.com/ProjectZKM/Ziren"]
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
 [patch."https://github.com/metisl2/metis"]

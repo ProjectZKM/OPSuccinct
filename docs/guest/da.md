@@ -117,8 +117,10 @@ Patches and forks in this workspace:
   the zkVM. The patch has the same API and always uses `sha2`.
 - `crates/da` depends on Ziren's forks of `kzg-rs` (0.2.7) and `bls12_381`
   (0.8.0) for the trusted setup, the challenge powers, the pairing check and
-  the curve types on the BLS12-381 precompiles. They pull `zkm-lib` from
-  Ziren's default branch, beside this workspace's pin; it only wraps syscalls.
+  the curve types on the BLS12-381 precompiles. They name `zkm-lib` of
+  Ziren's default branch; the guest's manifest sends it, like the `zkm-lib`
+  of the precompile patches, to the revision this workspace pins, so a
+  program links one copy (`scripts/check-dependencies.py`).
 - Ziren precompile patches. `sha2` (0.10.9 and 0.11.3) and `k256` (0.13.4) apply. `bn`
   and `p256` are not in the dependency graph. The `alloy-primitives` 1.4.1
   patch cannot apply: `metis-protocol` needs `alloy-eips` 2, which needs

@@ -46,7 +46,7 @@ Steps 1 to 4 change nothing the running service uses, and are done while it runs
 
 ### 1. Build the new programs
 
-For a new Ziren version, change the Ziren revision in the root `Cargo.toml` and in every `guest/*/Cargo.toml`; `scripts/check-dependencies.py` checks that they agree. For a new revision of the Metis crates, update them in the root `Cargo.lock` and in every `guest/*/Cargo.lock`. Then:
+For a new Ziren version, change the Ziren revision in the root `Cargo.toml`, in `prover/Cargo.toml` and in every `guest/*/Cargo.toml`; `scripts/check-dependencies.py` checks that they agree. For a new revision of the Metis crates, update them in the root `Cargo.lock` and in every `guest/*/Cargo.lock`. Then:
 
 ```sh
 guest/build.sh da && guest/build.sh signature && guest/build.sh range && guest/build.sh aggregation
