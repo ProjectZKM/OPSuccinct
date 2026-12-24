@@ -50,7 +50,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ziren-shrink-export = { path = "../crates/ziren-shrink-export" }
 zkm-pcs = { workspace = true }
 zkm-prover = { workspace = true }
-zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
 
 [dev-dependencies]
 # The Metis history archives the mock node of `tests/node.rs` serves.

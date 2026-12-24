@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 metis-range = { path = "../../crates/range" }
 # Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
 alloy-sol-types = { version = "1", default-features = false }
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
 alloy-primitives = { version = "1", default-features = false, features = ["native-keccak"] }
@@ -50,8 +50,8 @@ ark-ff = { git = "https://github.com/ziren-patches/algebra", branch = "patch-ark
 # (scripts/check-dependencies.py). A patch must name another source than the
 # one it replaces, which the doubled slash provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
-zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
 [patch."https://github.com/metisl2/metis"]
