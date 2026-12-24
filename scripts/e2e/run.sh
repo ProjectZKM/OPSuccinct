@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Settle one Batch with a shrink proof on a local L1: docs/e2e.md, "Commands".
+# Settle one Batch with a real proof on a local L1: docs/e2e.md, "Commands".
 #
 #   scripts/e2e/run.sh all              every stage in order
 #   scripts/e2e/run.sh STAGE...         only these: build l1 contracts batch node
@@ -9,12 +9,23 @@
 # Required:
 #   RUN    directory for everything the run writes, outside both repositories
 #   METIS  checkout of the Metis settlement branch
-#   One of (stage verifier):
+#   One of (stage verifier), unless PROOF_MODE=groth16:
 #     VERIFIER_BUILD  a build of the shrink verifier for this Ziren version
 #     SHRINK_PROOF    a saved shrink proof of this Ziren version, of any
 #                     program, to build the verifier from, with SOLC
 #                     (solc 0.8.30)
 # Optional:
+#   PROOF_MODE=shrink|groth16   the aggregation proof (default shrink). groth16
+#                               deploys the ZKMVerifierGroth16 of
+#                               GROTH16_CIRCUITS, by default the newest
+#                               directory of ~/.zkm/circuits/groth16.
+#                               GROTH16_VK_ROOT replaces its VK_ROOT, for a
+#                               Ziren whose recursion keys are not those of
+#                               the circuit files: the third public input
+#                               of a Groth16 proof of that Ziren
+#   BATCH=small|full            the Batch (default small): heights 1..=2 in one
+#                               blob, or one filled to BATCH_BLOBS blobs
+#                               (256 or 133, default 256)
 #   GPU=docker|fleet|external   how the GPU server is started (default docker);
 #                               external: it runs already, at CUDA_ENDPOINT
 #   GPU_DEVICE, GPU_IMAGE, GPU_PORT, FLEET_APP, FLEET_NAMESPACE
@@ -55,7 +66,9 @@ PROVER_BIN=${PROVER_BIN:-$OPS/target/release/prover}
 PROOF_CONFIG_BIN=${PROOF_CONFIG_BIN:-$OPS/target/release/proof-config}
 EXPORT_BIN=${EXPORT_BIN:-$OPS/target/release/examples/export_fixture}
 NODE_BIN=$RUN/bin/metis-node
-BATCH_END=2   # the Batch is of heights 1..=2
+PROOF_MODE=${PROOF_MODE:-shrink}
+BATCH=${BATCH:-small}
+BATCH_BLOBS=${BATCH_BLOBS:-256}
 # Named after RUN, so that two runs do not share or stop each other's containers.
 RUN_ID=$(basename "$RUN" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-')
 GPU_CONTAINER=zkm-gpu-server-$RUN_ID
@@ -106,13 +119,13 @@ service() {
   exec env \
     DATABASE_URL="${DATABASE_URL:-postgres://postgres:prover@127.0.0.1:$PG_PORT/prover}" \
     L1_RPC="$ETH_RPC_URL" L1_BEACON_RPC="$L1_BEACON_RPC" \
-    METIS_RPC="http://127.0.0.1:$NODE_PORT" \
+    METIS_RPC="${METIS_RPC:-http://127.0.0.1:$NODE_PORT}" \
     SETTLEMENT_ADDRESS="$SETTLEMENT" L1_START_BLOCK="$(jq -er .fromBlock "$W/route.json")" \
     L1_BLOCK_TAG=finalized PROVER_PRIVATE_KEY="$KEY" \
     PROOF_CONFIG_HASH="$(cat "$RUN/proof-config-hash")" \
     PROVER_BACKEND=cuda CUDA_RUN_DOCKER=0 \
-    AGGREGATION_PROOF_MODE=shrink SHRINK_EXPORT_DIR="$RUN/shrink" \
-    MIN_SETTLEMENT_BATCHES=1 LOOP_INTERVAL=10 RUST_LOG=info NO_COLOR=1 \
+    AGGREGATION_PROOF_MODE="$PROOF_MODE" SHRINK_EXPORT_DIR="$RUN/shrink" \
+    MIN_SETTLEMENT_BATCHES="${MIN_SETTLEMENT_BATCHES:-1}" LOOP_INTERVAL=10 RUST_LOG=info NO_COLOR=1 \
     nohup "$PROVER_BIN" "$@"
 }
 
@@ -127,6 +140,10 @@ gpu_answers() {
   status=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "${CUDA_ENDPOINT%/twirp/}/healthz") || return 1
   [ "$status" = 200 ] || [ "$status" = 404 ]
 }
+
+# The last height of the Batch, and of the history the Metis node holds.
+batch_end() { cat "$RUN/batch-end"; }
+history_end() { cat "$RUN/history-end"; }
 
 accepted() { cast call "$SETTLEMENT" 'latestAcceptedHeight()(uint64)' | cut -d' ' -f1; }
 
@@ -167,11 +184,30 @@ stage_contracts() {
 
 stage_batch() {
   settlement
+  local flags=()
   mkdir "$work/history"
-  METIS_GENESIS_SOURCE_DIR=$W/source METIS_MIXED_HISTORY=$W/history \
-    go test -count=1 -run '^TestMixedHistory$' ./node
+
+  case "$BATCH" in
+    small)
+      METIS_GENESIS_SOURCE_DIR=$W/source METIS_MIXED_HISTORY=$W/history \
+        go test -count=1 -run '^TestMixedHistory$' ./node
+      echo 5 > "$RUN/history-end"
+      echo 2 > "$RUN/batch-end"
+      ;;
+    full)
+      # Records that do not compress, so that the Batch fills its blobs.
+      METIS_GENESIS_SOURCE_DIR=$W/source METIS_CAPACITY_HISTORY=$W/history \
+        METIS_CAPACITY_BLOBS=$BATCH_BLOBS \
+        go test -count=1 -run '^TestSettlementBlobCapacity$' ./node
+      find "$W/history" -name '*.ssz' | wc -l | tr -d ' ' > "$RUN/history-end"
+      cp "$RUN/history-end" "$RUN/batch-end"
+      flags=(--none)
+      ;;
+    *) die "BATCH is small or full" ;;
+  esac
+
   "$NODE_BIN" replay signed --network "$work/source" --datadir "$work/producer" \
-    --records "$work/history" --through 5 > "$work/head.json"
+    --records "$work/history" --through "$(history_end)" > "$work/head.json"
 
   export AWS_ACCESS_KEY_ID=metis-da AWS_SECRET_ACCESS_KEY=metis-da-development
   export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
@@ -182,7 +218,7 @@ stage_batch() {
   export METIS_DA_ARCHIVE_CONFIG=$W/da-archive.json
   jq -n --arg endpoint "$endpoint" \
     '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG"
-  bash tools/da/prepare-range.sh "$work" first $BATCH_END
+  bash tools/da/prepare-range.sh "$work" first "$(batch_end)" "${flags[@]}"
 }
 
 node_answers() {
@@ -198,7 +234,7 @@ stage_node() {
   source tools/devnet/standalone.sh
   prepare_standalone_node "$NODE_BIN" "$RUN/node" "$W/source" archive
   "$NODE_BIN" replay signed --datadir "$RUN/node" --network "$W/source" \
-    --records "$W/history" --resume --through 5
+    --records "$W/history" --resume --through "$(history_end)"
   nohup "$NODE_BIN" run --datadir "$RUN/node" --network "$W/source" \
     --history.mode archive --http --http.port "$NODE_PORT" \
     --http.api eth,net,web3,metis > "$RUN/node.log" 2>&1 < /dev/null &
@@ -305,10 +341,43 @@ program_hash() {
 
 # The shrink verifier belongs to a Ziren version, not to a program, and the
 # adapter pins it at its deployment: it comes before the first proof.
+# The Groth16 verifier the SDK's circuit files come with. Its verifying key
+# is the one the service proves against.
+deploy_groth16() {
+  local circuits=${GROTH16_CIRCUITS:-$(ls -d "$HOME"/.zkm/circuits/groth16/v* 2> /dev/null | sort -V | tail -1)}
+  local root=$RUN/groth16 code
+  [ -s "$circuits/ZKMVerifierGroth16.sol" ] || die "no Groth16 circuit files: set GROTH16_CIRCUITS"
+
+  rm -rf "$root"
+  mkdir -p "$root/src/groth16"
+  cp "$circuits/ZKMVerifierGroth16.sol" "$circuits/Groth16Verifier.sol" "$root/src/groth16/"
+  cp "$OPS/contracts/lib/zkm-contracts/contracts/src/IZKMVerifier.sol" "$root/src/"
+
+  if [ -n "${GROTH16_VK_ROOT:-}" ]; then
+    sed -i "/function VK_ROOT()/,/}/ s/return 0x[0-9a-f]*;/return $GROTH16_VK_ROOT;/" \
+      "$root/src/groth16/ZKMVerifierGroth16.sol"
+    grep -q "return $GROTH16_VK_ROOT;" "$root/src/groth16/ZKMVerifierGroth16.sol" ||
+      die "VK_ROOT was not found in the Groth16 verifier"
+  fi
+
+  printf '[profile.default]\nsrc = "src"\nout = "out"\noptimizer = true\noptimizer_runs = 200\n' > "$root/foundry.toml"
+  forge build --root "$root" > "$RUN/verifier.log" 2>&1 || die "the build failed: see $RUN/verifier.log"
+  code=$(jq -er .bytecode.object "$root/out/ZKMVerifierGroth16.sol/ZKMVerifier.json")
+  create "$code"
+}
+
 stage_verifier() {
   settlement
   cd "$OPS"
   local build=${VERIFIER_BUILD:-$RUN/build} program verifier
+
+  if [ "$PROOF_MODE" = groth16 ]; then
+    verifier=$(deploy_groth16)
+    echo "$verifier" > "$RUN/verifier"
+    say "Groth16 verifier $verifier, $(cast call "$verifier" 'VERIFIER_HASH()(bytes32)')"
+    return
+  fi
+
   if [ -z "${VERIFIER_BUILD:-}" ]; then
     : "${SHRINK_PROOF:?set VERIFIER_BUILD, or SHRINK_PROOF to build the verifier from}"
     : "${SOLC:?set SOLC to solc 0.8.30}"
@@ -378,14 +447,14 @@ stage_prove() {
   wait_for 120 "the GPU server at $CUDA_ENDPOINT" gpu_answers
   start_service
   local deadline=$((SECONDS + 3600))
-  until [ -f "$RUN/shrink/public_values.bin" ]; do
+  until grep -qa "proved .*req_type=Aggregation" "$RUN/prover.log"; do
     alive prover "$PROVER_BIN" || die "the service stopped: see $RUN/prover.log"
-    [ "$SECONDS" -lt "$deadline" ] || die "no shrink proof in an hour: see $RUN/prover.log"
+    [ "$SECONDS" -lt "$deadline" ] || die "no aggregation proof in an hour: see $RUN/prover.log"
     sleep 5
   done
 }
 
-settled() { [ "$(accepted)" = $BATCH_END ]; }
+settled() { [ "$(accepted)" = "$(batch_end)" ]; }
 
 stage_settle() {
   settlement
