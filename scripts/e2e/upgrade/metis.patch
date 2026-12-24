@@ -1,0 +1,38 @@
+diff --git a/tools/da/archive-fixture.sh b/tools/da/archive-fixture.sh
+index 9c59ba0..b5db447 100644
+--- a/tools/da/archive-fixture.sh
++++ b/tools/da/archive-fixture.sh
+@@ -13,14 +13,15 @@ if [[ -z ${METIS_DA_ARCHIVE_CONFIG:-} ]]; then
+     "${archive_compose[@]}" up -d --no-deps da-archive >&2
+   fi
+   archive_endpoint="http://$("${archive_compose[@]}" port da-archive 9000)"
+-  archive_request=(curl -fsS --max-time 3 --aws-sigv4 aws:amz:us-east-1:s3 --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY")
++  export AWS_DEFAULT_REGION=us-east-1
++  archive_request=(aws --endpoint-url "$archive_endpoint" --cli-connect-timeout 3 --cli-read-timeout 3)
+   archive_deadline=$((SECONDS+45))
+-  until "${archive_request[@]}" "$archive_endpoint/" >/dev/null 2>&1; do
++  until "${archive_request[@]}" s3 ls >/dev/null 2>&1; do
+     (( SECONDS < archive_deadline )) || return 1
+     sleep 1
+   done
+-  if ! "${archive_request[@]}" -I "$archive_endpoint/replay-da" >/dev/null 2>&1; then
+-    "${archive_request[@]}" -X PUT "$archive_endpoint/replay-da" >/dev/null
++  if ! "${archive_request[@]}" s3api head-bucket --bucket replay-da >/dev/null 2>&1; then
++    "${archive_request[@]}" s3 mb s3://replay-da >/dev/null
+   fi
+   jq -n --arg endpoint "$archive_endpoint" '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG.tmp"
+   mv "$METIS_DA_ARCHIVE_CONFIG.tmp" "$METIS_DA_ARCHIVE_CONFIG"
+diff --git a/tools/da/settlement-ranges.sh b/tools/da/settlement-ranges.sh
+index f067cd1..ad8a790 100644
+--- a/tools/da/settlement-ranges.sh
++++ b/tools/da/settlement-ranges.sh
+@@ -28,6 +28,9 @@ for name in fulu gloas; do
+     source tools/da/archive-fixture.sh "$work"
+   fi
+   node tools/da/accept-local.mjs "$work" "$name"
++  if [[ ${2:-} == upgrade && $name == fulu ]]; then
++    bash "$UPGRADE_SETTLEMENT" "$work"
++  fi
+   if [[ ${2:-} == snapshot && $name == fulu ]]; then
+     block=$(cast receipt "$(jq -er .transactionHash "$work/fulu.accepted.json")" blockNumber --rpc-url "$el")
+     jq -e --argjson block "$block" '(.carriers|length)>0 and all(.carriers[]; .blockNumber < $block)' "$work/gloas.publication.json" >/dev/null
