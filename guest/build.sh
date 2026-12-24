@@ -23,4 +23,35 @@ export CFLAGS_mipsel_zkm_zkvm_elf="--target=mipsel-unknown-none -march=mips32r2 
 unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 
 cargo build --locked --release --target mipsel-zkm-zkvm-elf
-ls -l "target/mipsel-zkm-zkvm-elf/release/$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["name"])')"
+elf="target/mipsel-zkm-zkvm-elf/release/$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["name"])')"
+ls -l "$elf"
+
+# The zkVM proves a table with a row for every word of the program image in
+# every shard, padded to a power of two: the first word over the power of two
+# the image is under doubles that table. These are the ones the programs are
+# under now. Raise one knowingly.
+case $program in
+  range) limit=$((1 << 20)) ;;
+  da) limit=$((1 << 19)) ;;
+  signature | aggregation) limit=$((1 << 16)) ;;
+  *) limit=0 ;;
+esac
+python3 - "$elf" "$limit" <<'PY'
+import struct, sys
+
+elf, limit = open(sys.argv[1], "rb").read(), int(sys.argv[2])
+offset, = struct.unpack_from("<I", elf, 28)
+size, count = struct.unpack_from("<HH", elf, 42)
+# Every loaded segment, up to its size in memory.
+words = 0
+for i in range(count):
+    kind, _, _, _, _, memory = struct.unpack_from("<6I", elf, offset + i * size)
+    if kind == 1:
+        words += (memory + 3) // 4
+if limit == 0:
+    print(f"program image: {words} words")
+    sys.exit(0)
+print(f"program image: {words} words, {100 * words / limit:.1f}% of the limit of {limit}")
+if words > limit:
+    sys.exit(f"the program image has {words} words, over the limit of {limit}: its table would double in every shard")
+PY
