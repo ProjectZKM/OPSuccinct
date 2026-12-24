@@ -2,7 +2,7 @@
 
 Ziren proof that replaying the unsigned records of consecutive heights of one
 Batch, from an accepted state, gives a post-state.
-It runs the Metis state transition (`metis-execution-stf` `RangeReplay`): the
+It runs the Metis state transition (`metis-execution-stf` `StateReplay`): the
 consensus transition, the EVM execution of NORMAL blocks, and the L1 source
 updates (an L1 source is the L1 anchor of
 [L1 anchor authentication](../l1-anchor.md)). It checks no signature: it commits the signature obligations of the
@@ -29,19 +29,21 @@ It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
 
 ## Where a range starts
 
-- **Genesis.** `RangeReplay::from_genesis` checks the Genesis head against the
-  network identity and takes the first L1 source from its evidence.
-- **An accepted parent H > 0.** `RangeReplay::from_parent` rebuilds the replay
-  cursor and authenticates it against the parent:
+- **Genesis.** `StateParent::from_witness_genesis_with` checks the Genesis
+  head against the network identity and takes the first L1 source from its
+  evidence.
+- **An accepted parent H > 0.** Metis `StateParent::from_approved` takes the
+  parent state as approved by its caller. The guest has no such caller, so
+  `approve_parent` first authenticates that state against the parent:
   - the head, from the parent's SSZ result header; its BlockID is committed in
     `parent`, which aggregation links to the Batch's `parentBlockId`;
   - the execution height and state root, from the execution header that the
     parent header names by hash;
   - the published L1 source, from the `L1_ANCHOR` leaf of the parent CL state
     (an SMT opening against the parent consensus root);
-  - whether that source is already projected, from the latest `L1Origin`
-    record in the parent execution state (an MPT opening against the parent
-    execution root);
+  - the storage root of `L1Origin` and whether that source is already
+    projected, from the account and its latest record in the parent execution
+    state (MPT openings against the parent execution root);
   - the Outbox checkpoint, taken as given and committed in `parent`, where
     aggregation checks it against the previous range proof's `post`.
 
@@ -51,14 +53,14 @@ It commits `RangePublicValues` for the [aggregation guest](aggregation.md).
 ## What it checks
 
 Each record and witness is checked against the parent head
-(`RangeReplay::advance_unsigned`): height, parent, network and protocol version, the
+(`StateReplay::advance`): height, parent, network and protocol version, the
 validator and the winning sequencer as the parent state binds them, the
 auction, the selection and the result. What remains are the signatures. The
 replay returns the roots of the obligations it derived from those roles: the
 winning Bid by the sequencer's key, the block by the validator's key, and
 the key-reveal proofs of possession.
-The guest folds them with Metis `append_auth_height(auth, height, roots)`,
-from the `authBefore` it is given.
+The replay folds them with Metis `append_auth_height(auth, height, roots)`,
+from the `authBefore` the guest is given.
 
 The protocol version is pinned by the schedule the range is given: the
 replay reads a record under the rules of the version the schedule gives at

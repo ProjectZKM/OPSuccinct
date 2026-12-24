@@ -4440,7 +4440,6 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "alloy-sol-types",
- "alloy-trie",
  "anyhow",
  "ethereum_ssz",
  "metis-aggregation",
@@ -4469,6 +4468,7 @@ dependencies = [
  "metis-da",
  "metis-da-blob",
  "metis-protocol",
+ "metis-schedule",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4478,25 +4478,24 @@ dependencies = [
 [[package]]
 name = "metis-da-blob"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-sol-types",
  "anyhow",
- "ark-bls12-381",
- "ark-ff 0.6.0",
  "ethereum_ssz",
  "metis-protocol",
  "ruzstd",
  "serde",
+ "serde_json",
  "tree_hash",
 ]
 
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -4507,7 +4506,7 @@ dependencies = [
 [[package]]
 name = "metis-execution-stf"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -4551,7 +4550,7 @@ dependencies = [
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -4563,7 +4562,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -4638,10 +4637,22 @@ dependencies = [
  "metis-execution-stf",
  "metis-protocol",
  "metis-range",
+ "metis-schedule",
  "metis-signature",
  "serde",
  "serde_json",
  "tar",
+]
+
+[[package]]
+name = "metis-schedule"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "anyhow",
+ "metis-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4653,6 +4664,7 @@ dependencies = [
  "ethereum_ssz",
  "flate2",
  "metis-protocol",
+ "metis-schedule",
  "serde",
  "serde_json",
  "tree_hash",
@@ -9152,7 +9164,7 @@ dependencies = [
 [[package]]
 name = "zkm-build"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -9163,7 +9175,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-executor"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9202,7 +9214,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-jit"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "dynasmrt",
  "serde",
@@ -9212,7 +9224,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-machine"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -9262,7 +9274,7 @@ dependencies = [
 [[package]]
 name = "zkm-cuda"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "ctrlc",
@@ -9280,7 +9292,7 @@ dependencies = [
 [[package]]
 name = "zkm-curves"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "cfg-if",
  "curve25519-dalek",
@@ -9304,7 +9316,7 @@ dependencies = [
 [[package]]
 name = "zkm-derive"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9326,7 +9338,7 @@ dependencies = [
 [[package]]
 name = "zkm-pcs"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "arrayref",
  "bincode",
@@ -9368,7 +9380,7 @@ dependencies = [
 [[package]]
 name = "zkm-poly"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "itertools 0.13.0",
  "p3-field",
@@ -9397,7 +9409,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "blake3",
@@ -9417,7 +9429,7 @@ dependencies = [
 [[package]]
 name = "zkm-prover"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9456,7 +9468,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-circuit"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "hashbrown 0.14.5",
  "itertools 0.13.0",
@@ -9486,7 +9498,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-compiler"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "backtrace",
  "itertools 0.13.0",
@@ -9507,7 +9519,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-core"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "backtrace",
  "bincode",
@@ -9546,7 +9558,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-derive"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -9555,7 +9567,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-gnark-ffi"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9579,7 +9591,7 @@ dependencies = [
 [[package]]
 name = "zkm-sdk"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM/Ziren.git?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -339,7 +339,7 @@ dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
  "ark-std 0.6.0",
- "zkm-lib 2.0.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -854,7 +854,7 @@ dependencies = [
  "pairing",
  "rand_core 0.6.4",
  "subtle",
- "zkm-lib 2.1.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -2172,7 +2172,7 @@ dependencies = [
  "hex",
  "once_cell",
  "sha2 0.10.9",
- "zkm-lib 2.0.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -2186,7 +2186,7 @@ dependencies = [
  "primeorder",
  "sha2 0.11.3",
  "wnaf",
- "zkm-lib 2.0.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -2307,9 +2307,10 @@ version = "0.1.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
- "alloy-trie",
  "anyhow",
  "metis-da",
+ "metis-da-blob",
+ "metis-protocol",
  "serde",
  "sha2 0.10.9",
 ]
@@ -2328,6 +2329,7 @@ dependencies = [
  "kzg-rs",
  "metis-da-blob",
  "metis-protocol",
+ "metis-schedule",
  "serde",
  "sha2 0.10.9",
  "tree_hash",
@@ -2336,25 +2338,24 @@ dependencies = [
 [[package]]
 name = "metis-da-blob"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-sol-types",
  "anyhow",
- "ark-bls12-381",
- "ark-ff 0.6.0",
  "ethereum_ssz",
  "metis-protocol",
  "ruzstd",
  "serde",
+ "serde_json",
  "tree_hash",
 ]
 
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -2365,7 +2366,7 @@ dependencies = [
 [[package]]
 name = "metis-execution-stf"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -2386,7 +2387,7 @@ dependencies = [
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -2398,7 +2399,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#efbf416c48123f69a6cff42567b68987fc954100"
+source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#806513de1e8a819cc755ee216dcc39696a62c086"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -2431,6 +2432,7 @@ dependencies = [
  "metis-aggregation",
  "metis-execution-stf",
  "metis-protocol",
+ "metis-schedule",
  "serde",
  "serde_json",
 ]
@@ -2445,6 +2447,16 @@ dependencies = [
  "evm2",
  "metis-range",
  "zkm-zkvm",
+]
+
+[[package]]
+name = "metis-schedule"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "anyhow",
+ "metis-protocol",
+ "serde",
 ]
 
 [[package]]
@@ -2631,7 +2643,7 @@ dependencies = [
  "primefield",
  "primeorder",
  "sha2 0.11.3",
- "zkm-lib 2.0.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -3794,7 +3806,7 @@ dependencies = [
  "num-bigint 0.4.8",
  "rand 0.8.8",
  "rustc-hex",
- "zkm-lib 2.0.0",
+ "zkm-lib",
 ]
 
 [[package]]
@@ -4369,86 +4381,21 @@ dependencies = [
 
 [[package]]
 name = "zkm-lib"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?tag=v2.0.0#c9988a098d92bc55a85ca9307c470d1f97be3337"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "cfg-if",
  "elliptic-curve 0.13.8",
  "serde",
  "sha2 0.10.9",
- "zkm-primitives 2.0.0",
-]
-
-[[package]]
-name = "zkm-lib"
-version = "2.1.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git#359a26fc688d89acb5523b42a33e9e14e5dedf26"
-dependencies = [
- "bincode",
- "cfg-if",
- "serde",
- "sha2 0.10.9",
- "zkm-primitives 2.1.0",
-]
-
-[[package]]
-name = "zkm-lib"
-version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
-dependencies = [
- "bincode",
- "cfg-if",
- "elliptic-curve 0.13.8",
- "serde",
- "sha2 0.10.9",
- "zkm-primitives 2.2.0",
-]
-
-[[package]]
-name = "zkm-primitives"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?tag=v2.0.0#c9988a098d92bc55a85ca9307c470d1f97be3337"
-dependencies = [
- "bincode",
- "blake3",
- "hex",
- "lazy_static",
- "num-bigint 0.5.1",
- "p3-field",
- "p3-koala-bear",
- "p3-monty-31",
- "p3-poseidon2",
- "p3-symmetric",
- "serde",
- "sha2 0.10.9",
- "tracing",
-]
-
-[[package]]
-name = "zkm-primitives"
-version = "2.1.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git#359a26fc688d89acb5523b42a33e9e14e5dedf26"
-dependencies = [
- "bincode",
- "blake3",
- "hex",
- "lazy_static",
- "num-bigint 0.5.1",
- "p3-field",
- "p3-koala-bear",
- "p3-monty-31",
- "p3-poseidon2",
- "p3-symmetric",
- "serde",
- "sha2 0.10.9",
- "tracing",
+ "zkm-primitives",
 ]
 
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "blake3",
@@ -4468,7 +4415,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM/Ziren.git?rev=82f394b110a9e31e4cf9965fa06559098a8bee74#82f394b110a9e31e4cf9965fa06559098a8bee74"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=39a1a1f0891b8f817f4b27d00eb23a08aca929cb#39a1a1f0891b8f817f4b27d00eb23a08aca929cb"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -4478,8 +4425,8 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "sha2 0.10.9",
- "zkm-lib 2.2.0",
- "zkm-primitives 2.2.0",
+ "zkm-lib",
+ "zkm-primitives",
 ]
 
 [[package]]

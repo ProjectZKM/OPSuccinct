@@ -7,7 +7,7 @@
 //! blobs carry (`replay` of `metis_getReplayInput`). It starts from the
 //! cursor after `s - 1`:
 //! - the head, from the result header and the execution header of `s - 1`
-//!   (`metis_getReplayParent`; `RangeReplay::from_parent` checks them);
+//!   (`metis_getReplayParent`; `approve_parent` checks them);
 //! - the published L1 source and a pending one, from the Metis node at `s - 1`;
 //! - the Outbox checkpoint: at the accepted height, the anchor on L1;
 //!   further on, the post-state of a native replay from the accepted height;

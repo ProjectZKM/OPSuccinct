@@ -1,7 +1,7 @@
 //! Inputs, replay and public values of the Metis range guest.
 //!
 //! A range proof replays the unsigned records of consecutive heights of one
-//! Batch with Metis `RangeReplay`, either from Genesis or from an accepted
+//! Batch with Metis `StateReplay`, either from Genesis or from an accepted
 //! parent, and commits [`RangePublicValues`]. The aggregation guest joins
 //! range proofs to each other, to the Batch's DA proof and to the Batch's
 //! signature proof.
@@ -12,7 +12,7 @@
 //! state binds them, the auction, the selection and the result. It returns,
 //! per height, the roots of the signature obligations this leaves open: the
 //! winning Bid by the sequencer's key, the result by the validator's key,
-//! and the key-reveal proofs of possession. The guest folds them into a
+//! and the key-reveal proofs of possession. The replay folds them into a
 //! rolling commitment, as it folds the records into the replay accumulator:
 //! `authAfter` is `authBefore` extended by Metis
 //! `append_auth_height(auth, height, roots)` for every height. `authBefore`
@@ -54,17 +54,17 @@ use anyhow::{Context, Result, anyhow, ensure};
 use metis_aggregation::{
     Fact, OutboxCheckpoint, RangePublicValues, StateAnchor, history_facts_digest,
 };
-use metis_execution_stf::replay::{GenesisIdentity, ParentState, RangeReplay};
+use metis_execution_stf::replay::{
+    BatchScope, Fold, GenesisIdentity, ParentEvidence, StateParent, approve_parent,
+};
 use metis_protocol::{
     bridge::Checkpoint,
     l1::{Anchor, Authority, BLOB_FORKS, BeaconPreset, Finality},
-    normal::{Head, ReplayInputs},
-    signature_batch::append_auth_height,
+    normal::Head,
 };
 pub use metis_schedule::ScheduleWitness;
 use serde::{Deserialize, Serialize};
 use ssz::Decode;
-use std::collections::BTreeSet;
 
 #[cfg(feature = "archive")]
 pub mod archive;
@@ -214,13 +214,14 @@ impl RollupConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Start {
     /// At Genesis: its SSZ `normal::Head` and the JSON L1 evidence its
-    /// source is authenticated with. Checked by `RangeReplay::from_genesis`.
+    /// source is authenticated with. Checked by
+    /// `StateParent::from_witness_genesis_with`.
     Genesis { head: Vec<u8>, evidence: String },
     /// At an accepted parent height, see [`ParentInput`].
     Parent(Box<ParentInput>),
 }
 
-/// The parent state `RangeReplay::from_parent` authenticates.
+/// What Metis `approve_parent` authenticates the parent state from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParentInput {
     /// SSZ `normal::Header` of the parent height.
@@ -297,7 +298,7 @@ impl From<&L1Source> for Anchor {
     }
 }
 
-/// The inputs of one height, as `RangeReplay::advance_unsigned` takes them.
+/// The inputs of one height, as `StateReplay::advance` takes them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HeightInput {
     /// SSZ `ReplayInputs`, the unsigned record: the bytes the DA proof decoded.
@@ -434,8 +435,7 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
     let gloas_slot = gloas_slot(&authority);
     let opened = input.schedule.open()?;
     let schedule = opened.replay(config.instance)?;
-    let mut facts = BTreeSet::new();
-    let mut range = match &input.start {
+    let start = match &input.start {
         Start::Genesis { head, evidence } => {
             let head =
                 Head::from_ssz_bytes(head).map_err(|e| anyhow!("Genesis head SSZ: {e:?}"))?;
@@ -448,7 +448,7 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
 
             // The head is committed as `parent`, which `L1Settlement` holds:
             // its BlockID needs no other source.
-            RangeReplay::from_witness_genesis(
+            StateParent::from_witness_genesis_with(
                 schedule,
                 head.block_id.into(),
                 head,
@@ -463,40 +463,61 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
                 &evidence,
             )?
         }
-        Start::Parent(resume) => RangeReplay::from_parent(
-            schedule,
-            config.chain_id,
-            config.execution_genesis,
-            config.outbox,
-            authority,
-            Finality::External,
-            ParentState {
-                header: &resume.header,
-                execution_header: &resume.execution_header,
-                outbox: resume.outbox.map(|c| Checkpoint {
-                    identity: c.identity,
-                    root: c.root,
-                    count: c.count,
-                }),
-                published: (&resume.published).into(),
-                published_auth_version: resume.published_auth_version.0,
-                source_frontier: &resume.source_frontier,
-                origin_nodes: resume
-                    .origin_nodes
-                    .iter()
-                    .cloned()
-                    .map(Bytes::from)
-                    .collect(),
-            },
-        )?,
+        Start::Parent(resume) => {
+            // Metis takes the parent of a resumed replay as approved by its
+            // caller. Here nothing is: the openings authenticate it against
+            // the two state roots of `parent`, which `L1Settlement` holds.
+            let (state, opening) = approve_parent(
+                schedule,
+                config.chain_id,
+                config.execution_genesis,
+                config.outbox,
+                authority,
+                ParentEvidence {
+                    header: &resume.header,
+                    execution_header: &resume.execution_header,
+                    outbox: resume.outbox.map(|c| Checkpoint {
+                        identity: c.identity,
+                        root: c.root,
+                        count: c.count,
+                    }),
+                    published: (&resume.published).into(),
+                    published_auth_version: resume.published_auth_version.0,
+                    source_frontier: &resume.source_frontier,
+                    origin_nodes: resume
+                        .origin_nodes
+                        .iter()
+                        .cloned()
+                        .map(Bytes::from)
+                        .collect(),
+                },
+            )?;
+            StateParent::from_approved(schedule, state, opening)?.with_finality(Finality::External)
+        }
     };
 
-    // The starting parent L1 anchor: INHERIT steps reuse it, so a range that
-    // only inherits still commits to it.
-    facts.insert(fact(range.published()));
-    let parent = state_anchor(range.head(), range.outbox());
-    let mut accumulator = input.accumulator_before;
-    let mut auth = input.auth_before;
+    let from = start.parent_state()?;
+    let parent = state_anchor(&from.head, from.outbox);
+    let first = from.head.h + 1;
+    let last = from.head.h + input.heights.len() as u64;
+
+    // The folds are the Batch's only if they chain from its initial ones,
+    // which the aggregation checks with the Batch itself. The scope is this
+    // range: Metis reads of it the last height and the protocol version.
+    let mut range = start.resume_at(
+        BatchScope {
+            schedule_commitment: opened.commitment,
+            version: opened.version,
+            start: first,
+            end: last,
+            parent_id: from.head.block_id.into(),
+        },
+        Fold {
+            replay: input.accumulator_before,
+            auth: input.auth_before,
+        },
+    )?;
+
     for height in &input.heights {
         let history: Option<serde_json::Value> = height
             .history
@@ -506,32 +527,39 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
             .context("History JSON")?;
         let bytes =
             |items: &[Vec<u8>]| -> Vec<Bytes> { items.iter().cloned().map(Bytes::from).collect() };
+
         // The accumulator is over the given bytes. It reaches the DA proof's
         // only if they are the canonical bytes the DA proof decoded, so the
         // encoding needs no check here.
-        let record = ReplayInputs::from_ssz_bytes(&height.record)
-            .map_err(|e| anyhow!("record SSZ: {e:?}"))?;
-        let (_, roots) = range.advance_unsigned(
-            schedule,
-            record,
+        range.advance_encoded(
+            &height.record,
             &height.witness,
             &height.header,
             &bytes(&height.requests),
             history.as_ref(),
         )?;
-        accumulator = replay_step(accumulator, range.head().h, &height.record)?;
-        // The obligations the replay derived from the parent roles, still to
-        // be shown signed.
-        auth = append_auth_height(auth, range.head().h, &roots)?;
-        if history.is_some() {
-            // The source this History authenticated: pending, or already published.
-            facts.insert(fact(range.pending().unwrap_or(range.published())));
-        }
     }
 
-    let post = state_anchor(range.head(), range.outbox());
+    // The shard: the post-state, both folds, and the L1 sources the replay
+    // used. They are the one published at the start, which a range that only
+    // inherits still priced DA with, and every one a History authenticated.
+    let shard = range.seal_shard()?;
+    let post = state_anchor(&shard.post.head, shard.post.outbox);
+    let accumulator = shard.cumulative.replay;
+    let auth = shard.cumulative.auth;
+    let facts: Vec<Vec<u8>> = shard
+        .facts
+        .iter()
+        .map(|f| {
+            Fact {
+                slot: f.slot,
+                beacon: f.beacon_root,
+                execution: f.execution_hash,
+            }
+            .encode()
+        })
+        .collect();
 
-    let facts: Vec<Vec<u8>> = facts.into_iter().collect();
     Ok(RangeOutput {
         public_values: RangePublicValues {
             network: config.instance,

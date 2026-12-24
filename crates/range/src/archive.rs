@@ -15,10 +15,10 @@ use metis_execution_stf::replay::{GenesisIdentity, RangeReplay};
 use metis_protocol::normal::{INVALID_EXECUTION_BLOCK_SIZE, INVALID_EXECUTION_HASH};
 use metis_protocol::{
     l1::Authority,
-    normal::{Head, ReplayInputs, ReplayRecord, WitnessSections},
+    normal::{Head, ReplayRecord, WitnessSections},
 };
 use serde_json::Value;
-use ssz::{Decode, Encode};
+use ssz::Encode;
 use std::{collections::HashMap, io::Read, path::Path};
 
 pub struct Archive {
@@ -110,41 +110,37 @@ impl Archive {
         })
     }
 
-    /// Replay heights `1..=parent` natively from Genesis. Returns the cursor
+    /// Replay the signed records of heights `1..=parent` from Genesis, as a
+    /// Metis node does. Returns the cursor
     /// after `parent` and the last History supplied on the way, which a
     /// resumed range must supply again while that source is pending.
     pub fn replay_to(&self, parent: u64) -> Result<(RangeReplay, Option<String>)> {
         let config = self.config()?;
-        let opened = self.schedule()?.open()?;
-        let schedule = opened.replay(config.instance)?;
-        let head = self.genesis_head()?;
-        let mut replay = RangeReplay::from_witness_genesis(
-            schedule,
-            head.block_id.into(),
-            head,
+        let mut replay = RangeReplay::from_genesis(
+            self.genesis_head()?,
             GenesisIdentity {
                 instance: config.instance,
                 chain_id: config.chain_id,
-                protocol_version: schedule.plan().initial_version(),
+                protocol_version: self
+                    .schedule()?
+                    .open()?
+                    .replay(config.instance)?
+                    .plan()
+                    .initial_version(),
             },
             None,
             self.authority()?,
-            metis_protocol::l1::Finality::External,
             &self.json("evidence.json")?,
         )?;
         let mut last = None;
         for h in 1..=parent {
             let input = self.height(h)?;
-            let history: Option<Value> = input
-                .history
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?;
-            let record = ReplayInputs::from_ssz_bytes(&input.record)
-                .map_err(|e| anyhow::anyhow!("record SSZ: {e:?}"))?;
-            replay.advance_unsigned(
-                schedule,
-                record,
+
+            // The signed record and the whole History: this cursor is
+            // Metis's own, with its light client.
+            let history = self.json(&format!("{h}.history.json")).ok();
+            replay.advance(
+                self.read(&format!("{h}.ssz"))?,
                 &input.witness,
                 &input.header,
                 &[],
