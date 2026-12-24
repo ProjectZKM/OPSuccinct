@@ -25,6 +25,8 @@ codegen-units = 1
 [patch.crates-io]
 # Upstream needs `ring` off x86_64, which does not build for the zkVM.
 ethereum_hashing = { path = "../patches/ethereum_hashing" }
+# Encodes a list of bytes in one copy; see its `src/lib.rs`.
+ethereum_ssz = { path = "../patches/ethereum_ssz" }
 # Precompile patches
 sha2 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.10.9", package = "sha2" }
 sha2-v0-11 = { git = "https://github.com/ziren-patches/RustCrypto-hashes", branch = "patch-sha2-0.11.3", package = "sha2" }
