@@ -28,6 +28,7 @@ use crate::{
 use alloy_primitives::B256;
 use anyhow::{Context, Result, ensure};
 use metis_aggregation::{AggregationInput, OutboxCheckpoint, StateAnchor};
+use metis_protocol::normal::{INVALID_EXECUTION_BLOCK_SIZE, INVALID_EXECUTION_HASH};
 use metis_protocol::{
     ProtocolVersion,
     normal::{Head, ReplayInputs},
@@ -35,8 +36,8 @@ use metis_protocol::{
     signature_batch::{SignaturePublicValues, append_auth_height, initial_auth_list_commitment},
 };
 use metis_range::{
-    HeightInput, OutboxState, ParentInput, RangeInput, RollupConfig, ScheduleWitness, Start,
-    replay, replay_step,
+    HeightInput, INVALID_PAYLOAD, NORMAL, OutboxState, ParentInput, RangeInput, RollupConfig,
+    ScheduleWitness, Start, replay, replay_step,
 };
 use metis_signature::{SIGNATURE_PROOF_VERSION, SignatureInput};
 use ssz::{Decode, Encode};
@@ -120,12 +121,13 @@ pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
     let witness = rpc.replay_witness(h, &input).await?;
     let record = unsigned_record(h, &input.replay)?;
     let header = match (record.header.kind, record.body.predicate()) {
-        (1, _) => input
+        (NORMAL, _) => input
             .header
             .context("node did not return the execution header")?,
-        // An invalid execution: the replay executes the rejected candidate,
-        // whose header a node keeps from the version that serves it on.
-        (3, 2) => input
+        // A candidate rejected for its execution hash or its block size: the
+        // replay executes it, and a node keeps its header from the version that
+        // serves it on.
+        (INVALID_PAYLOAD, INVALID_EXECUTION_HASH | INVALID_EXECUTION_BLOCK_SIZE) => input
             .candidate_header
             .with_context(|| format!("height {h}: candidate header not available from the node"))?,
         _ => vec![],

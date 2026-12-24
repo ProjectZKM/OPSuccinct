@@ -5,12 +5,14 @@
 //! one. The range inputs carry the unsigned `ReplayInputs` of each record,
 //! as a Batch's blobs do.
 use crate::{
-    HeightInput, L1Source, OutboxState, ParentInput, RollupConfig, ScheduleWitness, Start,
+    HeightInput, INVALID_PAYLOAD, L1Source, NORMAL, OutboxState, ParentInput, RollupConfig,
+    ScheduleWitness, Start,
 };
 use alloy_primitives::B256;
 use alloy_rlp::Header;
 use anyhow::{Context, Result};
 use metis_execution_stf::replay::{GenesisIdentity, RangeReplay};
+use metis_protocol::normal::{INVALID_EXECUTION_BLOCK_SIZE, INVALID_EXECUTION_HASH};
 use metis_protocol::{
     l1::Authority,
     normal::{Head, ReplayInputs, ReplayRecord, WitnessSections},
@@ -201,8 +203,10 @@ impl Archive {
         let r = self.signed_record(h)?;
         let record = r.replay_inputs().as_ssz_bytes();
         let header = match (r.header.kind, r.body.predicate()) {
-            (1, _) => self.read(&format!("{h}.header.rlp"))?.to_vec(),
-            (3, 2) => self.read(&format!("{h}.candidate-header.rlp"))?.to_vec(),
+            (NORMAL, _) => self.read(&format!("{h}.header.rlp"))?.to_vec(),
+            (INVALID_PAYLOAD, INVALID_EXECUTION_HASH | INVALID_EXECUTION_BLOCK_SIZE) => {
+                self.read(&format!("{h}.candidate-header.rlp"))?.to_vec()
+            }
             _ => vec![],
         };
         Ok(HeightInput {

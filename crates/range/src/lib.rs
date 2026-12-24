@@ -69,6 +69,12 @@ use std::collections::BTreeSet;
 #[cfg(feature = "archive")]
 pub mod archive;
 
+/// Result kind of a height whose candidate was executed and installed.
+pub const NORMAL: u8 = 1;
+
+/// Result kind of a height whose candidate was rejected: a CL-only result.
+pub const INVALID_PAYLOAD: u8 = 3;
+
 /// Domain tag of [`RollupConfig::hash`], as in `MetisConfig.sol`.
 pub const ROLLUP_CONFIG_TAG: &[u8] = b"METIS_ZIREN_CONFIG_V1";
 
