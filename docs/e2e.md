@@ -243,10 +243,9 @@ The steps of the run of 2026-12-10, with the contract of that day
    `name1`, `previousProofConfig()` is the genesis one, and
    `settlementProfile()` and `settlementInstance()` are unchanged.
 
-   Now the second and third of these are one call with the implementation
-   in place: `upgradeAndCall(proxy, implementation, setProgramKeys(verifier,
-   the four keys))`, which Metis's `SetProofConfig.s.sol` builds when
-   `METIS_RANGE_VERIFIER` names the verifier ([Upgrades](upgrade.md)).
+   Now none of this is needed: a proof configuration names its verifier,
+   and `approveProofConfig` takes it without a new implementation
+   ([Upgrades](upgrade.md)).
 5. **Checkpoint.** Register a history checkpoint not older than the Batch's
    publications.
 6. **GPU job.** In the job's container, start `zkm-gpu-server`, wait for its
@@ -380,7 +379,7 @@ commits.
 A run of 2026-12-18 proved one Batch (heights 1..=2) on a devnet with the
 service in `AGGREGATION_PROOF_MODE=shrink` and simulated its settlement;
 the transaction was not sent. [A run of 2026-12-23](#settled-in-two-transactions)
-sent it. Both are against the settlement as it is now: one proof
+sent it. Both are against the settlement before the current one: one proof
 configuration that holds the verifier, `acceptRange(claim, proof)`, and a
 claim that lists the Batch IDs.
 

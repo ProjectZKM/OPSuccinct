@@ -56,7 +56,8 @@ range guest        replays heights; checks each new anchor against its execution
 aggregation guest  merges the Facts of all range proofs
                    authenticates each under one checkpoint
                    -> historyCheckpointID
-L1Settlement       requires HistoryRegistry.registered(historyCheckpointID)
+L1Settlement       requires HistoryRegistry.checkpointVersions(historyCheckpointID)
+                   to be the history version of the proof configuration
 ```
 
 ### Facts

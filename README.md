@@ -23,17 +23,18 @@ The Solidity backend verifies `CompactShrink<Keccak256Suite>` proofs of
 Ziren at the revision Cargo pins, whose challenges are in the quintic extension
 (wire format v2). It does not verify proofs of earlier revisions,
 whose challenges are in the quartic extension.
-Metis `L1Settlement` calls an `IZKMVerifier` of [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts),
-which Metis takes as its own dependency: `verifyProof(aggregationVkey, publicValues, proof)`
-on the verifier address it was deployed with, normally a `ZKMVerifierGateway` that
-routes Groth16 and PLONK proofs to the released Ziren verifiers.
-The submodule `contracts/lib/zkm-contracts` here serves only the tests of the
-Solidity backend, which route a shrink proof through that gateway.
+Metis `L1Settlement` calls the verifier of a proof configuration, here a
+`MetisZirenVerifier`. That one calls `verifyProof(aggregationVkey, publicValues, proof)`
+on the `IZKMVerifier` of [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts) it was
+deployed with: a released Groth16 or PLONK verifier, or the entry of the Solidity backend.
+The submodule `contracts/lib/zkm-contracts` gives the contracts here that interface, and
+the tests of the Solidity backend its gateway.
 Clone with `--recurse-submodules`, or run `git submodule update --init --recursive`.
-Settlement itself (DA publication, history checkpoints, the proof's public values
-and program keys, the Accepted cursor) is Metis `L1Settlement`; that the
+Settlement itself (DA publication, history checkpoints, the proof's public values,
+the proof configurations, the Accepted cursor) is Metis `L1Settlement`; that the
 publications cover each Batch is part of the proof; this repository
-supplies the guests and the prover that make the proof, and the shrink verifier.
+supplies the guests and the prover that make the proof, the verifier of a proof
+configuration, which holds the program keys, and the shrink verifier.
 The Metis guests remain proposals. Cargo defines the
 Ziren revision; all generated proofs, verifier builds and measurements stay
 outside the repository.

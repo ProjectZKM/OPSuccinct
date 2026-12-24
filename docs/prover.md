@@ -36,8 +36,8 @@ in-memory state.
   `metis_getReplayWitness`, `metis_getReplayParent`, `metis_getReplayConfig`.
   - A range proof that does not start at Genesis resumes from two openings
     of the parent's state, which it takes from `metis_getReplayParent`.
-  - A height whose NORMAL candidate was rejected for its execution hash is
-    replayed with that candidate's header. The node returns it as
+  - A height whose NORMAL candidate was rejected for its execution hash or
+    its block size is replayed with that candidate's header. The node returns it as
     `candidateHeader`, only for heights it installed since it keeps them.
   - The signatures of a Batch are proven from the node's signed records
     (`record` of `metis_getReplayInput`). A node that recovered a height
@@ -172,14 +172,18 @@ default) the way Metis's `tools/genesis/register-checkpoint.mjs` does:
 1. It reads `light_client/finality_update` of the Beacon node: an attested
    header, the finalized header and the branch between them.
 2. It looks for the L1 block whose parent Beacon root (EIP-4788) is the
-   attested header's root, scanning the Beacon roots contract by timestamp.
-   Until L1 holds that root, it waits.
+   attested header's root, scanning the Beacon roots contract by timestamp
+   over the 8191 slots the contract keeps a root for. Until L1 holds that
+   root, it waits.
 3. If the checkpoint is not registered yet, it sends
    `registerFinalizedCheckpoint` from the prover's key. Registration is open
    to anyone, so the key needs no role for it, only gas.
 
 Nothing is sent while a settlement or its `prepare` is on its way, and the
 registered checkpoint is used once the index has it, under `L1_BLOCK_TAG`.
+Nothing is sent either once the registry registers checkpoints of another
+history version than the proof configuration takes: the service logs it, and
+that configuration settles no more.
 With `REGISTER_CHECKPOINTS=false` the service waits for a checkpoint someone
 else registers.
 
