@@ -114,11 +114,6 @@ pub struct Config {
     /// bounds the aggregation proof.
     #[arg(long, env = "MAX_SETTLEMENT_BATCHES", default_value_t = 64)]
     pub max_settlement_batches: usize,
-    /// Most consensus heights one settlement advances. The settlement sets
-    /// no limit: this bounds the range proofs one aggregation verifies and
-    /// the L1 history its checkpoint has to reach back over.
-    #[arg(long, env = "MAX_SETTLEMENT_HEIGHTS", default_value_t = 1024)]
-    pub max_settlement_heights: u64,
     /// Settle fewer than `MIN_SETTLEMENT_BATCHES` when the oldest unsettled
     /// Batch has waited this long (seconds) since its proofs were complete.
     #[arg(long, env = "MAX_SETTLEMENT_DELAY", default_value_t = 600)]

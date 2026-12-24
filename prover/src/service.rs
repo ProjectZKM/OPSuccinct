@@ -93,9 +93,6 @@ struct Shared {
     /// The registry's network, instance and History version.
     registry_identity: (B256, B256, u32),
     commitments: Commitments,
-    /// `MAX_SETTLEMENT_HEIGHTS`: most consensus heights one settlement
-    /// advances.
-    max_heights: u64,
 }
 
 pub struct Service {
@@ -116,9 +113,6 @@ pub struct Service {
     preparing: Option<Sent>,
     /// The aggregation request whose settlement is being refused.
     refused: Option<Refused>,
-    /// The Batch last reported as advancing more heights than one settlement
-    /// may, so that it is reported once and not in every loop.
-    oversized: Option<B256>,
     /// The Batch last reported as of another protocol version than the proof
     /// configuration's, likewise.
     other_version: Option<B256>,
@@ -321,13 +315,6 @@ async fn schedule_through(
     Ok(ScheduleWitness { initial, upgrades })
 }
 
-/// Whether a settlement from the anchor at consensus height `anchor` to a
-/// Batch ending at `end` advances at most `max` heights, as `acceptRange`
-/// requires.
-pub fn within_heights(anchor: u64, end: u64, max: u64) -> bool {
-    end.saturating_sub(anchor) <= max
-}
-
 impl Service {
     pub async fn new(config: Config) -> Result<Self> {
         let network = crate::proving::Network {
@@ -411,12 +398,6 @@ impl Service {
         );
         let max_batches = config.max_settlement_batches;
 
-        ensure!(
-            config.max_settlement_heights >= 1,
-            "MAX_SETTLEMENT_HEIGHTS must be at least 1"
-        );
-        let max_heights = config.max_settlement_heights;
-
         let rpc = MetisRpc::new(&config.metis_rpc);
         let replay_config = rpc.replay_config().await?;
         let rollup = inputs::rollup_config(
@@ -470,7 +451,6 @@ impl Service {
             protocol_version = version,
             verifier = %route.verifier,
             max_batches,
-            max_heights,
             "programs set up"
         );
 
@@ -551,7 +531,6 @@ impl Service {
                 registry,
                 registry_identity,
                 commitments,
-                max_heights,
                 config,
                 db,
                 rpc,
@@ -571,7 +550,6 @@ impl Service {
             sent: None,
             preparing: None,
             refused: None,
-            oversized: None,
             other_version: None,
             registering: None,
         })
@@ -662,8 +640,7 @@ impl Service {
     /// to that word for every Batch and the settlement to the one it holds,
     /// so a Batch enters the frontier only once it is published in full.
     ///
-    /// At most `MAX_SETTLEMENT_BATCHES` Batches that together advance at
-    /// most `MAX_SETTLEMENT_HEIGHTS` consensus heights from the anchor.
+    /// At most `MAX_SETTLEMENT_BATCHES` Batches.
     ///
     /// The frontier ends before a Batch of another protocol version than the
     /// proof configuration's: `acceptRange` takes Batches of one version
@@ -702,24 +679,6 @@ impl Service {
             let Some(b) = next else { break };
 
             if !self.of_own_version(&b).await? {
-                break;
-            }
-            if !within_heights(
-                anchor.consensusHeight,
-                b.end_height as u64,
-                self.ctx.max_heights,
-            ) {
-                let id = B256::from_slice(&b.batch_id);
-                if out.is_empty() && self.oversized != Some(id) {
-                    self.oversized = Some(id);
-                    warn!(
-                        batch = %id,
-                        start,
-                        end = b.end_height,
-                        max_heights = self.ctx.max_heights,
-                        "the next Batch alone advances more heights than one settlement may; it cannot be settled"
-                    );
-                }
                 break;
             }
             start = b.end_height as u64 + 1;
@@ -1967,17 +1926,6 @@ async fn aggregation_stdin(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_settlement_advances_at_most_the_settled_heights() {
-        // From the anchor at 100, 1,024 heights end at 1,124.
-        assert!(within_heights(100, 101, 1024));
-        assert!(within_heights(100, 1124, 1024));
-        assert!(!within_heights(100, 1125, 1024));
-        // The first settlement, from the genesis anchor.
-        assert!(within_heights(0, 1024, 1024));
-        assert!(!within_heights(0, 1025, 1024));
-    }
 
     #[test]
     fn splits_a_batch_into_range_proofs() {
