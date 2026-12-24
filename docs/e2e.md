@@ -1,20 +1,22 @@
 # End-to-end run with real proofs
 
 A record of settling Metis Batches on a local L1 devnet with real Ziren
-proofs, made on a GPU and verified on chain, by the Groth16 verifier or by
-the shrink verifier.
+proofs, made on a GPU and verified on chain by the Groth16 verifier or the
+shrink verifier.
 
-[Commands](#commands) starts every part of such a run, from the L1 to the
-settlement.
+| Section | Date | What |
+| --- | --- | --- |
+| [Commands](#commands) | | How to start every part of a run, from the L1 to the settlement |
+| [Under a proof configuration](#under-a-proof-configuration) | 2026-12-23, 2026-12-24 | The latest runs: shrink proofs against the current settlement |
+| [The shrink mode of the service](#the-shrink-mode-of-the-service) | 2026-12-18 to 2026-12-23 | Earlier shrink runs and the packet measurements |
+| [Result](#result) | 2026-12-10 | Three Groth16 settlements and the proof configuration cases, on an earlier settlement contract |
+| [A full Batch](#a-full-batch) | 2026-12-10 | One Batch of 133 blobs |
+| [Gas under Osaka](#gas-under-osaka) | 2026-12-09 | Groth16 gas on an Osaka node |
 
-[Result](#result) is the run of 2026-12-10: four programs (DA, signature,
-range, aggregation), a settlement that takes a claim and the name of a proof
-configuration, and Blob coverage checked in the proof. Where a case was run
-more than once, only the latest run is recorded.
-[A full Batch](#a-full-batch) is of an earlier devnet of the same day,
-[Gas under Osaka](#gas-under-osaka) of 2026-12-09, and
-[The shrink mode of the service](#the-shrink-mode-of-the-service) of
-2026-12-18 and 2026-12-23.
+Where a case was run more than once, only the latest run is recorded. The
+settlement contract changed between the runs:
+[The settlement since](#the-settlement-since) maps the old names to the
+current ones.
 
 ## Commands
 
@@ -31,9 +33,9 @@ scripts/e2e/run.sh all
 scripts/e2e/run.sh stop    # stops and removes what the run started
 ```
 
-It is for a local devnet only: the keys are public test keys.
+It is for a local devnet only. The keys are public test keys.
 
-Needed:
+Requirements:
 
 - Linux, Docker and an NVIDIA GPU for Ziren
 - Go, Rust, Foundry, Node.js with pnpm, `jq` 1.7 or later (1.6 rewrites the
@@ -45,9 +47,9 @@ Needed:
 
 ### Stages
 
-Each stage can be run alone, as in `run.sh config prove settle`, which also
-goes on after a failure: what one stage leaves for the next is in `$RUN`. The
-script is where the commands are.
+Stages can be run one at a time, for example `run.sh config prove settle`.
+That is also how to continue after a failure, because each stage leaves what
+the next one needs in `$RUN`. The exact commands are in the script.
 
 | Stage | What it does |
 | --- | --- |
@@ -63,15 +65,17 @@ script is where the commands are.
 | `prove` | Starts the service under that `PROOF_CONFIG_HASH` and waits for the shrink proof. The service registers the history checkpoint it needs |
 | `settle` | Waits until the service has sent `prepare` and `acceptRange` and the settlement has accepted height 2 |
 
-The shrink verifier comes before the first proof: the adapter pins it at its
-deployment, and the service starts only under an approved configuration. It
-belongs to a Ziren version and not to a program, so a build or a shrink proof
-of an earlier run serves. The other settings are in the script's head.
+The shrink verifier is deployed before the first proof, because the adapter
+pins it at deployment and the service starts only under an approved
+configuration. It belongs to a Ziren version, not to a program, so a build
+or a shrink proof from an earlier run can be reused. The other settings are
+at the top of the script.
 
 ### The GPU server
 
-`GPU` selects how it is started. It has no authentication, so it is published
-on the loopback of the GPU machine only, on port 50600 (`GPU_PORT`).
+`GPU` selects how the server is started. The server has no authentication,
+so it listens only on the loopback of the GPU machine, on port 50600
+(`GPU_PORT`).
 
 | `GPU` | |
 | --- | --- |
@@ -81,20 +85,20 @@ on the loopback of the GPU machine only, on port 50600 (`GPU_PORT`).
 
 With the fleet:
 
-- `fleetctl` has to reach the scheduler with an administrator's token. Where
-  that is another machine than the GPU's, run
+- `fleetctl` must reach the scheduler with an administrator's token. If
+  that is only possible from another machine than the GPU's, run
   `GPU=fleet scripts/e2e/run.sh gpu` there and the rest with `GPU=external`.
-- The fleet chooses the node, and the port is on that node's loopback: the
-  service has to run there, or reach it through a tunnel.
-- The fleet needs a health path that answers 200, and the server answers 404
-  to everything but its RPC. So the container also runs
-  [`gpu-front.pl`](../scripts/e2e/gpu-front.pl), which answers `/healthz` and
-  passes every other connection to the server.
+- The fleet chooses the node, and the port is on that node's loopback. The
+  service must run there or reach it through a tunnel.
+- The fleet needs a health path that answers 200, but the server answers
+  404 to everything except its RPC. So the container also runs
+  [`gpu-front.pl`](../scripts/e2e/gpu-front.pl), which answers `/healthz`
+  and passes every other connection to the server.
 
 ## The settlement since
 
-The settlement contract has changed since these runs. The record keeps what
-was run; where it names something below, read it as of that day:
+The settlement contract has changed since the earlier runs. The record keeps
+what was run, so read the names in it as of that day:
 
 | In the record | Now |
 | --- | --- |
@@ -108,13 +112,12 @@ was run; where it names something below, read it as of that day:
 | Blobs published by offset; 126,976 bytes a blob; at most 133 blobs a Batch | Blobs published in groups of six; 130,048 bytes a blob; at most 256 blobs a Batch |
 | Checkpoints registered by Metis's tools | Also by the service, when none is late enough |
 
-[Settlement](settlement.md#proof-configuration) and
-[Upgrades](upgrade.md) describe the contract as it is. One Batch has been
-settled against it with real proofs, in shrink mode:
-[Under a proof configuration](#under-a-proof-configuration). The run
-before it, [Settled in two transactions](#settled-in-two-transactions), was
-against the interface before: one proof configuration without a name and
-`acceptRange(claim, proof)`. For what no run did, see
+[Settlement](settlement.md#proof-configuration) and [Upgrades](upgrade.md)
+describe the current contract. Runs against it, all in shrink mode, are
+under [Under a proof configuration](#under-a-proof-configuration). The run
+before those, [Settled in two transactions](#settled-in-two-transactions),
+used the previous interface: one unnamed proof configuration and
+`acceptRange(claim, proof)`. For what no run covered, see
 [Not covered](#not-covered).
 
 ## Result
@@ -139,13 +142,13 @@ proof 260, padded to 288. The signed transaction (type 2) is 912 bytes.
 Settlements B and C start their range proofs from the accepted height
 (`metis_getReplayParent`).
 
-That is the claim of the settlement then, which named the Batches by one
-commitment. The claim now lists the Batch IDs, so the calldata grows by 32
-bytes a Batch. No Groth16 settlement has been sent with that claim; the
-shrink run of 2026-12-23 sent one.
+That was the claim of the settlement at the time, which named the Batches by
+one commitment. The claim now lists the Batch IDs, so the calldata grows by
+32 bytes per Batch. No Groth16 settlement has been sent with the current
+claim. The shrink runs have.
 
-The gas is that of the devnet's fork, which is past Osaka; see
-[Gas under Osaka](#gas-under-osaka).
+The gas is that of the devnet's fork, which is past Osaka
+([Gas under Osaka](#gas-under-osaka)).
 
 What was checked, in the order of the run:
 
@@ -181,11 +184,13 @@ matched to a proof by the order the service finished them, one at a time:
 | Aggregation, B | Groth16 | 60,320,498 | 128 s |
 | Aggregation, C | Groth16 | 63,786,652 | 80 s |
 
-These Batches are small, one blob each; for a Batch filled to capacity see
-[A full Batch](#a-full-batch). The aggregations of B and C took about twenty
-times the cycles of A, with no longer proving time. They were made when the L1
-chain was about 4,700 blocks long, against a few hundred for the others;
-whether that is the cause was not looked into.
+These Batches are small, one blob each. For a Batch filled to capacity see
+[A full Batch](#a-full-batch).
+
+The aggregations of B and C took about twenty times the cycles of A, with no
+longer proving time. They were made when the L1 chain was about 4,700 blocks
+long, against a few hundred for A. Whether that is the cause was not
+investigated.
 
 What differed from the plan:
 
@@ -303,9 +308,10 @@ with that order.
 - **The signature proof is the largest.** It is one proof for the Batch and
   cannot be split across cards: the aggregation takes one signature proof per
   Batch.
-- **The DA proof costs more than the earlier program's.** That one took 142
-  to 179 million cycles for a full Batch, proven alone on 2026-12-09. Where
-  the difference comes from was not looked into.
+- **The DA proof was expensive.** Most of its cycles were in decoding the
+  records, not in the blob checks. That has since been reduced: the same
+  Batch now runs 336 million cycles in the executor
+  ([DA guest, Cost](guest/da.md#cost)).
 - **Device memory.** The highest memory in use the GPU server logged was
   about 24 GB of the card's 32 GB. It logged `CUDA Error out of memory`
   twice, in one second, each followed by a 4608 MiB block served as two of
@@ -319,8 +325,8 @@ with that order.
 - **A bucket made by hand.** Metis's archive fixture creates the DA archive
   bucket with `curl --aws-sigv4`. curl 7.81 does not send the
   `x-amz-content-sha256` header the archive server requires, so the fixture
-  timed out; the bucket was made with the AWS CLI and
-  `METIS_DA_ARCHIVE_CONFIG` set.
+  timed out. The bucket was made with the AWS CLI and
+  `METIS_DA_ARCHIVE_CONFIG` set, which is what the script does now.
 - **Port of the GPU server.** In this image `zkm-gpu-server` listens on
   30000, not on the 3000 the SDK assumes without `CUDA_ENDPOINT`.
 - **L1 state at the checkpoint.** The service reads the Batch's publications
@@ -531,10 +537,38 @@ From the service's start to the accepted settlement: 2 minutes 35 seconds.
 
 What the devnet of Metis `main` changed for the script:
 
-- **Creations cost state gas after the devnet's Gloas fork** (epoch 16,
-  256 seconds in): a 20 KB kernel of the shrink verifier took 31 million
-  gas, above the 16,777,216 a transaction may ask for before the fork. The
-  script lets `cast` estimate. `forge script` estimates with its own EVM,
-  without state gas, so the adapter's deployment is given 20 times its
-  estimate.
+- **Creations cost state gas after the devnet's Gloas fork** (epoch 16, 256
+  seconds in). A 20 KB kernel of the shrink verifier took 31 million gas,
+  above the 16,777,216 a transaction may ask for before the fork. The script
+  lets `cast` estimate. `forge script` estimates with its own EVM, without
+  state gas, so the adapter's deployment is given 20 times its estimate.
+- **A creation that straddles the fork fails.** One estimated before the
+  fork and mined after it runs out of gas. The script estimates and sends it
+  again.
 - **The DA archive configuration is one object**, not a list.
+
+#### With the current programs
+
+A run of 2026-12-24, same script and settlement: one Batch (heights 1..=2),
+`latestAcceptedHeight` from 0 to 2. The guests were rebuilt on Ziren
+`a9322c28` and Metis `3ca58cbf`, with the `ethereum_ssz` patch
+([DA guest, Cost](guest/da.md#cost)).
+
+- The shrink verifier build of the earlier runs was reused. Ziren's circuits
+  did not change between `82f394b1` and `a9322c28`, so the verifier accepted
+  the new proofs.
+- The adapter was deployed and approved again, because the program keys
+  changed.
+- The service registered the checkpoint of slot 320 itself.
+
+| Transaction | Packet | Gas used |
+| --- | --- | --- |
+| `prepare` on the shrink verifier | 85,380 B | 12,434,189 |
+| `acceptRange` on the settlement, through the adapter | 121,406 B | 7,828,376 |
+
+| Proof | Kind | Time |
+| --- | --- | --- |
+| DA | compressed | 21 s, the first request of the server |
+| Range, 1..=2 | compressed | 10 s |
+| Signature | compressed | 5 s |
+| Aggregation | shrink | 14 s |
