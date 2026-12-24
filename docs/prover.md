@@ -353,7 +353,9 @@ CUDA_ENDPOINT=http://127.0.0.1:50600/twirp/    # where it listens
   files and of this Ziren version, or the proof is made and then refused.
 - The server needs host memory as well as device memory: about 20 GB idle,
   and more with the size of the proof. With 80 GB it proved a Batch of 133
-  blobs and not one of 256 ([run](e2e.md#a-full-batch)).
+  blobs. The DA proof of a Batch of 256 blobs took more than 110 GB: the
+  kernel killed the server at that limit each time
+  ([run](e2e.md#a-full-batch)).
 - `MAX_CONCURRENT_PROOFS` (default 1) is the number of requests the server
   is given at once.
 
