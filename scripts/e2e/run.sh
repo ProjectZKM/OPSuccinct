@@ -45,7 +45,10 @@ OPS=$(cd "$HERE/../.." && pwd)
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 
-[ $# -gt 0 ] || { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 2; }
+# Another script sources this one for its functions: scripts/e2e/obstacles.
+sourced() { [ "${BASH_SOURCE[0]}" != "$0" ]; }
+
+sourced || [ $# -gt 0 ] || { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 2; }
 : "${RUN:?set RUN to a directory outside the repositories}"
 mkdir -p "$RUN/bin"
 RUN=$(cd "$RUN" && pwd)
@@ -181,9 +184,27 @@ stage_contracts() {
   node tools/da/deploy-local.mjs "$work"
 }
 
-stage_batch() {
-  settlement
-  local flags=()
+# The DA archive of the devnet, which the Metis tools publish through.
+archive() {
+  export AWS_ACCESS_KEY_ID=metis-da AWS_SECRET_ACCESS_KEY=metis-da-development
+  export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
+  local compose=(docker compose -f tools/l1/compose.yaml --profile da) endpoint
+  "${compose[@]}" up -d --no-deps da-archive
+  endpoint=http://$("${compose[@]}" port da-archive 9000)
+  bucket() {
+    aws --endpoint-url "$endpoint" s3 ls s3://replay-da > /dev/null 2>&1 ||
+      aws --endpoint-url "$endpoint" s3 mb s3://replay-da
+  }
+  wait_for 60 "the DA archive" bucket
+  export METIS_DA_ARCHIVE_CONFIG=$W/da-archive.json
+  jq -n --arg endpoint "$endpoint" \
+    '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG"
+}
+
+# The signed history of the Metis network, in the node the Batches are built
+# from. BATCH_FLAGS are the flags its Batches are built with.
+history() {
+  BATCH_FLAGS=()
   mkdir "$work/history"
 
   case "$BATCH" in
@@ -200,24 +221,20 @@ stage_batch() {
         go test -count=1 -run '^TestSettlementBlobCapacity$' ./node
       find "$W/history" -name '*.ssz' | wc -l | tr -d ' ' > "$RUN/history-end"
       cp "$RUN/history-end" "$RUN/batch-end"
-      flags=(--none)
+      BATCH_FLAGS=(--none)
       ;;
     *) die "BATCH is small or full" ;;
   esac
 
   "$NODE_BIN" replay signed --network "$work/source" --datadir "$work/producer" \
     --records "$work/history" --through "$(history_end)" > "$work/head.json"
+}
 
-  export AWS_ACCESS_KEY_ID=metis-da AWS_SECRET_ACCESS_KEY=metis-da-development
-  export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
-  local compose=(docker compose -f tools/l1/compose.yaml --profile da) endpoint
-  "${compose[@]}" up -d --no-deps da-archive
-  endpoint=http://$("${compose[@]}" port da-archive 9000)
-  wait_for 60 "the DA archive" aws --endpoint-url "$endpoint" s3 mb s3://replay-da
-  export METIS_DA_ARCHIVE_CONFIG=$W/da-archive.json
-  jq -n --arg endpoint "$endpoint" \
-    '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG"
-  bash tools/da/prepare-range.sh "$work" first "$(batch_end)" "${flags[@]}"
+stage_batch() {
+  settlement
+  history
+  archive
+  bash tools/da/prepare-range.sh "$work" first "$(batch_end)" "${BATCH_FLAGS[@]}"
 }
 
 node_answers() {
@@ -384,13 +401,12 @@ stage_verifier() {
   say "shrink verifier $verifier"
 }
 
-# The proof configuration of the built guests and this network: its adapter
-# is deployed and the upgrade owner approves it.
-stage_config() {
-  settlement
-  [ -s "$RUN/verifier" ] || die "no verifier: run stage verifier"
-  local version history adapter hash route
-  version=$(jq -er .ProtocolVersion "$W/source/manifest.json")
+# approve_config VERSION: the proof configuration of the built guests and this
+# network for a protocol version. Its adapter is deployed and the upgrade
+# owner approves it. Prints the configuration's hash. Call it in a subshell:
+# it sets a trap.
+approve_config() {
+  local version=$1 history adapter hash route
   history=$(jq -er .historyVersion "$W/route.json")
   (cd "$OPS" && "$PROOF_CONFIG_BIN" --network-dir "$W/source") > "$RUN/proof-config.json"
 
@@ -404,8 +420,6 @@ stage_config() {
     forge script script/Deploy.s.sol --rpc-url "$ETH_RPC_URL" --private-key "$KEY" --broadcast \
     --gas-estimate-multiplier 2000 \
     > "$RUN/adapter.log" 2>&1 || die "the adapter was not deployed: see $RUN/adapter.log"
-  rm -f e2e-proof-config.json
-  trap - EXIT
   adapter=$(printed verifier)
   hash=$(printed proofConfigHash)
 
@@ -415,8 +429,16 @@ stage_config() {
     jq -e '.status == "0x1"' > /dev/null || die "approveProofConfig reverted"
   route=$(cast call "$SETTLEMENT" "proofConfigs(bytes32)(address,uint32,uint32,bool)" "$hash" | tr '\n' ' ')
   [ "$route" = "$adapter $version $history true " ] || die "the settlement holds $route under $hash"
+  echo "$hash"
+}
+
+stage_config() {
+  settlement
+  [ -s "$RUN/verifier" ] || die "no verifier: run stage verifier"
+  local hash
+  hash=$(approve_config "$(jq -er .ProtocolVersion "$W/source/manifest.json")")
   echo "$hash" > "$RUN/proof-config-hash"
-  say "adapter $adapter approved as $hash"
+  say "adapter $(printed verifier) approved as $hash"
 }
 
 start_service() {
@@ -425,6 +447,14 @@ start_service() {
   echo $! > "$RUN/prover.pid"
   # Until then the process is still this shell.
   wait_for 10 "the service to start (see $RUN/prover.log)" alive prover "$PROVER_BIN"
+}
+
+stop_service() {
+  alive prover "$PROVER_BIN" || return 0
+  local pid
+  pid=$(cat "$RUN/prover.pid")
+  kill "$pid"
+  while kill -0 "$pid" 2> /dev/null; do sleep 1; done
 }
 
 # The service registers the history checkpoints it needs.
@@ -456,7 +486,7 @@ stage_settle() {
 }
 
 stage_stop() {
-  if alive prover "$PROVER_BIN"; then kill "$(cat "$RUN/prover.pid")"; fi
+  stop_service
   if alive node "$NODE_BIN"; then kill "$(cat "$RUN/node.pid")"; fi
   case "$GPU" in
     docker) docker rm -f "$GPU_CONTAINER" > /dev/null 2>&1 || true ;;
@@ -470,11 +500,17 @@ stage_stop() {
 }
 
 STAGES="build l1 contracts batch node gpu database verifier config prove settle"
-[ "$*" != all ] || eval "set -- $STAGES"
-for stage in "$@"; do
-  case " $STAGES stop " in *" $stage "*) ;; *) die "unknown stage $stage" ;; esac
-done
-for stage in "$@"; do
-  say "$stage"
-  "stage_$stage"
-done
+
+main() {
+  local stage
+  [ "$*" != all ] || eval "set -- $STAGES"
+  for stage in "$@"; do
+    case " $STAGES stop " in *" $stage "*) ;; *) die "unknown stage $stage" ;; esac
+  done
+  for stage in "$@"; do
+    say "$stage"
+    "stage_$stage"
+  done
+}
+
+sourced || main "$@"
