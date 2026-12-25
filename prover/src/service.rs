@@ -49,7 +49,7 @@ use metis_aggregation::aggregate;
 use metis_da_blob::manifest::range_word;
 use metis_range::{RollupConfig, ScheduleWitness};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -115,7 +115,7 @@ pub struct Service {
     refused: Option<Refused>,
     /// The Batch last reported as of another protocol version than the proof
     /// configuration's, likewise.
-    other_version: Option<B256>,
+    other_version: HashSet<B256>,
     /// The checkpoint last registered, or found registered, and not yet in
     /// the index.
     registering: Option<Registering>,
@@ -550,7 +550,7 @@ impl Service {
             sent: None,
             preparing: None,
             refused: None,
-            other_version: None,
+            other_version: HashSet::new(),
             registering: None,
         })
     }
@@ -642,10 +642,11 @@ impl Service {
     ///
     /// At most `MAX_SETTLEMENT_BATCHES` Batches.
     ///
-    /// The frontier ends before a Batch of another protocol version than the
-    /// proof configuration's: `acceptRange` takes Batches of one version
-    /// under a configuration of that version, and the guests replay under
-    /// its rules only.
+    /// A Batch of another protocol version than the proof configuration's
+    /// does not enter the frontier: `acceptRange` takes Batches of one
+    /// version under a configuration of that version, and the guests replay
+    /// under its rules only. The frontier ends where no Batch of the
+    /// service's version is registered.
     ///
     /// Several Batches can be registered at one height on one parent. One
     /// that was refused `MAX_ATTEMPTS` times because of what it published
@@ -668,19 +669,18 @@ impl Service {
                 }
                 let pubs = self.ctx.db.publications(id).await?;
                 match published(b.blob_count as u32, &pubs) {
-                    Ok(Some(_)) => {
+                    // A Batch of another version is not the service's to
+                    // settle, and another Batch at this height may be.
+                    Ok(Some(_)) if self.of_own_version(&b).await? => {
                         next = Some(b);
                         break;
                     }
+                    Ok(Some(_)) => {}
                     Ok(None) => {}
                     Err(e) => warn!(batch = %id, "publications unusable: {e:#}"),
                 }
             }
             let Some(b) = next else { break };
-
-            if !self.of_own_version(&b).await? {
-                break;
-            }
             start = b.end_height as u64 + 1;
             parent = B256::from_slice(&b.last_block_id);
             out.push(b);
@@ -710,8 +710,7 @@ impl Service {
 
         let id = B256::from_slice(&b.batch_id);
 
-        if self.other_version != Some(id) {
-            self.other_version = Some(id);
+        if self.other_version.insert(id) {
             warn!(
                 batch = %id,
                 start = b.start_height,
@@ -903,7 +902,7 @@ impl Service {
                     newest,
                     "HISTORY_CHECKPOINT_ID is older than the newest L1 source; it cannot be used"
                 ),
-                (None, _) => self.register_checkpoint(newest).await?,
+                (None, _) => self.register_checkpoint(newest).await,
             }
             return Ok(());
         };
@@ -922,7 +921,7 @@ impl Service {
             );
 
             if named.is_none() {
-                self.register_checkpoint(newest).await?;
+                self.register_checkpoint(newest).await;
             }
             return Ok(());
         }
@@ -943,7 +942,16 @@ impl Service {
     /// is sent while that checkpoint is still older than the source, while
     /// L1 does not hold its attested root yet, or while one registered here
     /// is on its way into the index.
-    async fn register_checkpoint(&mut self, newest: Option<u64>) -> Result<()> {
+    ///
+    /// A registration that fails is logged and tried again in a later pass:
+    /// the proofs of other Batches do not wait for it.
+    async fn register_checkpoint(&mut self, newest: Option<u64>) {
+        if let Err(e) = self.try_register_checkpoint(newest).await {
+            warn!(newest, "history checkpoint not registered: {e:#}");
+        }
+    }
+
+    async fn try_register_checkpoint(&mut self, newest: Option<u64>) -> Result<()> {
         let ctx = self.ctx.clone();
 
         if !ctx.config.register_checkpoints {
@@ -1746,23 +1754,28 @@ async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     let records = inputs::batch_records(&ctx.rpc, &manifest).await?;
     let input = inputs::signature_input(&manifest, &ctx.settlement.schedule, &records)?;
 
-    // Admission: every signature must verify natively, for the journal the
-    // Manifest gives.
-    let journal = tokio::task::spawn_blocking({
+    // The journal on the left is of the records the network signed, the one
+    // on the right of the Batch's Manifest: the Batch names other records.
+    // Checked first, since the signature check below refuses such a Batch
+    // too, and that refusal would not pass the Batch over.
+    let signed = metis_signature::journal_of(&input.heights)
+        .context("the node's records give no journal")
+        .context(CheckFailed)?;
+
+    if signed.encode()[..] != input.journal[..] {
+        return Err(
+            anyhow::anyhow!("signature journal differs from the Batch's").context(BatchRejected),
+        );
+    }
+
+    // Admission: every signature must verify natively.
+    tokio::task::spawn_blocking({
         let input = input.clone();
         move || metis_signature::verify(&input)
     })
     .await?
     .context("signatures rejected by the native check")
     .context(CheckFailed)?;
-
-    // The journal on the left is of the heights the network signed, the one
-    // on the right of the Batch's Manifest: the Batch names other heights.
-    if journal[..input.journal.len()] != input.journal[..] {
-        return Err(
-            anyhow::anyhow!("signature journal differs from the Batch's").context(BatchRejected),
-        );
-    }
 
     let mut stdin = ZKMStdin::new();
     stdin.write(&input);

@@ -49,18 +49,21 @@
 //! program's key commits to it, and the proof configuration of the settlement
 //! pins that key. A journal naming another version is rejected. The protocol
 //! schedule is an input and is committed.
-use anyhow::{Result, anyhow, ensure};
+use alloy_primitives::B256;
+use anyhow::{Context, Result, anyhow, ensure};
 use metis_protocol::{
-    SignatureProofVersion, SigningKey,
+    Hash, HeaderRoot, SignatureProofVersion, SigningKey, derive_block_id,
     key_reveal::KeyRevealSidecar,
     normal::{ReplayInputs, ReplayRecord},
     signature_batch::{
         SIGNATURE_PUBLIC_VALUES_BYTES, SignatureBatchVerifier, SignaturePublicValues,
+        append_auth_height, initial_auth_list_commitment,
     },
 };
 pub use metis_schedule::ScheduleWitness;
 use serde::{Deserialize, Serialize};
 use ssz::{Decode, Encode};
+use tree_hash::TreeHash;
 
 /// Bytes the guest commits: Metis `SignaturePublicValues` and the schedule
 /// commitment.
@@ -121,6 +124,44 @@ pub struct SignatureInput {
     pub journal: Vec<u8>,
     /// One per height of the Batch, from `startHeight` to `endHeight`.
     pub heights: Vec<HeightInput>,
+}
+
+/// The journal `heights` give as a Batch of their own: the heights and the
+/// BlockIDs of their records, and the fold of the obligations they leave
+/// open. No signature is checked. A Batch whose Manifest gives another
+/// journal names other records than these.
+pub fn journal_of(heights: &[HeightInput]) -> Result<SignaturePublicValues> {
+    let records = heights
+        .iter()
+        .map(|h| ReplayInputs::from_ssz_bytes(&h.record).map_err(|e| anyhow!("record SSZ: {e:?}")))
+        .collect::<Result<Vec<_>>>()?;
+    let (first, last) = (
+        records.first().context("no height")?,
+        records.last().context("no height")?,
+    );
+    let network = B256::from(first.body.context.network_instance_id);
+    let version = first.body.context.protocol_version;
+    let parent = B256::from(first.header.parent_id);
+    let (start, end) = (first.header.height, last.header.height);
+    let mut auth = initial_auth_list_commitment(network, version, start, end, parent);
+
+    for record in &records {
+        auth = append_auth_height(auth, record.header.height, &record.auth_roots()?)?;
+    }
+
+    Ok(SignaturePublicValues {
+        network_instance_id: network,
+        protocol_version: version,
+        signature_proof_version: SIGNATURE_PROOF_VERSION,
+        start_height: start,
+        end_height: end,
+        parent_block_id: parent,
+        last_block_id: derive_block_id(HeaderRoot(Hash(last.header.tree_hash_root().0)))
+            .0
+            .0
+            .into(),
+        auth_list_commitment: auth,
+    })
 }
 
 /// Check every signature of the Batch and return the bytes to commit:

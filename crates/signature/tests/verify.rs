@@ -8,7 +8,7 @@
 //! the Metis revision `Cargo.lock` pins.
 use alloy_primitives::{B256, hex};
 use metis_protocol::{
-    Hash, HeaderRoot, ProtocolVersion, derive_block_id,
+    ProtocolVersion,
     key_reveal::KeyRevealSidecar,
     normal::ReplayRecord,
     signature_batch::{SignaturePublicValues, append_auth_height, initial_auth_list_commitment},
@@ -19,7 +19,6 @@ use metis_signature::{
 use serde_json::Value;
 use ssz::{Decode, Encode};
 use std::io::Read;
-use tree_hash::TreeHash;
 
 fn gz(bytes: &[u8]) -> Value {
     let mut json = String::new();
@@ -108,35 +107,7 @@ fn input() -> SignatureInput {
 
 /// The journal of `heights`, a sub-range of the history, as a Batch of its own.
 fn journal_of(heights: &[HeightInput]) -> SignaturePublicValues {
-    use metis_protocol::normal::ReplayInputs;
-    let records: Vec<ReplayInputs> = heights
-        .iter()
-        .map(|h| ReplayInputs::from_ssz_bytes(&h.record).unwrap())
-        .collect();
-    let (first, last) = (&records[0], &records[records.len() - 1]);
-    let network = B256::from(first.body.context.network_instance_id);
-    let version = first.body.context.protocol_version;
-    let parent = B256::from(first.header.parent_id);
-    let (start, end) = (first.header.height, last.header.height);
-    let mut auth = initial_auth_list_commitment(network, version, start, end, parent);
-    for record in &records {
-        auth =
-            append_auth_height(auth, record.header.height, &record.auth_roots().unwrap()).unwrap();
-    }
-
-    SignaturePublicValues {
-        network_instance_id: network,
-        protocol_version: version,
-        signature_proof_version: SIGNATURE_PROOF_VERSION,
-        start_height: start,
-        end_height: end,
-        parent_block_id: parent,
-        last_block_id: derive_block_id(HeaderRoot(Hash(last.header.tree_hash_root().0)))
-            .0
-            .0
-            .into(),
-        auth_list_commitment: auth,
-    }
+    metis_signature::journal_of(heights).unwrap()
 }
 
 /// The program proves Metis's journal for the six heights: every signature

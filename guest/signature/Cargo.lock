@@ -1927,6 +1927,7 @@ dependencies = [
  "metis-protocol",
  "metis-schedule",
  "serde",
+ "tree_hash",
 ]
 
 [[package]]
