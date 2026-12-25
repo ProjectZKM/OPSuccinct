@@ -71,7 +71,7 @@ cargo run -p metis-prover --bin proof-config -- \
 - The ELFs are read from where `guest/build.sh` leaves them. `--da-elf`, `--signature-elf`, `--range-elf` and `--aggregation-elf` select others.
 - `--execution-genesis` is the service's `EXECUTION_GENESIS`.
 
-L1 holds nothing to check the configuration against, so review `proof-config.json` by hand: the execution chain ID, the execution Genesis height, and the L1 authority (chain ID, Genesis, Beacon Genesis, fork versions, checkpoint, fork times and blob schedules).
+L1 holds nothing to check the configuration against, so review `proof-config.json` by hand: the execution chain ID, the execution Genesis height, and the L1 authority (chain ID, Genesis, Beacon Genesis, fork version, checkpoint, fork times and blob schedules).
 
 ### 3. Prepare the Ziren verifier, if it changes
 

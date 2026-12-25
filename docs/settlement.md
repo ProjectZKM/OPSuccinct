@@ -179,18 +179,17 @@ The **configuration hash** is `keccak256` over the ABI encoding of a domain tag 
 
 The range program takes the configuration as input and commits this hash ([`crates/range`](../crates/range/src/lib.rs)). [`MetisConfig.sol`](../contracts/metis-verifier/src/MetisConfig.sol) computes the same value.
 
-The **hash of the L1 authority** is `keccak256` over the ABI encoding of its own domain tag and the fields of `authority.json` that the replay reads. That is 52 words, in this order:
+The **hash of the L1 authority** is `keccak256` over the ABI encoding of its own domain tag and the fields of `authority.json` that the replay reads. That is 48 words, in this order:
 
 1. the Beacon preset (0 mainnet, 1 minimal);
 2. the execution chain ID;
 3. the hash of the execution Genesis block;
 4. the Beacon Genesis time and validators root;
 5. the seconds of a slot;
-6. the Fulu and Gloas activation epochs;
-7. the root of the light client's checkpoint header;
-8. the Fulu fork version, and whether there is a Gloas fork version and that version;
-9. whether Osaka has an activation time and that time, and the same for Amsterdam;
-10. for each of Cancun, Prague and BPO1 to BPO5: whether it has an activation time and that time, and whether it has a blob schedule and the schedule's maximum and base fee update fraction.
+6. the root of the light client's checkpoint header;
+7. the Gloas fork version;
+8. whether Osaka has an activation time and that time, and the same for Amsterdam;
+9. for each of Cancun, Prague and BPO1 to BPO5: whether it has an activation time and that time, and whether it has a blob schedule and the schedule's maximum and base fee update fraction.
 
 The prover parses `authority.json` into these fields, and the range program takes them as input, so it cannot read a field the hash does not cover. Other fields of the file, its key order and its spacing do not change the hash.
 
@@ -265,10 +264,10 @@ settled the same two settlements: one Batch, then two Batches in one
 | --- | --- | --- |
 | Batches | 1 (heights 1..=2) | 2 (heights 3..=4 and 5) |
 | Range proofs | 1 | 3, one a height (`RANGE_PROOF_HEIGHTS=1`) |
-| `prepare`, gas used | 12,451,592 | 12,344,082 |
-| `acceptRange`, gas used | 7,848,856 | 7,752,600 |
+| `prepare`, gas used | 12,451,239 | 12,332,902 |
+| `acceptRange`, gas used | 7,916,440 | 7,840,664 |
 | First packet | 85,380 B | 85,380 B |
-| Second packet | 121,726 B | 120,190 B |
+| Second packet | 122,782 B | 121,566 B |
 | `latestAcceptedHeight` after | 2 | 5 |
 
 The proof is sent in two transactions because one packet of 204,740 bytes is more than a node's transaction pool takes. [The verifier's README](../contracts/ziren-shrink-verifier/README.md) breaks the gas down.
@@ -279,11 +278,11 @@ The proof is sent in two transactions because one packet of 204,740 bytes is mor
 | --- | --- | --- |
 | Batches | 1 (heights 1..=2) | 2 (heights 3..=4 and 5) |
 | Range proofs | 1 | 3, one a height (`RANGE_PROOF_HEIGHTS=1`) |
-| `acceptRange`, gas used | 1,313,448 | 1,232,349 |
+| `acceptRange`, gas used | 1,313,426 | 1,232,375 |
 | Calldata | 932 B | 964 B |
 | `latestAcceptedHeight` after | 2 | 5 |
 
-The Groth16 aggregation proof took 101 s and 124 s to make, against 13 s for a shrink proof.
+The Groth16 aggregation proof took 123 s and 66 s to make, against 24 s and 22 s for a shrink proof.
 
 The Groth16 verifier was the `ZKMVerifierGroth16` of the SDK's circuit files, with its `VK_ROOT` set to that of the pinned Ziren. The files were of an earlier release whose recursion keys differ. With the root unchanged the proof was made and `acceptRange` reverted.
 

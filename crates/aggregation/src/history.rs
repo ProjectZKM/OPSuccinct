@@ -2,54 +2,39 @@
 //! registered in Metis `HistoryRegistry`.
 //!
 //! A [`Fact`] names an L1 source the replay used: a finalized Beacon block,
-//! by slot and root, and the execution block Metis pairs with it. The guest
-//! authenticates every fact of a settlement from one checkpoint, along the
-//! execution chain only:
+//! by slot and root, and the execution block Metis pairs with it. Metis's L1
+//! has Gloas active from its first block, so a Beacon block holds a builder's
+//! bid (EIP-7732) and Metis pairs it with the parent of the bid's block. The
+//! guest authenticates every fact of a settlement from one checkpoint:
 //!
 //! 1. The checkpoint is the finalized Beacon block `HistoryRegistry`
 //!    registered from EIP-4788. Its ID is recomputed from its preimage, so
 //!    `L1Settlement`'s check that the ID is registered binds every field.
 //! 2. An SSZ branch from the checkpoint block's `body_root` gives the
-//!    **checkpoint L1 block hash**: the hash of the block's own execution
-//!    payload before Gloas, of the parent of its bid's block from Gloas on.
+//!    **checkpoint L1 block hash**: the hash of the parent of its bid's block.
 //! 3. Execution headers hash-link that block down to the oldest fact's. Every
 //!    fact's execution hash is one of them. This authenticates what a source
 //!    gives the L2 state: its execution header holds the state root, time and
 //!    fee fields the replay checks the source against.
-//! 4. Before Gloas, a fact's Beacon header hashes to its Beacon root and
-//!    holds its slot, and that block is shown to be the one that carried the
-//!    execution block:
-//!    - it is an ancestor of the checkpoint: its root is the
-//!      `parent_beacon_block_root` (EIP-4788) of the header above the
-//!      execution block, or the checkpoint's block root for the checkpoint L1
-//!      block itself. Where
-//!      Gloas blocks without a payload of the chain lie in between, their
-//!      Beacon headers link to it by `parent_root`;
-//!    - its `parent_root` is the `parent_beacon_block_root` of the execution
-//!      block. One Beacon block of a chain has a given parent, so it is the
-//!      block that carried the payload.
-//!
-//! 5. From Gloas on, a fact's Beacon block is an ancestor of the checkpoint
-//!    block: Beacon headers hash-link the checkpoint block down to the oldest
-//!    such fact by `parent_root`, and the fact's root and slot are those of
+//! 4. Beacon headers hash-link the checkpoint block down to the oldest fact's
+//!    Beacon block by `parent_root`. Every fact's root and slot are those of
 //!    one of them.
 //!
 //! No Beacon state is read: the witness is the checkpoint block's header and
-//! execution branch, the execution headers, one Beacon header per fact before
-//! Gloas, the Beacon headers of that gap at the fork, and the Beacon headers
-//! from the checkpoint down to the oldest fact from Gloas on.
+//! execution branch, the execution headers, and the Beacon headers from the
+//! checkpoint down to the oldest fact.
 //!
-//! **Step 5 does not tie a Gloas Beacon block to its execution block.** A
-//! Gloas (EIP-7732) Beacon block carries a builder's bid, and Metis pairs it
-//! with the parent of the bid's block, so no execution header names it. The
-//! range guest checks that pairing: the fact's Beacon header proves the
-//! execution hash in its body (Metis `l1::external`). Here the Beacon block
-//! is shown to be finalized, and the execution block too.
+//! **Step 4 does not tie a Beacon block to its execution block.** No
+//! execution header names the Beacon block that builds on it, and Beacon
+//! blocks whose payloads were withheld share one. The range guest checks the
+//! pairing: the fact's Beacon header proves the execution hash in its body
+//! (Metis `l1::external`). Here the Beacon block is shown to be finalized,
+//! and the execution block too.
 //!
 //! Metis defines the checkpoint ID (`HistoryRegistry.sol`). The History Facts
 //! encoding and digest are defined here, since only the range and aggregation
 //! programs read them.
-use alloy_primitives::{B256, U256, keccak256};
+use alloy_primitives::{B256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -58,23 +43,15 @@ use sha2::{Digest, Sha256};
 /// Domain of the checkpoint ID (Metis `HistoryRegistry.DOMAIN`).
 pub const CHECKPOINT_TAG: &[u8] = b"METIS_HISTORY_CHECKPOINT_V1";
 
-/// Generalized index of `execution_payload.block_hash` in a Deneb to Fulu
-/// `BeaconBlockBody` (go-ethereum `BodyIndexExecBlockHashDeneb`).
-pub const BLOCK_HASH_GINDEX: u64 = 812;
 /// Generalized index of `signed_execution_payload_bid.message.parent_block_hash`
 /// in a Gloas `BeaconBlockBody` (go-ethereum `BodyIndexExecBlockHashGloas`).
-pub const GLOAS_PARENT_HASH_GINDEX: u64 = 2856;
-/// Generalized index of `execution_payload` in the same body.
-const PAYLOAD_GINDEX: u64 = 25;
-/// Index of `block_hash` among the `ExecutionPayloadHeader` fields.
-const BLOCK_HASH_FIELD: usize = 12;
+pub const PARENT_HASH_GINDEX: u64 = 2856;
 
 /// Encoded length of a [`Fact`].
 pub const FACT_LEN: usize = 72;
 
 /// An L1 source the replay used: the finalized Beacon block of `slot` has
-/// root `beacon`, and `execution` is the execution block it carries (before
-/// Gloas) or the parent of its bid's block (from Gloas on).
+/// root `beacon`, and `execution` is the parent of its bid's block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fact {
     pub slot: u64,
@@ -144,11 +121,10 @@ pub struct Checkpoint {
     pub epoch: u64,
     /// Header of the finalized Beacon block.
     pub header: BeaconHeader,
-    /// Hash of the execution block the finalized Beacon block carries, or
-    /// from Gloas on of the parent of its bid's block.
+    /// Hash of the parent of the bid's block of the finalized Beacon block.
     pub execution: [u8; 32],
     /// SSZ siblings from `execution` to `header.body_root`, leaf first, at
-    /// [`BLOCK_HASH_GINDEX`], or from Gloas on at [`GLOAS_PARENT_HASH_GINDEX`].
+    /// [`PARENT_HASH_GINDEX`].
     pub execution_branch: Vec<[u8; 32]>,
 }
 
@@ -160,16 +136,8 @@ pub struct HistoryWitness {
     /// RLP execution headers, newest first: the checkpoint's execution block,
     /// then each one's parent, down to the oldest fact's execution block.
     pub headers: Vec<Vec<u8>>,
-    /// Beacon header of every merged fact before Gloas, in the facts' order.
-    pub beacons: Vec<BeaconHeader>,
-    /// Beacon headers of the Gloas blocks between the last block before Gloas
-    /// and the first block above it that the execution chain names, newest
-    /// first. Empty unless a fact is of that last block and the payloads of
-    /// the first Gloas slots are not in the chain.
-    pub bridge: Vec<BeaconHeader>,
-    /// Beacon headers from the checkpoint block's parent down to the block of
-    /// the oldest fact from Gloas on, newest first. Empty if no such fact is
-    /// below the checkpoint block.
+    /// Beacon headers from the checkpoint block's parent down to the oldest
+    /// fact's block, newest first. Empty if that block is the checkpoint's.
     pub ancestors: Vec<BeaconHeader>,
 }
 
@@ -204,66 +172,48 @@ pub fn checkpoint_id(
 /// return the checkpoint's ID.
 ///
 /// `facts` are the encoded facts of all range proofs, strictly ascending.
-/// `gloas_slot` is the first Gloas slot the range proofs committed.
-pub fn authenticate_history(
-    witness: &HistoryWitness,
-    facts: &[&[u8]],
-    gloas_slot: u64,
-) -> Result<B256> {
+pub fn authenticate_history(witness: &HistoryWitness, facts: &[&[u8]]) -> Result<B256> {
     let checkpoint = &witness.checkpoint;
     let head = &checkpoint.header;
-    let gloas_checkpoint = head.slot >= gloas_slot;
     let block_root = head.root();
     ensure!(
         branch_root(
             checkpoint.execution,
             &checkpoint.execution_branch,
-            if gloas_checkpoint {
-                GLOAS_PARENT_HASH_GINDEX
-            } else {
-                BLOCK_HASH_GINDEX
-            }
+            PARENT_HASH_GINDEX
         )? == head.body_root,
         "execution branch differs from the checkpoint block body"
     );
 
-    // The execution chain below the checkpoint: each header's hash and the
-    // root of the Beacon block before the one that committed it.
+    // The execution chain below the checkpoint: each header's hash.
     let mut chain = Vec::with_capacity(witness.headers.len());
     let mut expected = B256::from(checkpoint.execution);
     for raw in &witness.headers {
         let hash = keccak256(raw);
         ensure!(hash == expected, "execution headers do not hash-link");
-        let (parent, parent_beacon) = header_links(raw)?;
-        chain.push((hash, parent_beacon));
-        expected = parent;
+        chain.push(hash);
+        expected = parent_hash(raw)?;
     }
 
-    // The Beacon chain below the checkpoint, from Gloas on: each block's
-    // root and slot.
+    // The Beacon chain below the checkpoint: each block's root and slot.
     let mut canon = Vec::with_capacity(witness.ancestors.len() + 1);
     canon.push((block_root, head.slot));
     let mut expected = B256::from(head.parent_root);
     for header in &witness.ancestors {
         ensure!(
-            header.root() == expected && header.slot >= gloas_slot,
+            header.root() == expected,
             "Beacon headers below the checkpoint do not hash-link"
         );
         canon.push((expected, header.slot));
         expected = header.parent_root.into();
     }
 
-    let mut on = 0;
-
     ensure!(!facts.is_empty(), "no history fact");
 
-    // Newest fact first, as the chain runs: a later slot never has an earlier
-    // execution block. Before Gloas it has a later one, since every Beacon
-    // block carries its own; from Gloas on blocks can share one.
-    let mut beacons = witness.beacons.iter().rev();
-    let mut bridge = witness.bridge.iter();
-    let mut at = 0;
-    let mut oldest = None;
+    // Newest fact first, as both chains run. A later slot never has an
+    // earlier execution block, and slots that follow a withheld payload
+    // share one.
+    let (mut at, mut on) = (0, 0);
     let mut newer: Option<u64> = None;
     for bytes in facts.iter().rev() {
         let fact = Fact::decode(bytes)?;
@@ -272,68 +222,31 @@ pub fn authenticate_history(
             "facts of one slot differ"
         );
         newer = Some(fact.slot);
-        while chain
-            .get(at)
-            .is_some_and(|(hash, _)| *hash != fact.execution)
-        {
+
+        while chain.get(at).is_some_and(|hash| *hash != fact.execution) {
             at += 1;
         }
         ensure!(
             at < chain.len(),
             "fact is not in the checkpoint's execution history"
         );
-        oldest = Some(at);
-        if fact.slot >= gloas_slot {
-            while canon.get(on).is_some_and(|(root, _)| *root != fact.beacon) {
-                on += 1;
-            }
-            ensure!(
-                canon.get(on).is_some_and(|(_, slot)| *slot == fact.slot),
-                "fact's Beacon block is not in the checkpoint's history"
-            );
-            continue;
-        }
-        let beacon = beacons.next().context("missing Beacon header")?;
-        ensure!(
-            beacon.slot == fact.slot && beacon.root() == fact.beacon,
-            "Beacon header differs from its fact"
-        );
-        // A Beacon block of the checkpoint's chain at or above the fact's.
-        let mut ancestor = match at.checked_sub(1) {
-            // The block before the one that committed the header above.
-            Some(above) => chain[above].1,
-            // The checkpoint block, which carries the checkpoint L1 block.
-            None if !gloas_checkpoint => block_root,
-            // The block before the checkpoint block, which builds on it.
-            None => head.parent_root.into(),
-        };
-        while ancestor != fact.beacon {
-            let link = bridge
-                .next()
-                .context("fact's Beacon block is not in the checkpoint's history")?;
-            ensure!(
-                link.root() == ancestor,
-                "Beacon headers above the fact do not hash-link"
-            );
-            ancestor = link.parent_root.into();
+
+        while canon.get(on).is_some_and(|(root, _)| *root != fact.beacon) {
+            on += 1;
         }
         ensure!(
-            chain[at].1 == B256::from(beacon.parent_root),
-            "fact's Beacon block does not carry its execution block"
+            canon.get(on).is_some_and(|(_, slot)| *slot == fact.slot),
+            "fact's Beacon block is not in the checkpoint's history"
         );
-        at += 1;
     }
 
-    ensure!(beacons.next().is_none(), "Beacon header without a fact");
-    ensure!(bridge.next().is_none(), "Beacon header above no fact");
-
-    // `on` is the oldest fact from Gloas on, if there is one.
+    // `at` and `on` are the oldest fact's.
     ensure!(
         on + 1 == canon.len(),
         "Beacon headers below the oldest fact"
     );
     ensure!(
-        oldest.is_some_and(|at| at + 1 == chain.len()),
+        at + 1 == chain.len(),
         "execution headers below the oldest fact"
     );
 
@@ -348,27 +261,13 @@ pub fn authenticate_history(
     ))
 }
 
-/// `parentHash` and `parentBeaconBlockRoot` of an RLP execution header: its
-/// fields 0 and 19.
-pub fn header_links(raw: &[u8]) -> Result<(B256, B256)> {
-    const PARENT_BEACON_ROOT_FIELD: usize = 19;
-    let (mut rest, tail) = rlp_item(raw, true)?;
+/// `parentHash` of an RLP execution header: its first field.
+pub fn parent_hash(raw: &[u8]) -> Result<B256> {
+    let (fields, tail) = rlp_item(raw, true)?;
     ensure!(tail.is_empty(), "bytes after the execution header");
-    let mut parent = None;
-    for field in 0..=PARENT_BEACON_ROOT_FIELD {
-        let (item, tail) = rlp_item(rest, false).context("short execution header")?;
-        rest = tail;
-        if field == 0 || field == PARENT_BEACON_ROOT_FIELD {
-            ensure!(item.len() == 32, "execution header hash field");
-            let hash = B256::from_slice(item);
-            match parent {
-                None => parent = Some(hash),
-                Some(parent) => return Ok((parent, hash)),
-            }
-        }
-    }
-
-    unreachable!("the loop returns at the last field")
+    let (parent, _) = rlp_item(fields, false).context("short execution header")?;
+    ensure!(parent.len() == 32, "execution header parent hash");
+    Ok(B256::from_slice(parent))
 }
 
 /// Split the first RLP item off `bytes`: its payload and what follows. The
@@ -408,25 +307,21 @@ fn word(n: u64) -> [u8; 32] {
     out
 }
 
-/// Layers of the binary Merkle tree over `leaves` (a power of two), leaves first.
-fn merkle_layers(leaves: &[[u8; 32]]) -> Vec<Vec<[u8; 32]>> {
+/// Root of the binary Merkle tree over `leaves` (a power of two).
+fn merkle_root(leaves: &[[u8; 32]]) -> [u8; 32] {
     debug_assert!(leaves.len().is_power_of_two());
-    let mut layers = vec![leaves.to_vec()];
-    while layers[layers.len() - 1].len() > 1 {
-        let next = layers[layers.len() - 1]
+    let mut layer = leaves.to_vec();
+
+    while layer.len() > 1 {
+        layer = layer
             .as_chunks::<2>()
             .0
             .iter()
             .map(|[left, right]| pair(left, right))
             .collect();
-        layers.push(next);
     }
 
-    layers
-}
-
-fn merkle_root(leaves: &[[u8; 32]]) -> [u8; 32] {
-    merkle_layers(leaves).pop().expect("root layer")[0]
+    layer[0]
 }
 
 /// Root of the tree that holds `leaf` at generalized index `gindex` with
@@ -445,85 +340,6 @@ pub fn branch_root(leaf: [u8; 32], siblings: &[[u8; 32]], mut gindex: u64) -> Re
         gindex >>= 1;
         parent
     }))
-}
-
-/// A Deneb to Fulu `ExecutionPayloadHeader`, as a Beacon light-client header
-/// carries it. Host side: it turns the light-client proof of a finalized block
-/// into [`Checkpoint::execution_branch`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PayloadHeader {
-    pub parent_hash: B256,
-    pub fee_recipient: [u8; 20],
-    pub state_root: B256,
-    pub receipts_root: B256,
-    pub logs_bloom: Vec<u8>,
-    pub prev_randao: B256,
-    pub block_number: u64,
-    pub gas_limit: u64,
-    pub gas_used: u64,
-    pub timestamp: u64,
-    pub extra_data: Vec<u8>,
-    pub base_fee_per_gas: U256,
-    pub block_hash: B256,
-    pub transactions_root: B256,
-    pub withdrawals_root: B256,
-    pub blob_gas_used: u64,
-    pub excess_blob_gas: u64,
-}
-
-impl PayloadHeader {
-    /// The branch from `block_hash` to the block's `body_root` at
-    /// [`BLOCK_HASH_GINDEX`]: the siblings inside the payload header, then
-    /// `payload_branch`, the light-client `execution_branch` from the payload
-    /// root to the body root.
-    pub fn block_hash_branch(&self, payload_branch: &[[u8; 32]]) -> Result<Vec<[u8; 32]>> {
-        ensure!(
-            payload_branch.len() == PAYLOAD_GINDEX.ilog2() as usize,
-            "wrong payload branch depth"
-        );
-        ensure!(self.logs_bloom.len() == 256, "logs bloom length");
-        ensure!(self.extra_data.len() <= 32, "extra data length");
-        let bloom = self.logs_bloom.as_chunks::<32>().0;
-        let padded = |bytes: &[u8]| {
-            let mut out = [0; 32];
-            out[..bytes.len()].copy_from_slice(bytes);
-            out
-        };
-        let mut leaves = vec![[0; 32]; 32];
-        for (leaf, root) in leaves.iter_mut().zip([
-            self.parent_hash.0,
-            padded(&self.fee_recipient),
-            self.state_root.0,
-            self.receipts_root.0,
-            merkle_root(bloom),
-            self.prev_randao.0,
-            word(self.block_number),
-            word(self.gas_limit),
-            word(self.gas_used),
-            word(self.timestamp),
-            // List[byte, 32]: one chunk, mixed with the length.
-            pair(
-                &padded(&self.extra_data),
-                &word(self.extra_data.len() as u64),
-            ),
-            self.base_fee_per_gas.to_le_bytes(),
-            self.block_hash.0,
-            self.transactions_root.0,
-            self.withdrawals_root.0,
-            word(self.blob_gas_used),
-            word(self.excess_blob_gas),
-        ]) {
-            *leaf = root;
-        }
-        let layers = merkle_layers(&leaves);
-        let mut branch: Vec<[u8; 32]> = layers[..layers.len() - 1]
-            .iter()
-            .enumerate()
-            .map(|(depth, layer)| layer[(BLOCK_HASH_FIELD >> depth) ^ 1])
-            .collect();
-        branch.extend_from_slice(payload_branch);
-        Ok(branch)
-    }
 }
 
 #[cfg(test)]
@@ -558,10 +374,11 @@ mod tests {
     #[test]
     fn branch_depth_is_exact() {
         let leaf = [1; 32];
-        let siblings = vec![[2; 32]; 9];
-        assert!(branch_root(leaf, &siblings, BLOCK_HASH_GINDEX).is_ok());
-        assert!(branch_root(leaf, &siblings[..8], BLOCK_HASH_GINDEX).is_err());
-        assert!(branch_root(leaf, &[siblings.clone(), vec![[0; 32]]].concat(), 812).is_err());
+        let siblings = vec![[2; 32]; 11];
+        assert!(branch_root(leaf, &siblings, PARENT_HASH_GINDEX).is_ok());
+        assert!(branch_root(leaf, &siblings[..10], PARENT_HASH_GINDEX).is_err());
+        let long = [siblings.clone(), vec![[0; 32]]].concat();
+        assert!(branch_root(leaf, &long, PARENT_HASH_GINDEX).is_err());
 
         // Index 0b1100: a left child twice, then a right child.
         let first = pair(&leaf, &siblings[0]);

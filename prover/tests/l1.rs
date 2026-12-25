@@ -256,14 +256,14 @@ fn sha_pair(left: B256, right: B256) -> B256 {
 }
 
 /// A finality branch for `finalized` at `epoch` and the state root it ends
-/// at: the SSZ path of generalized index 169, `finalized_checkpoint.root` of
-/// a Fulu state.
+/// at: the SSZ path of generalized index 735, `finalized_checkpoint.root` of
+/// a Gloas state.
 fn finality_branch(finalized: &BeaconHeader, epoch: u64) -> (Vec<B256>, B256) {
     let mut first = [0u8; 32];
     first[..8].copy_from_slice(&epoch.to_le_bytes());
     let mut branch = vec![B256::from(first)];
-    branch.extend((1u8..7).map(B256::repeat_byte));
-    let (mut node, mut index) = (finalized.root(), 169u32);
+    branch.extend((1u8..9).map(B256::repeat_byte));
+    let (mut node, mut index) = (finalized.root(), 735u32);
 
     for sibling in &branch {
         node = match index & 1 {
@@ -329,7 +329,7 @@ async fn settlement_on_anvil() {
         &l1,
         &out,
         "HistoryRegistry.sol/HistoryRegistry.json",
-        (network, registry_instance, u64::MAX, 32u64, history_version).abi_encode_params(),
+        (network, registry_instance, 32u64, history_version).abi_encode_params(),
     )
     .await;
     let implementation = deploy(

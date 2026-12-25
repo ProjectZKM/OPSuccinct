@@ -23,16 +23,16 @@ index 9c59ba0..b5db447 100644
    jq -n --arg endpoint "$archive_endpoint" '{Bucket:"replay-da",Region:"us-east-1",Endpoint:$endpoint}' > "$METIS_DA_ARCHIVE_CONFIG.tmp"
    mv "$METIS_DA_ARCHIVE_CONFIG.tmp" "$METIS_DA_ARCHIVE_CONFIG"
 diff --git a/tools/da/settlement-ranges.sh b/tools/da/settlement-ranges.sh
-index f067cd1..ad8a790 100644
+index 2924ae8..3deff66 100644
 --- a/tools/da/settlement-ranges.sh
 +++ b/tools/da/settlement-ranges.sh
-@@ -28,6 +28,9 @@ for name in fulu gloas; do
+@@ -28,6 +28,9 @@ for name in first next; do
      source tools/da/archive-fixture.sh "$work"
    fi
    node tools/da/accept-local.mjs "$work" "$name"
-+  if [[ ${2:-} == upgrade && $name == fulu ]]; then
++  if [[ ${2:-} == upgrade && $name == first ]]; then
 +    bash "$UPGRADE_SETTLEMENT" "$work"
 +  fi
-   if [[ ${2:-} == snapshot && $name == fulu ]]; then
-     block=$(cast receipt "$(jq -er .transactionHash "$work/fulu.accepted.json")" blockNumber --rpc-url "$el")
-     jq -e --argjson block "$block" '(.carriers|length)>0 and all(.carriers[]; .blockNumber < $block)' "$work/gloas.publication.json" >/dev/null
+   if [[ ${2:-} == snapshot && $name == first ]]; then
+     block=$(cast receipt "$(jq -er .transactionHash "$work/first.accepted.json")" blockNumber --rpc-url "$el")
+     jq -e --argjson block "$block" '(.carriers|length)>0 and all(.carriers[]; .blockNumber < $block)' "$work/next.publication.json" >/dev/null

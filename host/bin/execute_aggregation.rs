@@ -2,11 +2,10 @@
 //! consistent settlement of `batches` Batches with `ranges` range proofs each,
 //! whose L1 facts lie in `l1_blocks` L1 blocks below the history checkpoint,
 //! checks that it commits the same public values as `metis_aggregation::aggregate`,
-//! and reports the cycle count. An optional first Gloas slot of that L1
-//! (at least 1) puts the facts from it on under Gloas.
+//! and reports the cycle count.
 //!
-//! Every Batch has `blobs` blobs (default 6), which follows the first Gloas
-//! slot on the command line (`18446744073709551615` for none).
+//! Every Batch has `blobs` blobs (default 6), which follows `l1_blocks` on
+//! the command line.
 //!
 //! A Batch has one DA proof, one signature proof and `ranges` range proofs.
 //! Sub-proofs are not verified (deferred proof verification is off), so this
@@ -60,8 +59,8 @@ const VERSION: u32 = 1;
 
 /// `batches` Batches of `SIZE` heights and `blobs` blobs, each split into
 /// `ranges` range proofs. The history checkpoint is the last of `l1_blocks`
-/// L1 blocks, and `gloas` the first Gloas slot.
-fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, blobs: u32) -> AggregationInput {
+/// L1 blocks.
+fn input(batches: u64, ranges: u64, l1_blocks: u64, blobs: u32) -> AggregationInput {
     let mut input = AggregationInput {
         da_vkey: [1; 8],
         signature_vkey: [3; 8],
@@ -70,7 +69,7 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, blobs: u32) -> A
         proof_config_hash: h("proof config", 0).0,
         ..Default::default()
     };
-    let l1 = SyntheticL1::with_gloas(l1_blocks, gloas);
+    let l1 = SyntheticL1::new(l1_blocks);
 
     // Every range starts from the source of slot 0 and switches to its own,
     // the sources spread over the L1 blocks below the checkpoint.
@@ -146,7 +145,6 @@ fn input(batches: u64, ranges: u64, l1_blocks: u64, gloas: u64, blobs: u32) -> A
                     authBefore: before.1,
                     authAfter: after.1,
                     historyFactsDigest: history_facts_digest(&facts),
-                    gloasSlot: gloas,
                     parent: anchor(s - 1),
                     post: anchor(e),
                 }
@@ -170,7 +168,6 @@ fn main() -> anyhow::Result<()> {
     let batches = args.next().map_or(Ok(2), |a| a.parse())?;
     let ranges = args.next().map_or(Ok(4), |a| a.parse())?;
     let l1_blocks = args.next().map_or(Ok(400), |a| a.parse())?;
-    let gloas = args.next().map_or(Ok(u64::MAX), |a| a.parse())?;
     anyhow::ensure!(
         batches > 0 && (1..=SIZE).contains(&ranges),
         "batches >= 1 and 1 <= ranges <= {SIZE}"
@@ -183,7 +180,7 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!((1..=256).contains(&blobs), "1 <= blobs <= 256");
     let elf = std::fs::read(&elf_path)?;
 
-    let input = input(batches, ranges, l1_blocks, gloas, blobs);
+    let input = input(batches, ranges, l1_blocks, blobs);
     let expected = aggregate(&input, |_, _| {})?;
 
     let context = ZKMContext::builder()
@@ -220,18 +217,16 @@ mod tests {
     /// natively: one DA and one signature proof per Batch, then the ranges.
     #[test]
     fn synthetic_settlement_aggregates_natively() {
-        for gloas in [u64::MAX, 5] {
-            let input = input(2, 3, 20, gloas, 6);
-            assert_eq!(
-                (input.da.len(), input.signatures.len(), input.ranges.len()),
-                (2, 2, 6)
-            );
-            let mut verified = Vec::new();
-            let out = aggregate(&input, |vkey, _| verified.push(vkey[0])).unwrap();
-            assert_eq!(verified, [1, 1, 3, 3, 2, 2, 2, 2, 2, 2]);
-            assert_eq!(out.values.parent, anchor(0));
-            assert_eq!(out.values.post, anchor(60));
-            assert_eq!(out.encode().len(), 32 * 32);
-        }
+        let input = input(2, 3, 20, 6);
+        assert_eq!(
+            (input.da.len(), input.signatures.len(), input.ranges.len()),
+            (2, 2, 6)
+        );
+        let mut verified = Vec::new();
+        let out = aggregate(&input, |vkey, _| verified.push(vkey[0])).unwrap();
+        assert_eq!(verified, [1, 1, 3, 3, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(out.values.parent, anchor(0));
+        assert_eq!(out.values.post, anchor(60));
+        assert_eq!(out.encode().len(), 32 * 32);
     }
 }

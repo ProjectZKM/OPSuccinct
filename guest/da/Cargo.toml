@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 metis-da = { path = "../../crates/da" }
 # Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
 alloy-primitives = { version = "1", default-features = false, features = ["native-keccak"] }
 
@@ -36,8 +36,8 @@ k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 # (scripts/check-dependencies.py). A patch must name another source than the
 # one it replaces, which the doubled slash provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
-zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "a9322c2810eb4ecde5d833ec85b11e2c6820826a" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", tag = "v2.2.0" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", tag = "v2.2.0" }
 
 # LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
 [patch."https://github.com/metisl2/metis"]

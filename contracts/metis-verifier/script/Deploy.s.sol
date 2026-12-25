@@ -50,7 +50,7 @@ contract Deploy is Script {
         require(vm.parseJsonKeys(json, "$").length == 2, "document fields");
         require(vm.parseJsonKeys(json, ".programs").length == 5, "program fields");
         require(vm.parseJsonKeys(json, ".config").length == 3, "configuration fields");
-        require(vm.parseJsonKeys(json, ".config.authority").length == 17, "L1 authority fields");
+        require(vm.parseJsonKeys(json, ".config.authority").length == 13, "L1 authority fields");
 
         p = Programs(
             vm.parseJsonBytes32(json, ".programs.aggregationVkey"),
@@ -92,12 +92,8 @@ contract Deploy is Script {
         a.genesisTime = number(json, ".config.authority.genesisTime");
         a.genesisValidatorsRoot = vm.parseJsonBytes32(json, ".config.authority.genesisValidatorsRoot");
         a.slotSeconds = number(json, ".config.authority.slotSeconds");
-        a.fuluEpoch = number(json, ".config.authority.fuluEpoch");
-        a.gloasEpoch = number(json, ".config.authority.gloasEpoch");
         a.checkpoint = vm.parseJsonBytes32(json, ".config.authority.checkpoint");
         a.forkVersion = bytes4At(json, ".config.authority.forkVersion");
-        a.hasGloasVersion = vm.parseJsonBool(json, ".config.authority.hasGloasVersion");
-        a.gloasVersion = bytes4At(json, ".config.authority.gloasVersion");
         a.hasOsaka = vm.parseJsonBool(json, ".config.authority.hasOsaka");
         a.osakaTime = number(json, ".config.authority.osakaTime");
         a.hasAmsterdam = vm.parseJsonBool(json, ".config.authority.hasAmsterdam");

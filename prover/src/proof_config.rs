@@ -39,12 +39,8 @@ fn authority(a: &Authority) -> Value {
         "genesisTime": w.genesisTime.to_string(),
         "genesisValidatorsRoot": hex::encode_prefixed(w.genesisValidatorsRoot),
         "slotSeconds": w.slotSeconds.to_string(),
-        "fuluEpoch": w.fuluEpoch.to_string(),
-        "gloasEpoch": w.gloasEpoch.to_string(),
         "checkpoint": hex::encode_prefixed(w.checkpoint),
         "forkVersion": hex::encode_prefixed(w.forkVersion),
-        "hasGloasVersion": w.hasGloasVersion,
-        "gloasVersion": hex::encode_prefixed(w.gloasVersion),
         "hasOsaka": w.hasOsaka,
         "osakaTime": w.osakaTime.to_string(),
         "hasAmsterdam": w.hasAmsterdam,
@@ -155,17 +151,14 @@ mod tests {
             "genesis_validators_root": "0x6666666666666666666666666666666666666666666666666666666666666666"
         },
         "slotSeconds": 3,
-        "fuluEpoch": "0",
-        "gloasEpoch": "16",
         "lightClient": {
             "Checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777",
-            "ForkVersion": "0x060b81ed",
-            "GloasVersion": "0x070b81ed"
+            "ForkVersion": "0x070b81ed"
         }
     }"#;
 
     const CONFIG_HASH: B256 =
-        b256!("087cb237ebc7e7d7acd081e0d659c14c97573d9cb985f2998bbf0fc55c877c9d");
+        b256!("72d71c977afd3cf34df72e0f2ef0477fbcb9013d87302ec1036091ea783c3e21");
 
     fn programs() -> Programs {
         Programs {
@@ -196,16 +189,16 @@ mod tests {
         let p = programs();
         assert_eq!(
             child_programs_commitment(&p),
-            b256!("13c5a26d70dde19c0899dbcd2f2a1f9c3210fce654f85f9cf27ce9a96e86bcc2")
+            b256!("0bd97d8145d02aaaa8d3a2000e116ddc6f4cd1c6541cba54b9570bc84ebc9879")
         );
         let program = program_commitment(&p, B256::repeat_byte(0xa5));
         assert_eq!(
             program,
-            b256!("f96425438547bc55023a492ee631ed5e51a19631ebd2762ecd7a02186b42079a")
+            b256!("4d3fccd4d81ce14c56ba42889001f3cd3e6385bcb962d5e6d2c3977afae7ec1d")
         );
         assert_eq!(
             proof_config_hash(3, 2, program),
-            b256!("d6b4cd8b5cdcf4a9eff5aaba4538a514bec1bc5415b61eab705d9ad57d1022d3")
+            b256!("9eb1373236a20b7251bee3141f3b0c0a819ea4666cf1d1ad07be3c93ada9257a")
         );
     }
 }

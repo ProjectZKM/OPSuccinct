@@ -42,13 +42,10 @@ it an L1 source) holds:
 | Execution block hash, number, state root, time | The execution block Metis pairs with it |
 | Base fee, blob fee | Derived from that execution header |
 
-Which execution block is paired depends on the fork:
-
-- **Before Gloas:** the Beacon block's own payload.
-- **From Gloas (EIP-7732) on:** a Beacon block carries a builder's bid, and
-  Metis pairs it with the parent of the bid's block, the last payload
-  executed before it. Several Gloas Beacon blocks can share one execution
-  block.
+Metis's L1 has Gloas (EIP-7732) active from its first block. A Beacon block
+carries a builder's bid, not a payload, and Metis pairs it with the parent of
+the bid's block: the last payload executed before it. Beacon blocks whose
+payloads were withheld share one execution block.
 
 Each Metis block either inherits the previous anchor or switches to a later
 one. A switch names a candidate with evidence. The candidate becomes the
@@ -58,7 +55,7 @@ published anchor when a NORMAL block succeeds.
 
 ```text
 range guest        replays heights; checks each new anchor against its execution header
-                   -> Facts: one per anchor used, and gloasSlot
+                   -> Facts: one per anchor used
 aggregation guest  merges the Facts of all range proofs
                    authenticates each under one checkpoint
                    -> historyCheckpointID
@@ -80,11 +77,6 @@ checks each list against its digest, merges the lists and removes duplicates.
 
 Only the range and aggregation programs read the encoding and the digest.
 The digest is not an L1 public value.
-
-The range guest also commits `gloasSlot`, the first Gloas slot of L1: the
-authority's `gloasEpoch` times the preset's slots per epoch, or the largest
-`uint64` if Gloas is not scheduled. The aggregation guest needs it to tell the
-forks apart and requires every range proof to commit the same value.
 
 ### Checkpoint
 
@@ -115,72 +107,44 @@ The witness (`HistoryWitness`) is untrusted. It holds:
   `body_root`;
 - RLP execution headers from the checkpoint L1 block down to the oldest fact's
   execution block;
-- the Beacon header of every fact before Gloas;
-- at the fork, the Beacon headers of Gloas blocks above the last block before
-  Gloas (step 5);
 - the Beacon headers from the checkpoint block's parent down to the oldest
-  fact from Gloas on (step 6).
+  fact's Beacon block.
 
 The **checkpoint L1 block** is the execution block the checkpoint block
-proves: its own payload before Gloas, the parent of its bid's block from Gloas
-on.
+proves: the parent of its bid's block.
 
 The checks:
 
 1. **Checkpoint ID.** Hash the Beacon header to `blockRoot` and compute the ID
    above.
-2. **Checkpoint L1 block hash.** Its branch must end at `body_root`, at
-   generalized index 812 if the checkpoint's slot is before `gloasSlot`, at
-   2856 otherwise. The branch must be exactly as deep as the index. Index 812
-   is `execution_payload.block_hash`. Index 2856 is the bid's
-   `parent_block_hash`.
+2. **Checkpoint L1 block hash.** Its branch must end at `body_root` at
+   generalized index 2856, the bid's `parent_block_hash`, and be exactly as
+   deep as the index (11 siblings).
 3. **Execution chain.** The first header must hash to the checkpoint L1 block
    hash, and each next one to the previous one's `parentHash`.
-4. **Each fact's execution block.** Its hash must be one of the chain's.
-   Facts are matched newest first while walking down the chain, so a later
-   slot can never have an earlier execution block. No header may be left below
-   the oldest fact.
-5. **Each fact's Beacon block, before Gloas.** The fact's Beacon header must
-   hash to its Beacon root and hold its slot. Two more checks show that this
-   block is the one that carried the execution block:
-   - **It is in the checkpoint's history.** Every execution header holds a
-     `parentBeaconBlockRoot` (EIP-4788): the root of the Beacon block before
-     the one that committed it. For execution block `n`, the header of `n + 1`
-     therefore names the Beacon block that carried `n`, and the fact's Beacon
-     root must be that root. For the checkpoint L1 block itself, it must be
-     the checkpoint's `blockRoot` (Fulu checkpoint) or the checkpoint block's
-     `parent_root` (Gloas checkpoint).
-   - **It is the block of that payload.** Its `parent_root` must be the
-     `parentBeaconBlockRoot` of execution block `n` itself. A chain has one
-     Beacon block with a given parent, so this is the block that carried `n`.
-
-   At the fork the first check needs help. If the first Gloas slots have no
-   payload in the chain, the header of `n + 1` names a Gloas Beacon block
-   above the last block before Gloas. The witness then holds the Beacon
-   headers in between, newest first: each must hash to the root named so far
-   and gives its `parent_root` as the next, until the fact's Beacon root is
-   reached. The second check keeps this from reaching any older block.
-
-6. **Each fact's Beacon block, from Gloas on.** Beacon headers must
-   hash-link from the checkpoint block's `parent_root` down to the oldest such
-   fact, each a Gloas block. The fact's Beacon root and slot must be those of
-   the checkpoint block or of one of these headers, in order. No header may
-   be left below the oldest fact.
-
-Two facts of one slot are rejected.
+4. **Beacon chain.** The first Beacon header must hash to the checkpoint
+   block's `parent_root`, and each next one to the previous one's
+   `parent_root`.
+5. **Each fact.** Its execution hash must be one of the execution chain's.
+   Its Beacon root must be the checkpoint's `blockRoot` or the root of one of
+   the Beacon headers, and its slot that block's. Facts are matched newest
+   first while walking down both chains, so a later slot can never have an
+   earlier execution block or Beacon block. Two facts may share an execution
+   block, never a slot.
+6. **Nothing left over.** No execution header and no Beacon header may be
+   below the oldest fact's.
 
 ## What this proves
 
-For every anchor, before or after Gloas:
+For every anchor:
 
 - **Its execution block is finalized.** It is a block of the chain that ends
   at the checkpoint L1 block. That block is in a finalized Beacon block that
   L1 itself vouched for, so every ancestor of it is finalized.
 - **Its Beacon block is finalized.** It is the checkpoint block or an ancestor
   of it, with the anchor's slot.
-- **The two belong together.** Before Gloas the Beacon block is the one that
-  carried the execution block (step 5). From Gloas on it is a block that
-  builds on it (see below).
+- **The two belong together.** This the range guest shows, not the
+  aggregation guest (see [The pairing](#the-pairing)).
 
 The execution block hash commits to the whole execution header. The replay
 checks the anchor's number, state root, time and fees against that header, so
@@ -196,21 +160,17 @@ The slot and Beacon root give the anchor its identity in the CL state
 settled state cannot hold an anchor that a node's light client would reject
 as not finalized.
 
-### From Gloas on
+### The pairing
 
-A Gloas anchor's execution block is not the payload of its Beacon block but
-the one the block builds on, and several Beacon blocks can build on the same
-one when payloads are withheld. No execution header names the Beacon block of
-a Gloas anchor, so step 5 cannot be done for it.
+An anchor's execution block is not the payload of its Beacon block but the
+one the block builds on. No execution header names the Beacon block that
+builds on it, so the aggregation guest cannot tie the two together from the
+chains alone.
 
-Step 6 takes its place for finality: the Beacon block is reached from the
-checkpoint block along Beacon headers. That costs one Beacon header per slot
-down to the oldest Gloas anchor, where a Fulu anchor costs one header in all.
-
-The pairing is not checked by the aggregation guest. The range guest checks
-it: the anchor's Beacon header must prove the execution hash in its body, as
-the parent of its bid's block. The header that hashes to the authenticated
-Beacon root is unique, so the two checks are about the same block.
+The range guest does: the anchor's Beacon header must prove the execution
+hash in its body, as the parent of its bid's block. The header that hashes to
+the authenticated Beacon root is unique, so the two guests check the same
+block.
 
 ## Why the execution chain
 
@@ -221,7 +181,7 @@ under it in two ways:
 | --- | --- | --- |
 | How | Open the anchor's block root in the checkpoint state's `block_roots`, or in `historical_summaries` for one older than about 27 hours, then open the execution hash in that block | Open one execution hash in the checkpoint block, then follow `parentHash` down to the anchor |
 | Prover needs | Merkle proofs into the Beacon state of the checkpoint, and for an old anchor into the state or blocks of its period | Block headers only |
-| Proof work | Two short branches per anchor | One execution header per L1 block down to the oldest anchor, and from Gloas on one Beacon header per slot |
+| Proof work | Two short branches per anchor | One execution header per L1 block and one Beacon header per slot, down to the oldest anchor |
 
 The execution chain was chosen so that the prover never reads Beacon state:
 
@@ -253,14 +213,11 @@ it takes, not for that method.
   above the latest registered checkpoint's, the prover service registers the
   Beacon node's latest finalized checkpoint, or waits for someone else's
   ([checkpoints](prover.md#history-checkpoints)).
-- **Withheld payloads are tested on made-up data only.** The Gloas test
-  vector has a payload in every slot. The rule that a payload's
-  `parentBeaconBlockRoot` is the parent of the Beacon block that committed it
-  holds for all 160 execution headers of that vector, before and after the
-  fork, but has not been seen with a withheld payload.
-- **The chains grow with the backlog.** The execution headers run from the
-  checkpoint down to the oldest anchor of the settlement, and the Beacon
-  headers down to the oldest Gloas one.
+- **Withheld payloads are tested on made-up data only.** The archive the
+  tests replay has a payload in every slot that has a block.
+- **The chains grow with the backlog.** Both the execution headers and the
+  Beacon headers run from the checkpoint down to the oldest anchor of the
+  settlement.
 
 ## Without the light client
 
@@ -306,11 +263,9 @@ The prover service builds the witness
 | Checkpoint epoch and slot | The indexed `CheckpointRegistered` event |
 | Checkpoint Beacon header, checkpoint L1 block hash and its branch | Beacon API `/eth/v1/beacon/headers/{slot}`, then `/eth/v1/beacon/light_client/bootstrap/{root}` |
 | Execution headers | L1 RPC `eth_getBlockByHash`, `eth_getBlockByNumber` |
-| Beacon header of a fact before Gloas, of the blocks above it at the fork, and of every block from the checkpoint down to the oldest fact from Gloas on | Beacon API `/eth/v1/beacon/headers/{root}` |
+| Beacon header of every block from the checkpoint's parent down to the oldest fact's | Beacon API `/eth/v1/beacon/headers/{root}` |
 
-A Fulu light-client header holds the execution payload header and a branch
-from the payload to the body. The host extends it with the siblings inside the
-payload header. A Gloas one holds the checkpoint L1 block hash and the whole
+The light-client header holds the checkpoint L1 block hash and the whole
 branch.
 
 No Beacon state and no archive Beacon node are needed. This path has run
@@ -319,21 +274,20 @@ public network.
 
 Cost in the Ziren executor:
 
-| L1 blocks below the checkpoint | Fulu | Gloas |
-| --- | --- | --- |
-| 400 | about 5M cycles | about 9M |
-| 7,500 (one day) | about 90M | about 163M |
+| L1 blocks below the checkpoint | Cycles |
+| --- | --- |
+| 400 | about 9M |
+| 7,500 (one day) | about 163M |
 
 That is about 12,000 cycles per execution header of real size (about 620
-bytes), plus about 9,600 per Beacon header per slot from Gloas on.
+bytes), plus about 9,600 per Beacon header.
 
 ## Tests
 
 | Test | Data | Shows |
 | --- | --- | --- |
-| `facts_authenticate_under_a_checkpoint` (`crates/range`) | Metis `source-history`: Fulu anchors at slots 64, 96 and 128, 65 execution headers | The facts of a real replay authenticate; a changed fact, header chain or branch does not |
-| `gloas_facts_authenticate` (`crates/range`) | Metis `gloas-history`: Gloas from slot 192, anchors at slots 64, 192 and 224, 160 execution headers | The Gloas checkpoint of slot 224 proves execution block 223, the parent in `bid.json`, and not the bid's block. Gloas facts are bound to their slot and Beacon block along the 32 Beacon headers below it. The last block before Gloas (slot 191) authenticates under the first Gloas checkpoint and under a later one; the block before it does not pass for it |
-| `history_is_authenticated`, `gloas_history` (`crates/aggregation`) | A made-up L1 | Every rejection case, the fork boundary, shared execution blocks, tampered Beacon ancestors |
-| `withheld_payloads` (`crates/aggregation`) | A made-up L1 whose Gloas slots withhold payloads | Anchors that share an execution block, checkpoints on withheld slots, and the last block before Gloas when the first Gloas slots withhold: accepted with the Beacon headers in between, rejected without them or for an older block |
+| `facts_authenticate_under_a_checkpoint` (`crates/range`) | Metis `source-history`: anchors at slots 16, 40 and 48, 32 execution headers, 31 Beacon headers | The facts of a real replay authenticate. The checkpoint of slot 48 proves the parent in `bid.json`, and not the bid's block. A changed fact, either header chain or the branch does not authenticate, and an older checkpoint authenticates only the facts it covers |
+| `history_is_authenticated`, `facts_are_on_both_chains` (`crates/aggregation`) | A made-up L1 | Every rejection case, facts bound to their slot and Beacon block, tampered Beacon ancestors |
+| `withheld_payloads` (`crates/aggregation`) | A made-up L1 whose slots withhold payloads | Anchors that share an execution block, and checkpoints on withheld slots |
 | `sources_bound_to_execution_headers` (`crates/range`) | Metis `source-history`, evidence stripped to the two headers | The replay rejects an anchor whose number, state root, time or fees differ from its execution header; another Beacon header over the same body is replayed and committed as another fact, which aggregation rejects |
 | `checkpoint_id_vector` (`crates/aggregation`) | A checkpoint a Metis devnet registered | The ID derivation |

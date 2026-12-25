@@ -1895,16 +1895,10 @@ async fn aggregation_stdin(
         .checkpoint(ctx.registry, checkpoint)
         .await?
         .with_context(|| format!("checkpoint {checkpoint} is not indexed"))?;
-    input.history = crate::history::witness(
-        &ctx.l1,
-        &ctx.beacon,
-        ctx.registry,
-        registered,
-        &merged,
-        metis_range::gloas_slot(&ctx.rollup.authority),
-    )
-    .await
-    .context("history witness")?;
+    input.history =
+        crate::history::witness(&ctx.l1, &ctx.beacon, ctx.registry, registered, &merged)
+            .await
+            .context("history witness")?;
 
     // Admission: the sub-proofs must join up before the expensive proof.
     let expected = tokio::task::spawn_blocking({

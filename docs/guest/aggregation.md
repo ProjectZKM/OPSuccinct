@@ -23,7 +23,7 @@ The settlement contract sees neither, only the public values.
 > - It has settled on a devnet with a shrink proof
 >   ([the run](../e2e.md#result)), not on a public
 >   network.
-> - A Gloas L1 that withholds payloads is tested on made-up data only
+> - An L1 that withholds payloads is tested on made-up data only
 >   ([Limits](../l1-anchor.md#limits)).
 
 | Part | Where |
@@ -66,9 +66,9 @@ The settlement contract sees neither, only the public values.
 6. **Continuous state.** Each range proof's post-state equals the next one's
    parent state in every field, across Batch boundaries too.
 7. **L1 history.** Each range proof's facts list is strictly ascending and
-   matches its `historyFactsDigest`. All range proofs commit the same
-   `gloasSlot`. The lists are merged into one sorted set, and every fact is
-   authenticated under one finalized checkpoint ([L1 history](#l1-history)).
+   matches its `historyFactsDigest`. The lists are merged into one sorted
+   set, and every fact is authenticated under one finalized checkpoint
+   ([L1 history](#l1-history)).
 8. **Settled transition.** From the first range proof's parent to the last
    one's post-state:
    - the consensus height advances;
@@ -122,13 +122,12 @@ is, the witness, every check and what they prove. In short:
   commits it as `historyCheckpointID`. `L1Settlement` accepts only a
   registered one.
 - From that block the guest opens one execution block hash and follows
-  execution headers down to the oldest fact. Every fact's execution block
-  must be one of them, and its Beacon block must be the checkpoint block or
-  an ancestor of it
+  execution headers and Beacon headers down to the oldest fact. Every fact's
+  execution block must be one of the first, and its Beacon block the
+  checkpoint block or one of the second
   ([the checks](../l1-anchor.md#what-the-aggregation-guest-checks)).
-- From Gloas on, the range guest, not this one, checks that a source's
-  Beacon block builds on its execution block
-  ([From Gloas on](../l1-anchor.md#from-gloas-on)).
+- The range guest, not this one, checks that a source's Beacon block builds
+  on its execution block ([The pairing](../l1-anchor.md#the-pairing)).
 
 No Beacon state is read
 ([Why the execution chain](../l1-anchor.md#why-the-execution-chain)). For the
@@ -192,8 +191,8 @@ cargo run --release -p metis-host --bin execute-aggregation -- \
     guest/aggregation/target/mipsel-zkm-zkvm-elf/release/metis-aggregation-program 2 4
 ```
 
-`execute-aggregation [elf] [batches] [ranges per Batch] [L1 blocks] [first
-Gloas slot] [blobs per Batch]` builds a consistent synthetic settlement of
+`execute-aggregation [elf] [batches] [ranges per Batch] [L1 blocks] [blobs
+per Batch]` builds a consistent synthetic settlement of
 30-height Batches, each with one DA proof and one signature proof, and
 checks the committed bytes against `metis_aggregation::aggregate`. It does
 not verify the sub-proofs: deferred proof verification is off.
@@ -208,7 +207,7 @@ settlement of `execute-aggregation` with its defaults (400 L1 blocks,
 
 | Batches x range proofs per Batch | Sub-proofs | Cycles |
 | --- | --- | --- |
-| 2 x 4 | 12 | 7.06M |
+| 2 x 4 | 12 | 11.08M |
 
 Each sub-proof adds about 0.2M cycles, nearly all of it in
 `verify_zkm_proof`, which folds the proof into the deferred proofs digest

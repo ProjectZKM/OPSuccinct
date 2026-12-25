@@ -56,7 +56,7 @@ case "$RUN/" in "${METIS:-/nonexistent}"/*) die "RUN must be outside $METIS" ;; 
 
 GPU=${GPU:-docker}
 GPU_DEVICE=${GPU_DEVICE:-0}
-GPU_IMAGE=${GPU_IMAGE:-ghcr.io/projectzkm/ziren-gpu:28a4b3e-ee571871}
+GPU_IMAGE=${GPU_IMAGE:-ghcr.io/projectzkm/ziren-gpu:2c16b62-a9322c28}
 GPU_PORT=${GPU_PORT:-50600}
 FLEET_APP=${FLEET_APP:-metis-e2e-gpu-server}
 NODE_PORT=${NODE_PORT:-24745}
@@ -167,13 +167,12 @@ stage_l1() {
   mktemp -d build/settlement.XXXXXX > "$RUN/work"
   devnet
   "$RUN/bin/ethgen" init --preset-base minimal --out "$work" --chain-id 754157 \
-    --validator-count 64 --fork fulu --fork-epoch gloas=16 \
+    --validator-count 64 --fork gloas \
     --execution-contracts system,utils --consensus-param SLOT_DURATION_MS=2000 \
     --prefund 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266=100000000000000000000
   "$RUN/bin/ethgen" generate --config "$work/genesis.yaml" --out "$work/network"
   (umask 077; openssl rand -hex 32 > "$work/jwt")
-  METIS_REFERENCE_STATE_SCHEME=hash METIS_REFERENCE_GCMODE=archive \
-    METIS_L1_DATA=$work bash tools/l1/up.sh
+  METIS_L1_DATA=$work bash tools/l1/up.sh
   bash tools/l1/capture.sh "$work"
 }
 
@@ -307,21 +306,9 @@ deploy_verifier() {
   create "0x$(code entry)${args#0x}"
 }
 
-# A creation whose gas was estimated before the devnet's Gloas fork and that is
-# mined after it runs out of gas, since creations cost state gas from there.
-# The next estimate is right.
 create() {
-  local attempt address
-
-  for attempt in 1 2 3; do
-    if address=$(cast send --private-key "$KEY" --json --create "$1" < /dev/null |
-      jq -er 'select(.status == "0x1").contractAddress'); then
-      echo "$address"
-      return
-    fi
-  done
-
-  die "a contract creation failed"
+  cast send --private-key "$KEY" --json --create "$1" < /dev/null |
+    jq -er 'select(.status == "0x1").contractAddress' || die "a contract creation failed"
 }
 
 # program_hash PROOF: the verification program of the Ziren version a saved

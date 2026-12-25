@@ -13,10 +13,10 @@ proofs: made on a GPU, shrunk, and verified on chain by the shrink verifier.
 
 | Part | What ran |
 | --- | --- |
-| L1 | Two geth and two Prysm nodes with one validator client: minimal preset, 2 s slots, Gloas from epoch 16 |
+| L1 | A geth node with Prysm and a Reth node with Lighthouse, each with a validator client: minimal preset, 2 s slots, Gloas from genesis |
 | Metis | Contracts and node of the settlement branch. An archive node serves the replay RPC, with the signed records |
 | Prover service | `prover`, release build, `PROVER_BACKEND=cuda`, `AGGREGATION_PROOF_MODE=shrink` |
-| Proofs | `zkm-gpu-server` of `ghcr.io/projectzkm/ziren-gpu:28a4b3e-ee571871` on one RTX 5090 |
+| Proofs | `zkm-gpu-server` of `ghcr.io/projectzkm/ziren-gpu:2c16b62-a9322c28` on one RTX 5090 |
 | Verifier | The [shrink verifier](shrink-verifier.md), behind the `MetisZirenVerifier` of the proof configuration |
 | Database | Postgres 16 |
 
@@ -61,7 +61,7 @@ the next one needs in `$RUN`. The exact commands are in the script.
 | Stage | What it does |
 | --- | --- |
 | `build` | Builds the four guests, the prover service, `proof-config` and `export_fixture` |
-| `l1` | Builds the Metis node, makes the L1 genesis and starts two geth and two Prysm nodes with one validator client: minimal preset, 2 s slots, Gloas from epoch 16. Ends when both have finalized a checkpoint |
+| `l1` | Builds the Metis node, makes the L1 genesis and starts a geth node with Prysm and a Reth node with Lighthouse, each with a validator client: minimal preset, 2 s slots, Gloas from genesis. Ends when both have finalized a checkpoint |
 | `contracts` | Deploys the Metis contracts, with a development verifier |
 | `batch` | Makes heights 1..=5, starts the DA archive and publishes the Batch of 1..=2. With `BATCH=full`, makes and publishes the full Batch |
 | `node` | Starts an archive Metis node with the same history, which serves the prover |
@@ -115,15 +115,15 @@ published and settled together.
 | --- | --- | --- |
 | Batches | 1 (heights 1..=2) | 2 (heights 3..=4 and 5) |
 | Range proofs | 1 | 3, one a height (`RANGE_PROOF_HEIGHTS=1`) |
-| `prepare`, gas used | 12,451,592 | 12,344,082 |
-| `acceptRange`, gas used | 7,848,856 | 7,752,600 |
+| `prepare`, gas used | 12,451,239 | 12,332,902 |
+| `acceptRange`, gas used | 7,916,440 | 7,840,664 |
 | First packet | 85,380 B | 85,380 B |
-| Second packet | 121,726 B | 120,190 B |
+| Second packet | 122,782 B | 121,566 B |
 | `latestAcceptedHeight` after | 2 | 5 |
 
 Both transactions are under the 16,777,216 gas a transaction may use and
 the 131,072 bytes a transaction pool takes. The gas is that of the devnet's
-fork, which is past Osaka, and not what a mainnet transaction costs.
+fork, Amsterdam, and not what a mainnet transaction costs.
 
 How settlement 1 went:
 
@@ -134,7 +134,7 @@ How settlement 1 went:
    approved it with `approveProofConfig` for protocol version 1 and History
    version 1.
 3. The service started under that `PROOF_CONFIG_HASH`. It registered the
-   history checkpoint it needed (slot 176) from the Beacon node's
+   history checkpoint it needed (slot 568) from the Beacon node's
    light-client finality update.
 4. The service proved the Batch and sent the two transactions.
 
@@ -143,14 +143,14 @@ Its range proofs start from the accepted height (`metis_getReplayParent`).
 
 | Proof | Kind | Time |
 | --- | --- | --- |
-| DA, 1..=2 | compressed | 28 s, the first request of the server |
-| Range, 1..=2 | compressed | 12 s |
-| Signature, 1..=2 | compressed | 6 s |
-| Aggregation, settlement 1 | shrink | 13 s |
-| DA, 3..=4 and 5 | compressed | 8 s, 8 s |
-| Range, 3, 4, 5 | compressed | 10 s, 6 s, 16 s |
-| Signature, 3..=4 and 5 | compressed | 6 s, 5 s |
-| Aggregation, settlement 2 | shrink | 13 s, the second attempt |
+| DA, 1..=2 | compressed | 117 s, the first request of the server |
+| Range, 1..=2 | compressed | 49 s |
+| Signature, 1..=2 | compressed | 10 s |
+| Aggregation, settlement 1 | shrink | 24 s |
+| DA, 3..=4 and 5 | compressed | 31 s, 9 s |
+| Range, 3, 4, 5 | compressed | 11 s, 8 s, 19 s |
+| Signature, 3..=4 and 5 | compressed | 9 s, 8 s |
+| Aggregation, settlement 2 | shrink | 22 s, the second attempt |
 
 The first aggregation attempt of settlement 2 failed in the GPU server's
 compact shrink (`Broken pipe`). The service asked again and it succeeded.
@@ -202,26 +202,28 @@ From the service's start to the accepted settlement: about 10 minutes.
   limit while the last two range proofs were asked for. It started again
   and the service asked again. Device memory was not the cause: the server
   logged `CUDA Error out of memory` and recovered each time.
-- **A Batch of 256 blobs was not proven.** The same server was killed at
-  the same 80 GB on every attempt of the DA proof. Two server processes
-  were resident then, of 20 to 45 GB each. The machine had too little free
-  memory to raise the limit, so whether more memory is enough was not
-  tried.
-- **One devnet lost its second L1 node.** In an earlier attempt that node's
-  Prysm stopped at the Gloas fork block (`Failed to fetch data column
-  sidecars`), and Metis's publisher stopped after 126 of the 133 blobs with
-  `state not available`. The next devnet did not show it.
+- **A Batch of 256 blobs was not proven.** Its DA guest runs 647,484,451
+  cycles (336,322,955 for 133 blobs), in 168 shards. Three limits of host
+  memory were tried:
+
+  | Limit | Result |
+  | --- | --- |
+  | 80 GB | The kernel killed the server on every attempt of the DA proof. |
+  | 110 GB | The same. |
+  | 480 GB | Host memory peaked at 179 GB and was enough. The proof failed on the card instead. |
+
+  With 480 GB the worker stopped at shard 165 on every attempt: a 16 MB
+  allocation on the 32 GB card was not served while 31.4 GB of it were in
+  use (`whir prelaunch chunk encode: OutOfMemory`). So this Batch needs
+  about 180 GB of host memory and more device memory than a 32 GB card has,
+  with this server and a shard size of 2^24.
 
 ## What the devnet needs
 
-- **Creations cost state gas after the devnet's Gloas fork** (epoch 16, 256
-  seconds in). A 20 KB kernel of the shrink verifier takes 31 million gas,
-  above the 16,777,216 a transaction may ask for before the fork. The script
+- **Creations cost state gas.** The devnet has Amsterdam from genesis, and
+  a 20 KB kernel of the shrink verifier takes 31 million gas. The script
   lets `cast` estimate. `forge script` estimates with its own EVM, without
   state gas, so the adapter's deployment is given 20 times its estimate.
-- **A creation that straddles the fork fails.** One estimated before the
-  fork and mined after it runs out of gas. The script estimates and sends it
-  again.
 - **The archive bucket is made with the AWS CLI.** Metis's archive fixture
   uses `curl --aws-sigv4`, and curl 7.81 does not send the
   `x-amz-content-sha256` header the archive server requires.

@@ -101,12 +101,8 @@ alloy_sol_types::sol! {
         uint64 genesisTime;
         bytes32 genesisValidatorsRoot;
         uint64 slotSeconds;
-        uint64 fuluEpoch;
-        uint64 gloasEpoch;
         bytes32 checkpoint;
         bytes4 forkVersion;
-        bool hasGloasVersion;
-        bytes4 gloasVersion;
         bool hasOsaka;
         uint64 osakaTime;
         bool hasAmsterdam;
@@ -119,7 +115,7 @@ const _: () = assert!(BLOB_FORKS == 7);
 
 /// The hash of an L1 authority, a word of [`RollupConfig::hash`]:
 /// `keccak256` over the ABI encoding of the tag and the fields the replay
-/// reads, 52 words, an absent value as a zero word. `l1AuthorityHash` of
+/// reads, 48 words, an absent value as a zero word. `l1AuthorityHash` of
 /// `MetisConfig.sol` computes the same.
 ///
 /// It is of the parsed authority, so the fields of `authority.json` that the
@@ -132,7 +128,6 @@ pub fn authority_hash(a: &Authority) -> B256 {
 /// The words of `a` that [`authority_hash`] hashes. An absent value is zero
 /// with its flag false.
 pub fn authority_words(a: &Authority) -> AuthorityWords {
-    let gloas_version = a.light_client.gloas_version;
     AuthorityWords {
         tag: keccak256(L1_AUTHORITY_TAG),
         preset: match a.preset {
@@ -144,12 +139,8 @@ pub fn authority_words(a: &Authority) -> AuthorityWords {
         genesisTime: a.beacon_genesis.genesis_time,
         genesisValidatorsRoot: a.beacon_genesis.genesis_validators_root.0.into(),
         slotSeconds: a.slot_seconds,
-        fuluEpoch: a.fulu_epoch,
-        gloasEpoch: a.gloas_epoch,
         checkpoint: a.light_client.checkpoint.0.into(),
         forkVersion: a.light_client.fork_version.0.into(),
-        hasGloasVersion: gloas_version.is_some(),
-        gloasVersion: gloas_version.map(|v| v.0).unwrap_or_default().into(),
         hasOsaka: a.chain.osaka_time.is_some(),
         osakaTime: a.chain.osaka_time.unwrap_or_default(),
         hasAmsterdam: a.chain.amsterdam_time.is_some(),
@@ -382,16 +373,6 @@ pub fn fact(source: &Anchor) -> Vec<u8> {
     .encode()
 }
 
-/// First Gloas slot of the authority's L1, `u64::MAX` if Gloas is not
-/// scheduled (`gloasEpoch` of `u64::MAX`).
-pub fn gloas_slot(authority: &Authority) -> u64 {
-    let slots_per_epoch = match authority.preset {
-        BeaconPreset::Mainnet => 32,
-        BeaconPreset::Minimal => 8,
-    };
-    authority.gloas_epoch.saturating_mul(slots_per_epoch)
-}
-
 /// The [`StateAnchor`] of a replayed head and its Outbox checkpoint.
 pub fn state_anchor(head: &Head, outbox: Option<Checkpoint>) -> StateAnchor {
     let outbox = outbox.map_or(
@@ -432,7 +413,6 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
     ensure!(!input.heights.is_empty(), "empty range");
     let config = &input.config;
     let authority = config.authority.clone();
-    let gloas_slot = gloas_slot(&authority);
     let opened = input.schedule.open()?;
     let schedule = opened.replay(config.instance)?;
     let start = match &input.start {
@@ -574,7 +554,6 @@ pub fn replay(input: &RangeInput) -> Result<RangeOutput> {
             authBefore: input.auth_before,
             authAfter: auth,
             historyFactsDigest: history_facts_digest(&facts),
-            gloasSlot: gloas_slot,
             parent,
             post,
         },
@@ -605,9 +584,7 @@ mod tests {
         "genesis": "0x5555555555555555555555555555555555555555555555555555555555555555",
         "beaconGenesis": {"genesis_time": "1795873690", "genesis_validators_root": "0x6666666666666666666666666666666666666666666666666666666666666666"},
         "slotSeconds": 3,
-        "fuluEpoch": "0",
-        "gloasEpoch": "16",
-        "lightClient": {"Checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777", "ForkVersion": "0x060b81ed", "GloasVersion": "0x070b81ed"}
+        "lightClient": {"Checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777", "ForkVersion": "0x070b81ed"}
     }"#;
 
     fn vector_authority() -> Authority {
@@ -620,33 +597,31 @@ mod tests {
     #[test]
     fn authority_hash_vectors() {
         let authority = vector_authority();
-        let full = b256!("31baebf44f9ccdf6bde16130758b18ca92fb0b8aa6a5be2547e37e37aa05ad86");
+        let full = b256!("64cc901971dfcf238ee333bced1dcefd352d17a4b3d47e6fce066033d299af0e");
         assert_eq!(authority_hash(&authority), full);
 
         // The same authority written another way: other key order and
         // spacing, mixed-case hex, and fields the replay does not read.
         let rewritten: Authority = serde_json::from_str(
-            r#"{"lightClient":{"GloasVersion":"0x070B81ED","ForkVersion":"0x060b81ed","Checkpoint":"0x7777777777777777777777777777777777777777777777777777777777777777"},
-            "gloasEpoch":"16","fuluEpoch":"0","slotSeconds":3,"unread":{"a":[1]},
+            r#"{"lightClient":{"ForkVersion":"0x070B81ED","Checkpoint":"0x7777777777777777777777777777777777777777777777777777777777777777"},
+            "slotSeconds":3,
             "beaconGenesis":{"genesis_fork_version":"0x000b81ed","genesis_validators_root":"0x6666666666666666666666666666666666666666666666666666666666666666","genesis_time":"1795873690"},
             "genesis":"0x5555555555555555555555555555555555555555555555555555555555555555",
             "chain":{"blobSchedule":{"bpo3":{"baseFeeUpdateFraction":111,"max":12},"bpo2":null,
             "prague":{"max":9,"baseFeeUpdateFraction":5007716,"target":6},"cancun":{"max":6,"baseFeeUpdateFraction":3338477}},
             "amsterdamTime":1795874074,"bpo1Time":10,"osakaTime":0,"pragueTime":0,"cancunTime":0,"londonBlock":0,
-            "chainId":754157},"preset":"minimal"}"#,
+            "chainId":754157,"unread":{"a":[1]}},"preset":"minimal"}"#,
         )
         .unwrap();
         assert_eq!(rewritten, authority);
         assert_eq!(authority_hash(&rewritten), full);
 
-        // No Gloas: its version and the Amsterdam time are zero words.
-        let mut no_gloas = authority.clone();
-        no_gloas.gloas_epoch = u64::MAX;
-        no_gloas.light_client.gloas_version = None;
-        no_gloas.chain.amsterdam_time = None;
+        // An absent value is a zero word with its flag false.
+        let mut no_amsterdam = authority.clone();
+        no_amsterdam.chain.amsterdam_time = None;
         assert_eq!(
-            authority_hash(&no_gloas),
-            b256!("75bb297820f11ec6b974d8d6e1ba7ae0987b955450ca5946ac9676f1bbfb7436")
+            authority_hash(&no_amsterdam),
+            b256!("90765fb56c27c08ea6df5d478343a605f7995e2c656b2e9fbeea81e6eb8fd8a9")
         );
 
         // A field the replay reads is bound, also in the last fork.

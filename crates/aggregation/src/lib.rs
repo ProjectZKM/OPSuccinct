@@ -14,7 +14,7 @@
 //!   signature program key and every range proof under the range program key,
 //!   and commits the three keys;
 //! - the same network, protocol version and protocol schedule everywhere, and
-//!   one configuration hash and one Gloas slot across the range proofs;
+//!   one configuration hash across the range proofs;
 //! - consecutive Batches: heights continue, execution times do not go back,
 //!   and each Batch's parent BlockID is the previous Batch's last BlockID;
 //! - per Batch, the signature journal is about the Batch the DA proof is
@@ -131,7 +131,7 @@ sol! {
     /// Public values of a range proof, committed as `abi.encode(RangePublicValues)`:
     /// replaying the unsigned records of heights `startHeight..=endHeight` of
     /// one Batch from `parent` yields `post`, provided the signature
-    /// obligations folded from `authBefore` to `authAfter` are signed. 33 words.
+    /// obligations folded from `authBefore` to `authAfter` are signed. 32 words.
     #[derive(Debug, PartialEq, Eq)]
     struct RangePublicValues {
         /// Metis network instance ID.
@@ -160,9 +160,6 @@ sol! {
         bytes32 authAfter;
         /// [`history_facts_digest`] of the L1 history facts the replay consumed.
         bytes32 historyFactsDigest;
-        /// First Gloas slot of L1 under the configuration,
-        /// `type(uint64).max` if Gloas is not scheduled.
-        uint64 gloasSlot;
         /// State at `startHeight - 1`.
         StateAnchor parent;
         /// State at `endHeight`.
@@ -545,15 +542,10 @@ pub fn aggregate(
         );
     }
 
-    let gloas_slot = ranges[0].gloasSlot;
-    ensure!(
-        ranges.iter().all(|r| r.gloasSlot == gloas_slot),
-        "Gloas slot differs"
-    );
     let mut merged: Vec<&[u8]> = input.facts.iter().flatten().map(Vec::as_slice).collect();
     merged.sort_unstable();
     merged.dedup();
-    let checkpoint = authenticate_history(&input.history, &merged, gloas_slot)?;
+    let checkpoint = authenticate_history(&input.history, &merged)?;
 
     // 8. The publication `L1Settlement` has to find: all blobs of every Batch.
     let bitmaps = das

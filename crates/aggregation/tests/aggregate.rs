@@ -124,7 +124,6 @@ fn range(
         authBefore: before.1,
         authAfter: after.1,
         historyFactsDigest: history_facts_digest(&facts(start)),
-        gloasSlot: u64::MAX,
         parent: anchor(start - 1),
         post: anchor(end),
     }
@@ -536,15 +535,6 @@ fn rejects_broken_links() {
             }),
         ),
         (
-            "Gloas slot differs",
-            Box::new(|s| s.ranges[1].gloasSlot = u64::MAX - 1),
-        ),
-        (
-            // The checkpoint's branch then has the wrong depth.
-            "Gloas slot below a Fulu checkpoint",
-            Box::new(|s| s.ranges.iter_mut().for_each(|r| r.gloasSlot = CHECKPOINT)),
-        ),
-        (
             "two facts of one slot",
             Box::new(|s| {
                 let mut other = l1().fact(3);
@@ -683,85 +673,67 @@ fn history_is_authenticated() {
         }),
         ("headers below the oldest fact", &|w| {
             *w = l1().witness(CHECKPOINT, &[1, 2, 3, 4, 5]);
-            w.beacons.remove(0);
         }),
         ("missing Beacon header", &|w| {
-            w.beacons.pop();
+            w.ancestors.pop();
         }),
-        ("another Beacon header", &|w| w.beacons.swap(0, 1)),
-        ("Beacon header of another slot", &|w| w.beacons[1].slot += 1),
+        ("Beacon headers out of order", &|w| w.ancestors.swap(0, 1)),
+        ("Beacon header of another slot", &|w| {
+            w.ancestors[1].slot += 1
+        }),
     ];
     for (what, change) in rejected {
         assert!(run(change).is_err(), "accepted: {what}");
     }
 }
 
+/// Every fact is on the Beacon chain and on the execution chain below the
+/// checkpoint.
 #[test]
-fn gloas_history() {
-    const GLOAS: u64 = 6;
-    let l1 = SyntheticL1::with_gloas(12, GLOAS);
-    let run = |checkpoint: u64, facts: &[Fact], gloas: u64| {
+fn facts_are_on_both_chains() {
+    let l1 = SyntheticL1::new(12);
+    let run = |checkpoint: u64, facts: &[Fact]| {
         let slots: Vec<u64> = facts.iter().map(|f| f.slot).collect();
         let encoded: Vec<Vec<u8>> = facts.iter().map(Fact::encode).collect();
         let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
-        authenticate_history(&l1.witness(checkpoint, &slots), &refs, gloas)
+        authenticate_history(&l1.witness(checkpoint, &slots), &refs)
     };
     let facts: Vec<Fact> = [2, 4, 7, 9].map(|slot| l1.fact(slot)).to_vec();
-
-    // A Gloas fact names the block below its slot's: the first Gloas block
-    // and the last Fulu block share one.
-    assert_eq!(l1.fact(GLOAS).execution, l1.fact(GLOAS - 1).execution);
-
-    // Under a Gloas checkpoint, and the Fulu facts under a Fulu one.
-    run(10, &facts, GLOAS).unwrap();
-    run(9, &facts, GLOAS).unwrap();
-    run(5, &facts[..2], GLOAS).unwrap();
-
-    // The branch of a checkpoint is read at its fork's index.
-    assert!(run(10, &facts, u64::MAX).is_err());
-    assert!(run(5, &facts[..2], 5).is_err());
+    run(10, &facts).unwrap();
+    run(9, &facts).unwrap();
 
     let with = |at: usize, change: &dyn Fn(&mut Fact)| {
         let mut facts = facts.clone();
         change(&mut facts[at]);
-        run(10, &facts, GLOAS)
+        run(10, &facts)
     };
 
-    // A Fulu fact is authenticated whole.
-    assert!(with(1, &|f| f.beacon.0[0] ^= 1).is_err());
-    assert!(with(1, &|f| f.execution.0[0] ^= 1).is_err());
-
-    // A Gloas fact too: its Beacon block and slot along the Beacon headers
-    // below the checkpoint, its execution block along the execution headers.
+    // The Beacon block and slot along the Beacon headers below the
+    // checkpoint, the execution block along the execution headers.
     assert!(with(2, &|f| f.execution.0[0] ^= 1).is_err());
     assert!(with(3, &|f| f.execution = l1.fact(3).execution).is_err());
     assert!(with(2, &|f| f.beacon.0[0] ^= 1).is_err());
     assert!(with(2, &|f| f.slot += 1).is_err());
     assert!(with(3, &|f| f.beacon = l1.fact(8).beacon).is_err());
 
-    // A fact cannot change fork to get the other check.
-    assert!(with(1, &|f| f.slot = GLOAS).is_err());
-    assert!(with(2, &|f| f.slot = GLOAS - 1).is_err());
-
-    // Which execution block a Gloas Beacon block builds on is not told here:
-    // Gloas blocks can share one, and the range guest checks the pairing.
+    // Which execution block a Beacon block builds on is not told here:
+    // blocks can share one, and the range guest checks the pairing.
     with(3, &|f| f.execution = facts[2].execution).unwrap();
 
     // The Beacon headers run from the checkpoint block's parent down to the
-    // oldest Gloas fact, here slots 9 to 7 under the checkpoint of slot 10.
+    // oldest fact, here slots 9 to 2 under the checkpoint of slot 10.
     let slots = [2, 4, 7, 9];
     let encoded: Vec<Vec<u8>> = facts.iter().map(Fact::encode).collect();
     let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
     let full = l1.witness(10, &slots);
-    assert_eq!(full.ancestors.len(), 3);
-    type Tamper<'a> = &'a dyn Fn(&mut HistoryWitness);
+    assert_eq!(full.ancestors.len(), 8);
     let cases: [(&str, Tamper); 5] = [
         ("no Beacon ancestors", &|w| w.ancestors.clear()),
         ("ancestors short of the oldest fact", &|w| {
             w.ancestors.pop();
         }),
         ("ancestors past the oldest fact", &|w| {
-            w.ancestors = l1.witness(10, &[6]).ancestors
+            w.ancestors = l1.witness(10, &[1]).ancestors
         }),
         ("ancestors out of order", &|w| w.ancestors.swap(0, 1)),
         ("changed ancestor", &|w| w.ancestors[2].slot += 1),
@@ -769,43 +741,27 @@ fn gloas_history() {
     for (what, tamper) in cases {
         let mut w = full.clone();
         tamper(&mut w);
-        assert!(
-            authenticate_history(&w, &refs, GLOAS).is_err(),
-            "accepted: {what}"
-        );
+        assert!(authenticate_history(&w, &refs).is_err(), "accepted: {what}");
     }
 
     // A fact of the checkpoint block itself needs none.
     assert!(l1.witness(9, &[9]).ancestors.is_empty());
-    run(9, &[l1.fact(9)], GLOAS).unwrap();
-
-    // The last payload before Gloas is the checkpoint L1 block of the first
-    // Gloas checkpoint:
-    // that block's parent is the Beacon block carrying it.
-    let last = [l1.fact(GLOAS - 1)];
-    run(GLOAS, &last, GLOAS).unwrap();
-    run(GLOAS + 1, &last, GLOAS).unwrap();
-
-    // Not another Fulu block for that payload, as an older fact would be.
-    let mut other = l1.fact(GLOAS - 2);
-    other.execution = last[0].execution;
-    assert!(run(GLOAS, &[other], GLOAS).is_err());
+    run(9, &[l1.fact(9)]).unwrap();
 }
 
-/// Gloas slots that withhold their payload have a Beacon block and no
-/// execution block.
+/// Slots that withhold their payload have a Beacon block and no execution
+/// block.
 #[test]
 fn withheld_payloads() {
-    const GLOAS: u64 = 6;
     let run = |l1: &SyntheticL1, checkpoint: u64, slots: &[u64]| {
         let encoded: Vec<Vec<u8>> = slots.iter().map(|s| l1.fact(*s).encode()).collect();
         let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
-        authenticate_history(&l1.witness(checkpoint, slots), &refs, GLOAS)
+        authenticate_history(&l1.witness(checkpoint, slots), &refs)
     };
 
     // Slots 8 and 9 withhold: the blocks of 8, 9 and 10 all build on the
     // payload of slot 7, and so do their sources.
-    let l1 = SyntheticL1::with_withheld(14, GLOAS, &[8, 9]);
+    let l1 = SyntheticL1::with_withheld(14, &[8, 9]);
     assert_eq!(l1.fact(8).execution, l1.fact(10).execution);
     assert_ne!(l1.fact(8).execution, l1.fact(11).execution);
     run(&l1, 13, &[2, 4, 8, 9, 10, 12]).unwrap();
@@ -819,57 +775,11 @@ fn withheld_payloads() {
     // slots 12, 11, 10 and 7.
     assert_eq!(l1.witness(13, &[8]).headers.len(), 4);
 
-    // The first Gloas slots withhold: the first payload after the fork names
-    // the Beacon block before its own, not the last Fulu block. The Beacon
-    // headers of slots 7 and 6 link it down to that block.
-    let l1 = SyntheticL1::with_withheld(14, GLOAS, &[GLOAS, GLOAS + 1]);
-    run(&l1, 13, &[2, 4, GLOAS, 9]).unwrap();
-    let last = [GLOAS - 1];
-    let facts = [l1.fact(GLOAS - 1).encode()];
-    let refs = [facts[0].as_slice()];
-    let full = l1.witness(13, &last);
-    assert_eq!(full.bridge.len(), 2);
-    authenticate_history(&full, &refs, GLOAS).unwrap();
-
-    // Under a checkpoint below the first payload after the fork, the bridge
-    // starts at the checkpoint block's parent.
-    assert_eq!(l1.witness(GLOAS + 1, &last).bridge.len(), 1);
-    run(&l1, GLOAS + 1, &last).unwrap();
-    run(&l1, GLOAS + 2, &last).unwrap();
-
-    type Tamper<'a> = &'a dyn Fn(&mut HistoryWitness);
-    let cases: [(&str, Tamper); 5] = [
-        ("no bridge", &|w| w.bridge.clear()),
-        ("short bridge", &|w| {
-            w.bridge.pop();
-        }),
-        ("bridge out of order", &|w| w.bridge.swap(0, 1)),
-        ("changed bridge header", &|w| {
-            w.bridge[1].proposer_index += 1
-        }),
-        ("bridge past the fact", &|w| {
-            let below = w.beacons[0].clone();
-            w.bridge.push(below)
-        }),
-    ];
-    for (what, tamper) in cases {
-        let mut w = full.clone();
-        tamper(&mut w);
-        assert!(
-            authenticate_history(&w, &refs, GLOAS).is_err(),
-            "accepted: {what}"
-        );
-    }
-
-    // The bridge cannot give that payload to an older Fulu block: it is not
-    // the block the payload names as its parent's child.
-    let mut older = l1.fact(GLOAS - 2);
-    older.execution = l1.fact(GLOAS - 1).execution;
-    let mut w = full.clone();
-    w.bridge.push(w.beacons[0].clone());
-    w.beacons = l1.witness(13, &[GLOAS - 2]).beacons;
-    let encoded = older.encode();
-    assert!(authenticate_history(&w, &[encoded.as_slice()], GLOAS).is_err());
+    // The first slots withhold: their blocks build on the first execution
+    // block.
+    let l1 = SyntheticL1::with_withheld(14, &[0, 1]);
+    assert_eq!(l1.fact(0).execution, l1.fact(2).execution);
+    run(&l1, 13, &[0, 1, 2, 9]).unwrap();
 }
 
 /// Metis's vector of a registered checkpoint
@@ -1193,7 +1103,7 @@ fn word_decoders_are_strict_abi() {
     assert!(decode_da(&da[..da.len() - 1]).is_err());
     assert!(decode_range(&da).is_err());
     assert_eq!(da.len(), 14 * 32);
-    assert_eq!(range.len(), 33 * 32);
+    assert_eq!(range.len(), 32 * 32);
 
     // protocolVersion is word 2, daCodecVersion word 3 and blobCount word 13
     // (uint32); their padding must be zero.
@@ -1219,15 +1129,10 @@ fn word_decoders_are_strict_abi() {
     padded[5 * 32 + 23] = 1;
     assert!(decode_range(&padded).is_err());
 
-    // gloasSlot is word 12 (uint64).
-    let mut padded = range.clone();
-    padded[12 * 32] = 1;
-    assert!(decode_range(&padded).is_err());
-
-    // parent.outbox.present is word 19 (bool).
+    // parent.outbox.present is word 18 (bool).
     let mut flag = range.clone();
-    flag[19 * 32 + 31] = 2;
+    flag[18 * 32 + 31] = 2;
     assert!(decode_range(&flag).is_err());
-    flag[19 * 32 + 31] = 0;
+    flag[18 * 32 + 31] = 0;
     assert!(!decode_range(&flag).unwrap().parent.outbox.present);
 }

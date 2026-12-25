@@ -33,18 +33,10 @@ struct L1Authority {
     bytes32 genesisValidatorsRoot;
     /// @dev Seconds of a slot.
     uint64 slotSeconds;
-    /// @dev Fulu activation epoch.
-    uint64 fuluEpoch;
-    /// @dev Gloas activation epoch, `type(uint64).max` for none.
-    uint64 gloasEpoch;
     /// @dev Root of the light client's trusted checkpoint header.
     bytes32 checkpoint;
-    /// @dev Fulu fork version.
+    /// @dev Fork version the light client signs under.
     bytes4 forkVersion;
-    /// @dev Whether there is a Gloas fork version.
-    bool hasGloasVersion;
-    /// @dev Gloas fork version. Ignored without one.
-    bytes4 gloasVersion;
     /// @dev Whether Osaka has an activation time.
     bool hasOsaka;
     /// @dev Osaka activation time. Ignored without one.
@@ -60,9 +52,9 @@ struct L1Authority {
 /// @dev Domain tag of `l1AuthorityHash`.
 bytes32 constant L1_AUTHORITY_TAG = keccak256("METIS_L1_AUTHORITY_V1");
 
-/// @dev Hash of an L1 authority, a word of `configHash`: the tag and the fields in their order, 52 words. An
+/// @dev Hash of an L1 authority, a word of `configHash`: the tag and the fields in their order, 48 words. An
 ///      absent value hashes as a zero word. Same as the range program's `authority_hash`, with shared vectors.
-///      The words are encoded in three parts because one `abi.encode` of 52 values does not fit the stack.
+///      The words are encoded in parts because one `abi.encode` of 48 values does not fit the stack.
 /// @param a L1 authority.
 /// @return L1 authority hash.
 function l1AuthorityHash(L1Authority memory a) pure returns (bytes32) {
@@ -74,21 +66,12 @@ function l1AuthorityHash(L1Authority memory a) pure returns (bytes32) {
         a.genesisTime,
         a.genesisValidatorsRoot,
         a.slotSeconds,
-        a.fuluEpoch,
-        a.gloasEpoch,
         a.checkpoint,
-        a.forkVersion
-    );
-    words = bytes.concat(
-        words,
-        abi.encode(
-            a.hasGloasVersion,
-            a.hasGloasVersion ? a.gloasVersion : bytes4(0),
-            a.hasOsaka,
-            a.hasOsaka ? a.osakaTime : 0,
-            a.hasAmsterdam,
-            a.hasAmsterdam ? a.amsterdamTime : 0
-        )
+        a.forkVersion,
+        a.hasOsaka,
+        a.hasOsaka ? a.osakaTime : 0,
+        a.hasAmsterdam,
+        a.hasAmsterdam ? a.amsterdamTime : 0
     );
 
     for (uint256 i; i < L1_BLOB_FORKS; ++i) {

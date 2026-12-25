@@ -4,7 +4,7 @@
     "rangeVkeyCommitment": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
     "daVkeyCommitment": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
     "signatureVkeyCommitment": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
-    "configHash": "0x087cb237ebc7e7d7acd081e0d659c14c97573d9cb985f2998bbf0fc55c877c9d"
+    "configHash": "0x72d71c977afd3cf34df72e0f2ef0477fbcb9013d87302ec1036091ea783c3e21"
   },
   "config": {
     "chainId": "1088",
@@ -16,12 +16,8 @@
       "genesisTime": "1795873690",
       "genesisValidatorsRoot": "0x6666666666666666666666666666666666666666666666666666666666666666",
       "slotSeconds": "3",
-      "fuluEpoch": "0",
-      "gloasEpoch": "16",
       "checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777",
-      "forkVersion": "0x060b81ed",
-      "hasGloasVersion": true,
-      "gloasVersion": "0x070b81ed",
+      "forkVersion": "0x070b81ed",
       "hasOsaka": true,
       "osakaTime": "0",
       "hasAmsterdam": true,

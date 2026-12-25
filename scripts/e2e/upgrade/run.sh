@@ -39,7 +39,7 @@ trap restore EXIT
 cp "$here/L1SettlementNext.sol" "$contract"
 git apply "$here/metis.patch"
 
-# Before the devnet starts: its fork clock runs from genesis.
+# Before the devnet starts, so that its blocks are not spent compiling.
 (cd contracts && forge build > /dev/null)
 
 export UPGRADE_SETTLEMENT=$here/upgrade-settlement.sh
@@ -51,7 +51,7 @@ echo "== upgrade"
 jq -c '{block, before: .before.implementation, after: .after.implementation, proxyCodeHash: .after.proxyCodeHash}' "$work/upgrade.json"
 
 echo "== publications, by L1 block"
-for name in fulu gloas; do
+for name in first next; do
   echo "$name $(jq -c '[.carriers[].blockNumber]' "$work/$name.publication.json")"
 done
 

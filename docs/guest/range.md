@@ -119,7 +119,6 @@ that its obligations are signed.
 | `accumulatorBefore`, `accumulatorAfter` | The Batch replay accumulator before the first and after the last height, stepped per record as Metis `ReplayAccumulator::push_replay` |
 | `authBefore`, `authAfter` | The commitment to the Batch's signature obligations before the first height (as given) and after the last. Aggregation requires the chain of a Batch to run from Metis `initial_auth_list_commitment` to the Batch's `authListCommitment` |
 | `historyFactsDigest` | `history_facts_digest` of the L1 sources the replay used. Each is `slot ‖ Beacon block root ‖ execution block hash`, the slot big-endian, sorted. Aggregation authenticates them under a checkpoint registered on L1 |
-| `gloasSlot` | First Gloas slot of L1 under the authority (`gloasEpoch` times the preset's slots per epoch), or `type(uint64).max` if Gloas is not scheduled. Aggregation tells the forks apart with it |
 | `parent`, `post` | `StateAnchor` of the parent and of the last height: consensus height, BlockID and state root; execution height, block hash and state root; Outbox checkpoint |
 
 The configuration hash is
@@ -152,8 +151,8 @@ resumes after `parent`, and the witness of `parent + 1` must open the
 parent's L1 source.
 
 Native tests: `cargo test -p metis-range`. They use Metis
-`spec/testvectors/source-history.tar.gz` and `gloas-history.tar.gz` (of the
-Metis revision `Cargo.lock` pins) and check that:
+`spec/testvectors/source-history.tar.gz` (of the Metis revision `Cargo.lock`
+pins) and check that:
 
 - a range over the whole Batch ends at the archive head, Metis
   `ReplayAccumulator` gives the same replay and obligations commitments over
@@ -170,10 +169,9 @@ Metis revision `Cargo.lock` pins) and check that:
 - a resume after every height works with the openings a Metis node serves
   (`metis_getReplayParent`, in `tests/data/source-history-resume.json`);
 - heights out of order fail;
-- aggregation authenticates the facts of both replays along the archives'
-  real L1 execution headers: under a Fulu checkpoint, and, on an L1 that
-  activates Gloas, under a Gloas checkpoint, which proves the parent of its
-  bid's block.
+- aggregation authenticates the facts of the replay along the archive's
+  real L1 execution and Beacon headers, under a checkpoint that proves the
+  parent of its bid's block.
 
 ## Cost
 
@@ -181,7 +179,7 @@ In the Ziren executor, on `source-history.tar.gz` (2026-12-24):
 
 | Range | Record bytes | Cycles |
 | --- | --- | --- |
-| 1..=5 from Genesis | 1.99M | 302.5M |
+| 1..=5 from Genesis | 1.99M | 302.2M |
 
 Running Metis's L1 light client in the guest would add about 4.24B cycles
 per authentication: one for the Genesis evidence and one for every height
