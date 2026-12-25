@@ -116,12 +116,15 @@ pub async fn candidate(
             .to(BEACON_ROOTS)
             .input(U256::from(timestamp).abi_encode().into());
 
-        // The contract reverts for a timestamp it holds no root under.
-        if let Ok(held) = l1.call(call).await
-            && held.as_ref() == root.as_slice()
-        {
-            break Some(timestamp);
+        match l1.call(call).await {
+            Ok(held) if held.as_ref() == root.as_slice() => break Some(timestamp),
+            Ok(_) => {}
+            // The contract reverts for a timestamp it holds no root under.
+            Err(e) if e.as_error_resp().is_some() => {}
+            // A node that was not reached says nothing about the root.
+            Err(e) => return Err(e).context("Beacon roots contract"),
         }
+
         timestamp += step;
     };
     let Some(timestamp) = found else {

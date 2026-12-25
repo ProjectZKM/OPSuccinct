@@ -725,6 +725,7 @@ impl Service {
         Ok(false)
     }
 
+    /// The heights of each range proof of `b`, `RANGE_PROOF_HEIGHTS` a proof.
     fn range_splits(&self, b: &Batch) -> Vec<(u64, u64)> {
         range_splits(
             b.start_height as u64,
@@ -733,6 +734,8 @@ impl Service {
         )
     }
 
+    /// Add a request for a proof of type `t` over `start..=end`, unless the
+    /// same request has failed `MAX_ATTEMPTS` times already.
     async fn ask(
         &self,
         t: RequestType,
@@ -756,6 +759,8 @@ impl Service {
         Ok(())
     }
 
+    /// Ask for the proofs of every frontier Batch that are not asked for yet:
+    /// one DA proof, one signature proof and its range proofs.
     async fn ask_batch_proofs(&self, frontier: &[Batch]) -> Result<()> {
         let Some(first) = frontier.first() else {
             return Ok(());
@@ -831,6 +836,11 @@ impl Service {
         Ok((out, oldest))
     }
 
+    /// Ask for the aggregation proof of the proven Batches at the head of the
+    /// frontier, once there are `MIN_SETTLEMENT_BATCHES` of them or the first
+    /// has waited `MAX_SETTLEMENT_DELAY`, under a registered checkpoint that
+    /// is not older than their newest L1 source. Without such a checkpoint
+    /// one is registered and the request waits for it.
     async fn ask_aggregation(&mut self, anchor: &StateAnchor, frontier: &[Batch]) -> Result<()> {
         let ctx = self.ctx.clone();
         let start = anchor.consensusHeight + 1;

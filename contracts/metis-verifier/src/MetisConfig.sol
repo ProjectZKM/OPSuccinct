@@ -142,11 +142,7 @@ bytes32 constant CHILD_PROGRAMS_TAG = keccak256("METIS_ZIREN_CHILD_PROGRAMS_V1")
 function childProgramsCommitment(Programs memory p) pure returns (bytes32) {
     return keccak256(
         abi.encode(
-            CHILD_PROGRAMS_TAG,
-            p.rangeVkeyCommitment,
-            p.daVkeyCommitment,
-            p.signatureVkeyCommitment,
-            p.configHash
+            CHILD_PROGRAMS_TAG, p.rangeVkeyCommitment, p.daVkeyCommitment, p.signatureVkeyCommitment, p.configHash
         )
     );
 }

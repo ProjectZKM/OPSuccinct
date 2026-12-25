@@ -34,7 +34,10 @@
 //! - every range proof's History Facts list matches its digest; the lists are
 //!   merged into one sorted set, and every fact of it is authenticated under
 //!   a finalized Ethereum checkpoint whose ID is committed as
-//!   `historyCheckpointID` (see [`history`]).
+//!   `historyCheckpointID` (see [`history`]);
+//! - the settled transition as a whole, from the first range proof's parent
+//!   to the last one's post-state, as `L1Settlement.acceptRange` checks it
+//!   ([`check_anchors`]).
 //!
 //! Publication is `L1Settlement`'s to check. The guest commits
 //! `rangePublicationCommitment` over the packed range of the Batches and,
@@ -552,7 +555,7 @@ pub fn aggregate(
         .iter()
         .map(|d| full_bitmap(d.blobCount))
         .collect::<Result<Vec<_>>>()?;
-    let range = range_word(first, &das[das.len() - 1]);
+    let claim_range = range_word(first, &das[das.len() - 1]);
 
     // 9. The settled transition as a whole.
     let (parent, post) = (&ranges[0].parent, &ranges[ranges.len() - 1].post);
@@ -568,7 +571,7 @@ pub fn aggregate(
             scheduleCommitment: schedule,
             batchCommitment: batch_commitment(&values(|d| d.batch))?,
             replayCommitment: replay_commitment(&values(|d| d.replay))?,
-            rangePublicationCommitment: range_publication_commitment(range, &bitmaps),
+            rangePublicationCommitment: range_publication_commitment(claim_range, &bitmaps),
             historyCheckpointID: checkpoint,
             parent: parent.clone(),
             post: post.clone(),
