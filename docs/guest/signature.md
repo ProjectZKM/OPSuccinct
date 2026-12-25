@@ -1,13 +1,15 @@
 # Metis signature guest
 
-One Ziren proof per Metis Batch. The records a Batch carries on L1 are
-unsigned; this program proves that every signature obligation of the Batch's
-heights is met, and commits the Batch's 208-byte journal for the
+One Ziren proof per Metis Batch. The records a Batch publishes on L1 are
+unsigned. This program proves that the signatures those records need exist,
+and commits the Batch's 152-byte journal and its schedule commitment for the
 [aggregation guest](aggregation.md).
 
-A height has two signed obligations, the winning Bid by its sequencer's key
-and the block by the validator's key, and one proof of possession per key
-reveal of its candidate.
+A height needs:
+
+- the winning Bid, signed by the sequencer's key;
+- the block, signed by the validator's key;
+- one proof of possession per key reveal of its candidate.
 
 | Part | Where |
 | --- | --- |
@@ -19,50 +21,61 @@ reveal of its candidate.
 
 Per height, in order:
 
-- the record is of the journal's network and source protocol profile, at the
-  next height, the child of the previous BlockID starting at `parentBlockID`;
-- its Open, Selection and body are the ones its header commits to;
-- the winning Bid is signed by the given sequencer key and the block by the
-  given validator key. A key must have the KeyID its obligation names, and
-  the algorithms are those the source profile allows;
-- every key-reveal sidecar opens the reveal the candidate commits to, with
+- The record has the journal's network and protocol version. It is at the
+  next height and is the child of the previous BlockID. The first one is the
+  child of `parentBlockID`.
+- Its body is the one its header commits to.
+- The Bid is signed by the given sequencer key and the block by the given
+  validator key. Each key has the KeyID its obligation names, and the
+  algorithms are the ones the protocol version allows.
+- Every key-reveal sidecar opens the reveal the candidate commits to, with
   the outcome the record claims.
 
-At the end the last BlockID is `lastBlockID`, and the fold of the obligations
-(Metis `initial_auth_list_commitment`, `append_auth_height`) is
-`authListCommitment`.
+At the end:
+
+- the last BlockID is `lastBlockID`;
+- the fold of the obligations (Metis `initial_auth_list_commitment`,
+  `append_auth_height`) is `authListCommitment`.
+
+The protocol version is the last one of the schedule in the input. Every
+record's execution time must fall under that version.
 
 The program does not know who the validator and the sequencer of a height
-are. The range guest derives the same obligations from the roles the parent
-state binds, and aggregation requires its fold, the DA proof's and this
-journal's to be equal.
+are. The range guest derives the same obligations from the roles in the
+parent state. Aggregation requires the range guest's fold, the DA proof's and
+this journal's to be equal.
 
 ## Pinned configuration
 
-Two constants of `crates/signature` are compiled into the program:
-
-- `SIGNATURE_PROFILE_ID`, the signature profile the program is approved as:
-  `keccak256("METIS_SIGNATURE_PROFILE_ZIREN_V1")`. The protocol leaves the
-  value to the approved program. A journal naming another is rejected.
-- `BLOCK_ID_DOMAIN`, the tag `METIS_BLOCK_ID` right-padded with zeros.
-
-The program key commits to both, and the settlement proof commits that key
-as `signatureVkeyCommitment`.
+`SIGNATURE_PROOF_VERSION` in `crates/signature` is compiled into the program.
+It is Metis's signature proof version 1, and a journal with another version
+is rejected. The program key therefore commits to it, and the settlement
+proof commits that key as `signatureVkeyCommitment`.
 
 ## Input
 
-`write(&SignatureInput)`: the journal to prove, and per height the unsigned
-record (SSZ `ReplayInputs`), the sequencer's and the validator's SSZ
-`SigningKey`, the two signatures (Bid, then block) and the
-SSZ `KeyRevealSidecar`s in candidate order.
+`write(&SignatureInput)`:
+
+- the protocol schedule;
+- the journal to prove;
+- per height: the unsigned record (SSZ `ReplayInputs`), the sequencer's and
+  the validator's SSZ `SigningKey`, the two signatures (Bid, then block) and
+  the SSZ `KeyRevealSidecar`s in candidate order.
+
 `HeightInput::from_signed_record` builds a height from the signed record a
 node archives.
 
 ## Output
 
-The journal, committed raw, 208 bytes (Metis `SignaturePublicValues`): `networkInstanceID`,
-`sourceProfileID`, `signatureProfileID`, `startHeight` and `endHeight` as 8
-big-endian bytes each, `parentBlockID`, `lastBlockID`, `authListCommitment`.
+184 bytes, committed raw: the journal (Metis `SignaturePublicValues`, 152
+bytes), then the schedule commitment.
+
+| Journal field | Encoding |
+| --- | --- |
+| `networkInstanceID` | 32 bytes |
+| Protocol version, signature proof version | 4 bytes each, big-endian |
+| `startHeight`, `endHeight` | 8 bytes each, big-endian |
+| `parentBlockID`, `lastBlockID`, `authListCommitment` | 32 bytes each |
 
 ## Build and run
 
@@ -74,12 +87,15 @@ cargo run --release -p metis-host --bin execute-signature -- \
 ```
 
 `execute-signature` runs the ELF in the Ziren executor and checks the
-committed journal against `metis_signature::verify`. Without an archive it
-runs Metis's six-height history under its journal with this program's
-signature profile; with a Metis history archive, the heights `first..=last`
-of its signed records as a Batch of their own. The six-height history
-(1.99M record bytes) costs 152M cycles.
+committed bytes against `metis_signature::verify`.
 
-Native tests: `cargo test -p metis-signature`, on Metis's six-height history,
-whose journal is Metis's vector, on two heights with sixteen key reveals, and
-on a height with an invalid key-reveal proof of possession.
+- Without an archive it runs Metis's six-height history under Metis's
+  journal for it.
+- With a Metis history archive it runs the heights `first..=last` of the
+  signed records as one Batch.
+
+The six-height history (1.99M record bytes) costs 141.0M cycles.
+
+Native tests: `cargo test -p metis-signature`. They cover Metis's six-height
+history (the journal is Metis's vector), two heights with sixteen key
+reveals, and a height with an invalid proof of possession.

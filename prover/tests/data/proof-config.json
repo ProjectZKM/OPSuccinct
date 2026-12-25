@@ -1,22 +1,14 @@
 {
-  "proofConfig": {
+  "programs": {
     "aggregationVkey": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
     "rangeVkeyCommitment": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
     "daVkeyCommitment": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
     "signatureVkeyCommitment": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
-    "rollupConfigHash": "0xf2607cd802b99cfe51f6a44954709f0ad32c48c9f141f70b2636692f12931f6c"
+    "configHash": "0x72d71c977afd3cf34df72e0f2ef0477fbcb9013d87302ec1036091ea783c3e21"
   },
-  "rollupConfig": {
-    "instance": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "config": {
     "chainId": "1088",
-    "executionProfile": "0x2222222222222222222222222222222222222222222222222222222222222222",
-    "hubUpgrades": ["5", "9"],
     "executionGenesis": "7",
-    "hasOutbox": true,
-    "outboxInitial": "0x3333333333333333333333333333333333333333333333333333333333333333",
-    "hasSuccessor": true,
-    "successorActivationE": "20",
-    "successorDomain": "0x4444444444444444444444444444444444444444444444444444444444444444",
     "authority": {
       "preset": "1",
       "chainId": "754157",
@@ -24,12 +16,8 @@
       "genesisTime": "1795873690",
       "genesisValidatorsRoot": "0x6666666666666666666666666666666666666666666666666666666666666666",
       "slotSeconds": "3",
-      "fuluEpoch": "0",
-      "gloasEpoch": "16",
       "checkpoint": "0x7777777777777777777777777777777777777777777777777777777777777777",
-      "forkVersion": "0x060b81ed",
-      "hasGloasVersion": true,
-      "gloasVersion": "0x070b81ed",
+      "forkVersion": "0x070b81ed",
       "hasOsaka": true,
       "osakaTime": "0",
       "hasAmsterdam": true,

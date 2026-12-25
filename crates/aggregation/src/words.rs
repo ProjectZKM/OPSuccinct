@@ -1,6 +1,6 @@
 //! Strict decoding of the sub-proofs' public values.
 //!
-//! The journal of a signature proof is a fixed layout of its own, see
+//! What a signature proof commits is a fixed layout of its own, see
 //! [`decode_signature`].
 //!
 //! Every field of `DaPublicValues` and `RangePublicValues` is static
@@ -75,18 +75,19 @@ impl<'a> Words<'a> {
     }
 }
 
-/// `abi.encode(DaPublicValues)`: 13 words.
+/// `abi.encode(DaPublicValues)`: 14 words.
 pub fn decode_da(bytes: &[u8]) -> Result<DaPublicValues> {
-    let mut w = Words::new(bytes, 13)?;
+    let mut w = Words::new(bytes, 14)?;
     Ok(DaPublicValues {
         network: w.bytes32(),
-        instance: w.bytes32(),
-        sourceProtocolProfile: w.bytes32(),
+        scheduleCommitment: w.bytes32(),
+        protocolVersion: w.uint32()?,
         daCodecVersion: w.uint32()?,
-        blockIdDomain: w.bytes32(),
         batch: w.bytes32(),
         startHeight: w.uint64()?,
         endHeight: w.uint64()?,
+        startExecutionTime: w.uint64()?,
+        endExecutionTime: w.uint64()?,
         parentBlockId: w.bytes32(),
         lastBlockId: w.bytes32(),
         replay: w.bytes32(),
@@ -95,15 +96,15 @@ pub fn decode_da(bytes: &[u8]) -> Result<DaPublicValues> {
     })
 }
 
-/// `abi.encode(RangePublicValues)`: 13 words, then two 10-word anchors.
+/// `abi.encode(RangePublicValues)`: 12 words, then two 10-word anchors.
 pub fn decode_range(bytes: &[u8]) -> Result<RangePublicValues> {
-    let mut w = Words::new(bytes, 33)?;
+    let mut w = Words::new(bytes, 32)?;
     Ok(RangePublicValues {
         network: w.bytes32(),
-        instance: w.bytes32(),
-        profile: w.bytes32(),
+        scheduleCommitment: w.bytes32(),
+        protocolVersion: w.uint32()?,
         batch: w.bytes32(),
-        rollupConfigHash: w.bytes32(),
+        configHash: w.bytes32(),
         startHeight: w.uint64()?,
         endHeight: w.uint64()?,
         accumulatorBefore: w.bytes32(),
@@ -111,29 +112,31 @@ pub fn decode_range(bytes: &[u8]) -> Result<RangePublicValues> {
         authBefore: w.bytes32(),
         authAfter: w.bytes32(),
         historyFactsDigest: w.bytes32(),
-        gloasSlot: w.uint64()?,
         parent: w.anchor()?,
         post: w.anchor()?,
     })
 }
 
-/// The 208-byte journal of a signature proof. It is not ABI: the heights are
-/// 8 bytes, so every byte string of the right length is one journal.
+/// The 184 bytes a signature proof commits. They are not ABI: the versions
+/// are 4 bytes and the heights 8, so every byte string of the right length
+/// is one journal.
 pub fn decode_signature(bytes: &[u8]) -> Result<SignatureJournal> {
     ensure!(
         bytes.len() == SIGNATURE_JOURNAL_BYTES,
         "wrong signature journal length"
     );
     let word = |at: usize| B256::from_slice(&bytes[at..at + 32]);
+    let version = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
     let height = |at: usize| u64::from_be_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
     Ok(SignatureJournal {
         network: word(0),
-        source_profile: word(32),
-        signature_profile: word(64),
-        start_height: height(96),
-        end_height: height(104),
-        parent_block_id: word(112),
-        last_block_id: word(144),
-        auth_list_commitment: word(176),
+        protocol_version: version(32),
+        signature_proof_version: version(36),
+        start_height: height(40),
+        end_height: height(48),
+        parent_block_id: word(56),
+        last_block_id: word(88),
+        auth_list_commitment: word(120),
+        schedule_commitment: word(152),
     })
 }

@@ -1,6 +1,7 @@
 //! Prover service for Metis settlement: watches L1Settlement, proves Batches
 //! with the DA, signature, range and aggregation guests and submits `acceptRange`.
 pub mod blobs;
+pub mod checkpoint;
 pub mod config;
 pub mod contracts;
 pub mod db;
@@ -10,7 +11,6 @@ pub mod l1;
 pub mod metis_rpc;
 pub mod proof_config;
 pub mod proving;
-pub mod publications;
 pub mod service;
 
 /// The HTTP client of the Metis node and the Beacon API. A node that stops

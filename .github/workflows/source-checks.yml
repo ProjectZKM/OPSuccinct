@@ -68,6 +68,8 @@ jobs:
       # zkm-cuda (under zkm-sdk) generates its client with protoc.
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Schedule commitments against the Metis test vector
+        run: cargo test --locked -p metis-schedule
       - name: DA verification against the Metis test vector
         run: cargo test --locked -p metis-da
       - name: Aggregation checks
@@ -95,6 +97,8 @@ jobs:
           version: v1.7.1
       - name: Build verifier contracts
         run: forge build --root contracts/ziren-shrink-verifier
+      - name: Metis verifier adapter
+        run: forge test --root contracts/metis-verifier
       - name: Fixture-free Foundry tests
         run: >-
           forge test --root contracts/ziren-shrink-verifier

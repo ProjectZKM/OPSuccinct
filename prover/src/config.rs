@@ -25,6 +25,13 @@ pub struct Config {
     /// L1Settlement (proxy) address.
     #[arg(long, env = "SETTLEMENT_ADDRESS")]
     pub settlement_address: Address,
+    /// The proof configuration settlements are made under: the key of
+    /// `L1Settlement.proofConfigs` whose verifier pins the four guest
+    /// programs and the configuration hash of this service. It names one
+    /// protocol version: Batches of another version are left to a service
+    /// of that version's configuration.
+    #[arg(long, env = "PROOF_CONFIG_HASH")]
+    pub proof_config_hash: B256,
     /// First L1 block to scan (the settlement deployment block).
     #[arg(long, env = "L1_START_BLOCK", default_value_t = 0)]
     pub l1_start_block: u64,
@@ -70,11 +77,6 @@ pub struct Config {
     /// and its public values, the input of the verifier build.
     #[arg(long, env = "SHRINK_EXPORT_DIR")]
     pub shrink_export_dir: Option<std::path::PathBuf>,
-    /// Shrink mode: the shrink verifier the settlement's `rangeVerifier`
-    /// reaches. Default: `rangeVerifier` itself. Set it when that is a
-    /// gateway, which does not tell its routes.
-    #[arg(long, env = "SHRINK_VERIFIER")]
-    pub shrink_verifier: Option<Address>,
     /// Guest ELFs, as built by `guest/build.sh`.
     #[arg(
         long,
@@ -108,14 +110,10 @@ pub struct Config {
     #[arg(long, env = "MIN_SETTLEMENT_BATCHES", default_value_t = 1)]
     pub min_settlement_batches: usize,
     /// Most Batches per settlement, at most the settlement's
-    /// `MAX_SETTLED_BATCHES`. The transaction grows by 32 bytes a Batch: this
+    /// `MAX_BATCHES`. The transaction grows by 32 bytes a Batch: this
     /// bounds the aggregation proof.
     #[arg(long, env = "MAX_SETTLEMENT_BATCHES", default_value_t = 64)]
     pub max_settlement_batches: usize,
-    /// Most consensus heights one settlement advances, at most the
-    /// settlement's `MAX_SETTLED_HEIGHTS`.
-    #[arg(long, env = "MAX_SETTLEMENT_HEIGHTS", default_value_t = 1024)]
-    pub max_settlement_heights: u64,
     /// Settle fewer than `MIN_SETTLEMENT_BATCHES` when the oldest unsettled
     /// Batch has waited this long (seconds) since its proofs were complete.
     #[arg(long, env = "MAX_SETTLEMENT_DELAY", default_value_t = 600)]
@@ -138,13 +136,24 @@ pub struct Config {
     /// older than the newest L1 source of the settlement.
     #[arg(long, env = "HISTORY_CHECKPOINT_ID")]
     pub history_checkpoint_id: Option<B256>,
+    /// Register a finalized checkpoint in the History registry when a
+    /// settlement needs a later one than the latest registered. It takes the
+    /// Beacon node's light-client finality update and one transaction of the
+    /// prover's key. With `false` the service waits for someone else's.
+    #[arg(
+        long,
+        env = "REGISTER_CHECKPOINTS",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    pub register_checkpoints: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const REQUIRED: [&str; 7] = [
+    const REQUIRED: [&str; 8] = [
         "prover",
         "--l1-rpc=http://l1",
         "--l1-beacon-rpc=http://beacon",
@@ -152,6 +161,7 @@ mod tests {
         "--database-url=postgres://db",
         "--settlement-address=0x0000000000000000000000000000000000000001",
         "--prover-private-key=0x01",
+        "--proof-config-hash=0x0000000000000000000000000000000000000000000000000000000000000002",
     ];
 
     #[test]
@@ -174,6 +184,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.signature_elf, PathBuf::from("/elfs/signature"));
+    }
+
+    #[test]
+    fn checkpoints_are_registered_unless_turned_off() {
+        let config = Config::try_parse_from(REQUIRED).unwrap();
+        assert!(config.register_checkpoints);
+        assert_eq!(config.proof_config_hash, B256::with_last_byte(2));
+
+        let config =
+            Config::try_parse_from(REQUIRED.into_iter().chain(["--register-checkpoints=false"]))
+                .unwrap();
+        assert!(!config.register_checkpoints);
     }
 
     #[test]

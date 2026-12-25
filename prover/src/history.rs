@@ -1,19 +1,19 @@
 //! The witness the aggregation guest authenticates a settlement's History
 //! Facts with (`metis_aggregation::history`): a registered finalized
 //! checkpoint, the L1 execution headers from its execution block down to the
-//! oldest fact's, the Beacon headers of the facts before Gloas, and the
-//! Beacon headers below the checkpoint down to the oldest fact from Gloas on.
+//! oldest fact's, and the Beacon headers below the checkpoint down to the
+//! oldest fact's.
 //!
 //! Nothing fetched here is trusted: the guest checks every hash, and the
 //! checkpoint's ID against the registered one. Only finalized L1 blocks are
 //! read, by hash or below a block read by hash, so answers do not change.
 use crate::{blobs::Beacon, contracts::IHistoryRegistry};
 use alloy::providers::{DynProvider, Provider};
-use alloy_primitives::{Address, B256, keccak256};
+use alloy_primitives::{Address, B256};
 use anyhow::{Context, Result, ensure};
 use metis_aggregation::{
     Fact, HistoryWitness,
-    history::{BeaconHeader, checkpoint_id, header_links},
+    history::{BeaconHeader, checkpoint_id},
     witness,
 };
 use serde_json::Value;
@@ -57,23 +57,27 @@ fn number(block: &Value) -> Result<u64> {
     Ok(u64::from_str_radix(digits, 16)?)
 }
 
+/// The registry's network, instance and History version: with a finalized
+/// block, what a checkpoint ID is of.
+pub async fn identity(l1: &DynProvider, registry: Address) -> Result<(B256, B256, u32)> {
+    let registry = IHistoryRegistry::new(registry, l1);
+    Ok((
+        registry.network().call().await?,
+        registry.instance().call().await?,
+        registry.historyVersion().call().await?,
+    ))
+}
+
 /// Build the witness of `facts`, the merged encoded facts of a settlement in
-/// ascending order, under `checkpoint`. `gloas_slot` is the first Gloas slot
-/// of L1 (`metis_range::gloas_slot`).
+/// ascending order, under `checkpoint`.
 pub async fn witness(
     l1: &DynProvider,
     beacon: &Beacon,
     registry: Address,
     checkpoint: Registered,
     facts: &[&[u8]],
-    gloas_slot: u64,
 ) -> Result<HistoryWitness> {
-    let registry = IHistoryRegistry::new(registry, l1);
-    let (network, instance, profile) = (
-        registry.network().call().await?,
-        registry.instance().call().await?,
-        registry.historyProfile().call().await?,
-    );
+    let (network, instance, version) = identity(l1, registry).await?;
 
     // The finalized block of the checkpoint: its light-client header holds
     // the branch from an executed block's hash to the block body.
@@ -89,9 +93,8 @@ pub async fn witness(
         &bootstrap["data"]["header"],
         network,
         instance,
-        profile,
+        version,
         checkpoint.epoch,
-        gloas_slot,
     )
     .context("checkpoint light-client header")?;
     ensure!(
@@ -102,7 +105,7 @@ pub async fn witness(
             finalized.header.slot,
             finalized.header.root(),
             finalized.header.state_root.into(),
-            profile,
+            version,
         ) == checkpoint.id,
         "Beacon block at slot {slot} is not the registered checkpoint {}",
         checkpoint.id
@@ -132,61 +135,25 @@ pub async fn witness(
         headers.push(witness::execution_header_rlp(&block)?);
     }
 
-    // A fact from Gloas on needs no Beacon header of its own (see below).
-    let mut beacons = Vec::new();
-    for fact in decoded.iter().filter(|f| f.slot < gloas_slot) {
-        beacons.push(header_by_root(beacon, fact.beacon).await?);
-    }
-
-    // The newest fact before Gloas can be of the last block before Gloas,
-    // with Gloas blocks whose payloads are not in the chain above it. The
-    // execution chain then names a later Beacon block: link it down.
-    let mut bridge = Vec::new();
-    if let Some(fact) = decoded.iter().rfind(|f| f.slot < gloas_slot) {
-        let at = headers
-            .iter()
-            .position(|raw| keccak256(raw) == fact.execution)
-            .context("L1 source is not in the checkpoint's execution history")?;
-        let mut ancestor = match at.checked_sub(1) {
-            Some(above) => header_links(&headers[above])?.1,
-            None if finalized.header.slot < gloas_slot => finalized.header.root(),
-            None => finalized.header.parent_root.into(),
-        };
-        while ancestor != fact.beacon {
-            let link = header_by_root(beacon, ancestor).await?;
-            ensure!(
-                link.slot > fact.slot,
-                "Beacon block of L1 source at slot {} is not in the checkpoint's history",
-                fact.slot
-            );
-            ancestor = link.parent_root.into();
-            bridge.push(link);
-        }
-    }
-
-    // From Gloas on a fact's Beacon block is authenticated along the Beacon
-    // headers below the checkpoint block, down to the oldest such fact.
+    // A fact's Beacon block is authenticated along the Beacon headers below
+    // the checkpoint block, down to the oldest fact's.
     let mut ancestors = Vec::new();
-    if let Some(oldest) = decoded.iter().find(|f| f.slot >= gloas_slot) {
-        let mut root = finalized.header.root();
-        let mut parent = B256::from(finalized.header.parent_root);
-        while root != oldest.beacon {
-            let header = header_by_root(beacon, parent).await?;
-            ensure!(
-                header.slot >= oldest.slot,
-                "Beacon block of L1 source at slot {} is not in the checkpoint's history",
-                oldest.slot
-            );
-            (root, parent) = (parent, header.parent_root.into());
-            ancestors.push(header);
-        }
+    let mut root = finalized.header.root();
+    let mut parent = B256::from(finalized.header.parent_root);
+    while root != oldest.beacon {
+        let header = header_by_root(beacon, parent).await?;
+        ensure!(
+            header.slot >= oldest.slot,
+            "Beacon block of L1 source at slot {} is not in the checkpoint's history",
+            oldest.slot
+        );
+        (root, parent) = (parent, header.parent_root.into());
+        ancestors.push(header);
     }
 
     Ok(HistoryWitness {
         checkpoint: finalized,
         headers,
-        beacons,
-        bridge,
         ancestors,
     })
 }

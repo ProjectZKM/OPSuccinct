@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ziren-shrink-export", "crates/da", "crates/aggregation", "crates/range", "crates/signature", "host", "prover"]
+members = ["crates/ziren-shrink-export", "crates/schedule", "crates/da", "crates/aggregation", "crates/range", "crates/signature", "host", "prover"]
 exclude = ["guest"]
 resolver = "2"
 
@@ -14,15 +14,15 @@ serde = { version = "1.0", default-features = false, features = ["derive", "allo
 serde_json = "1"
 anyhow = "1"
 # Metis protocol crates (DA/ZK specification V2.0.6).
-metis-da-blob = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
-metis-protocol = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
-metis-execution-stf = { git = "https://github.com/metisl2/metis", rev = "157a98c4243431f350adee215e8da4361754029c" }
-zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
-zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
-zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
-zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
-zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
-zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "82f394b110a9e31e4cf9965fa06559098a8bee74" }
+metis-da-blob = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0", default-features = false }
+metis-protocol = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0" }
+metis-execution-stf = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0" }
+zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
 p3-field = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-keccak = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-symmetric = { git = "https://github.com/ProjectZKM/Plonky3" }

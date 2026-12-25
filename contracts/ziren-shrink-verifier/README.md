@@ -97,8 +97,8 @@ mode-5 packet: both leave the same word. The second packet is the same.
 - Nothing is cleared and nothing expires: one word for each address that
   ever prepared. A sender's word cannot be replaced by another's, so a
   settlement cannot be held up between its two transactions.
-- `verifyProof` stays a view, so the settlement and a gateway call it as
-  before.
+- `verifyProof` stays a view, so the verifier of a proof configuration and a
+  gateway call it as before.
 
 Measured on 2026-12-22 on a local Osaka node with the transaction cap, for
 the aggregation proof of a settlement (246,750-byte raw packet) and a build
@@ -136,15 +136,17 @@ below the pool's limit: a WHIR schedule with more queries or taller trees
 has to be checked against it.
 
 The measurements above call the entry's `verify`, which then took no program key.
-Metis settlement (`L1Settlement.acceptRange`) calls `verifyProof` of the
+The verifier of a Metis proof configuration
+([`MetisZirenVerifier`](../metis-verifier/)) calls `verifyProof` of the Ziren
 verifier it was deployed with, and the same entry answers it: it implements
 `IZKMVerifierWithHash` of
 [zkm-contracts](https://github.com/ProjectZKM/zkm-contracts)
-([`NativeTerminalVerifier.sol`](src/NativeTerminalVerifier.sol)). So the
-settlement can hold the entry as its verifier, or a `ZKMVerifierGateway` that
-routes to it next to the released Groth16 and PLONK verifiers. No contract in
-between holds the packet: every call that forwards a 247 KB proof pays about
-170,000 gas to copy it.
+([`NativeTerminalVerifier.sol`](src/NativeTerminalVerifier.sol)). So that
+verifier names the entry itself. Elsewhere the entry can stand behind a
+`ZKMVerifierGateway`, next to the released Groth16 and PLONK verifiers. Every call that forwards
+a 247 KB proof pays about 170,000 gas to copy it: the settlement's call of
+that verifier is one such call, and that verifier's call of the entry
+another. The figures below are of calls of the entry itself.
 
 | `verifyProof` | Behaviour |
 | --- | --- |
@@ -321,7 +323,8 @@ Kernel, WHIR, math and constructor-created helper code is pinned. Calls use
 `STATICCALL`; frame bounds restrict register updates and prevent replacing proof
 bytes or the expected statement. Partial installation does not authorize proof
 acceptance. Metis `L1Settlement` builds the public values from its authenticated
-state and accepted predecessor; the digest is `sha256` of those exact bytes.
+state and accepted predecessor. The verifier of the proof configuration appends
+its four words, and the digest is `sha256` of those bytes.
 
 ### Compiler tuning
 

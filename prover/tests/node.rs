@@ -38,8 +38,9 @@ fn quantity(v: u64) -> String {
     format!("{v:#x}")
 }
 
-fn source(s: &L1Source) -> Value {
+fn source(s: &L1Source, authentication_version: [u8; 32]) -> Value {
     json!({
+        "authenticationVersion": B256::from(authentication_version),
         "anchorRoot": B256::ZERO,
         "finalized": s.finalized,
         "forkVersion": hex::encode_prefixed(s.fork_version),
@@ -100,7 +101,7 @@ impl Node {
             "witnessHash": keccak256(&at.witness),
             "witnessPartBytes": quantity(PART as u64),
             "witnessParts": quantity(at.witness.len().div_ceil(PART) as u64),
-            "header": if signed.header.kind == 1 { raw("header.rlp") } else { Value::Null },
+            "header": if signed.replay.header.kind == 1 { raw("header.rlp") } else { Value::Null },
             "candidateHeader": raw("candidate-header.rlp"),
             "history": history(&at.history),
             "pendingHistory": if cursor.pending().is_some() {
@@ -108,7 +109,10 @@ impl Node {
             } else {
                 Value::Null
             },
-            "published": source(&L1Source::from(cursor.published())),
+            "published": source(
+                &L1Source::from(cursor.published()),
+                cursor.published_auth_version(),
+            ),
         }))
     }
 
@@ -252,10 +256,15 @@ async fn world(unsigned: &[u64]) -> World {
     let rpc = node(unsigned).await;
     let config = rpc.replay_config().await.unwrap();
     let expected = archive().config().unwrap();
+    let schedule = archive().schedule().unwrap();
+    let opened = schedule.open().unwrap();
     let settlement = Settlement {
         network: expected.instance,
         instance: B256::repeat_byte(0x11),
-        profile: B256::repeat_byte(0x22),
+        proof_config_hash: B256::repeat_byte(0x22),
+        schedule,
+        version: opened.version.0,
+        schedule_commitment: opened.commitment,
         execution_genesis: 0,
         outbox: None,
     };
@@ -328,9 +337,10 @@ async fn ranges_of_a_batch_chain() {
     assert_eq!(whole.parent, w.genesis);
     assert_eq!(whole.batch, batch.id);
     assert_eq!(
-        (whole.instance, whole.profile),
-        (w.settlement.instance, w.settlement.profile)
+        (whole.scheduleCommitment, whole.protocolVersion),
+        (w.settlement.schedule_commitment, w.settlement.version)
     );
+    assert_eq!(whole.configHash, w.rollup.hash());
 
     // A Batch starts from the values its Manifest fixes.
     let records = {
@@ -340,13 +350,13 @@ async fn ranges_of_a_batch_chain() {
         }
         records
     };
-    let source_profile: B256 = inputs::unsigned_record(1, &records[0])
-        .unwrap()
-        .open
-        .protocol_profile
-        .into();
-    let start = inputs::fold(w.settlement.network, source_profile, &batch, &[]).unwrap();
-    let end = inputs::fold(w.settlement.network, source_profile, &batch, &records).unwrap();
+    let version = w.settlement.version;
+    let start = inputs::fold(w.settlement.network, version, &batch, &[]).unwrap();
+    let end = inputs::fold(w.settlement.network, version, &batch, &records).unwrap();
+
+    // Records of another version than the proof configuration's are not
+    // folded.
+    assert!(inputs::fold(w.settlement.network, version + 1, &batch, &records).is_err());
     assert_eq!(
         (whole.accumulatorBefore, whole.authBefore),
         (start.accumulator, start.auth)
@@ -423,16 +433,18 @@ async fn ranges_of_a_later_batch() {
 /// input reads it, from what the range proof over the Batch commits.
 fn manifest(whole: &RangePublicValues, network: B256) -> metis_da::Manifest {
     metis_da::Manifest {
-        networkInstanceId: network,
-        daCodecVersion: 1,
-        authListCommitment: whole.authAfter,
-        startHeight: 1,
-        endHeight: LAST,
-        parentBlockId: whole.parent.consensusBlockID,
-        lastBlockId: whole.post.consensusBlockID,
-        replayCommitment: whole.accumulatorAfter,
-        encodedLength: 1,
-        blobHashesRoot: B256::ZERO,
+        network_instance_id: network,
+        da_codec_version: metis_protocol::DACodecVersion(1),
+        auth_list_commitment: whole.authAfter,
+        start_height: 1,
+        end_height: LAST,
+        start_execution_time: 1,
+        end_execution_time: 1,
+        parent_block_id: whole.parent.consensusBlockID,
+        last_block_id: whole.post.consensusBlockID,
+        replay_commitment: whole.accumulatorAfter,
+        encoded_length: 1,
+        blob_hashes_root: B256::ZERO,
     }
 }
 
@@ -452,26 +464,28 @@ async fn signatures_of_a_batch() {
     let manifest = manifest(&whole, w.settlement.network);
     let records = inputs::batch_records(&w.rpc, &manifest).await.unwrap();
     assert!(records.iter().all(|(signed, _)| signed.is_some()));
-    let input = inputs::signature_input(&manifest, &records).unwrap();
+    let schedule = &w.settlement.schedule;
+    let input = inputs::signature_input(&manifest, schedule, &records).unwrap();
     assert_eq!(input.heights.len() as u64, LAST);
     let journal = metis_signature::verify(&input).unwrap();
-    assert_eq!(journal[..], input.journal[..]);
+    assert_eq!(journal[..input.journal.len()], input.journal[..]);
     let decoded = metis_aggregation::decode_signature(&journal).unwrap();
     assert_eq!(decoded.auth_list_commitment, whole.authAfter);
+    assert_eq!(decoded.protocol_version, w.settlement.version);
     assert_eq!(
-        decoded.signature_profile,
-        metis_signature::SIGNATURE_PROFILE_ID
+        decoded.schedule_commitment,
+        w.settlement.schedule_commitment
     );
     assert_eq!(decoded.last_block_id, whole.post.consensusBlockID);
 
     // A Manifest that commits other obligations is not proven.
     let mut other = manifest.clone();
-    other.authListCommitment = B256::repeat_byte(1);
-    let input = inputs::signature_input(&other, &records).unwrap();
+    other.auth_list_commitment = B256::repeat_byte(1);
+    let input = inputs::signature_input(&other, schedule, &records).unwrap();
     assert!(metis_signature::verify(&input).is_err());
 
     // Nor are records that are not the Batch's heights.
-    assert!(inputs::signature_input(&manifest, &records[1..]).is_err());
+    assert!(inputs::signature_input(&manifest, schedule, &records[1..]).is_err());
 }
 
 /// A node that recovered a height without signatures serves no signed
@@ -490,7 +504,7 @@ async fn a_height_without_signatures_fails_the_signature_input() {
     let manifest = manifest(&whole, w.settlement.network);
     let records = inputs::batch_records(&w.rpc, &manifest).await.unwrap();
     assert!(records[2].0.is_none());
-    let error = inputs::signature_input(&manifest, &records).unwrap_err();
+    let error = inputs::signature_input(&manifest, &w.settlement.schedule, &records).unwrap_err();
     assert_eq!(
         error.downcast_ref::<SignedRecordUnavailable>(),
         Some(&SignedRecordUnavailable { height: 3 })

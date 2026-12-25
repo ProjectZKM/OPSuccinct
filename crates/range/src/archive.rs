@@ -4,17 +4,21 @@
 //! execution or candidate header and `h.history.json` where the height needs
 //! one. The range inputs carry the unsigned `ReplayInputs` of each record,
 //! as a Batch's blobs do.
-use crate::{HeightInput, L1Source, OutboxState, ParentInput, RollupConfig, Start};
+use crate::{
+    HeightInput, INVALID_PAYLOAD, L1Source, NORMAL, OutboxState, ParentInput, RollupConfig,
+    ScheduleWitness, Start,
+};
 use alloy_primitives::B256;
 use alloy_rlp::Header;
 use anyhow::{Context, Result};
-use metis_execution_stf::replay::RangeReplay;
+use metis_execution_stf::replay::{GenesisIdentity, RangeReplay};
+use metis_protocol::normal::{INVALID_EXECUTION_BLOCK_SIZE, INVALID_EXECUTION_HASH};
 use metis_protocol::{
     l1::Authority,
-    normal::{Head, ReplayInputs, ReplayRecord, WitnessSections},
+    normal::{Head, ReplayRecord, WitnessSections},
 };
 use serde_json::Value;
-use ssz::{Decode, Encode};
+use ssz::Encode;
 use std::{collections::HashMap, io::Read, path::Path};
 
 pub struct Archive {
@@ -62,11 +66,22 @@ impl Archive {
         Ok(RollupConfig {
             instance: hash("Instance")?,
             chain_id: manifest["ChainID"].as_u64().context("ChainID")?,
-            execution_profile: hash("ExecutionProfileID")?,
-            upgrades: serde_json::from_value(manifest["HubUpgrades"].clone()).unwrap_or_default(),
             execution_genesis: 0,
             outbox: None,
             authority: self.authority()?,
+        })
+    }
+
+    /// The archive network's schedule: its Genesis protocol version, with no
+    /// upgrade.
+    pub fn schedule(&self) -> Result<ScheduleWitness> {
+        let manifest = self.json("manifest.json")?;
+        let version = manifest["ProtocolVersion"]
+            .as_u64()
+            .context("ProtocolVersion")?;
+        Ok(ScheduleWitness {
+            initial: version.try_into()?,
+            upgrades: vec![],
         })
     }
 
@@ -95,33 +110,39 @@ impl Archive {
         })
     }
 
-    /// Replay heights `1..=parent` natively from Genesis. Returns the cursor
+    /// Replay the signed records of heights `1..=parent` from Genesis, as a
+    /// Metis node does. Returns the cursor
     /// after `parent` and the last History supplied on the way, which a
     /// resumed range must supply again while that source is pending.
     pub fn replay_to(&self, parent: u64) -> Result<(RangeReplay, Option<String>)> {
+        let config = self.config()?;
         let mut replay = RangeReplay::from_genesis(
             self.genesis_head()?,
-            serde_json::from_value(self.json("manifest.json")?)?,
+            GenesisIdentity {
+                instance: config.instance,
+                chain_id: config.chain_id,
+                protocol_version: self
+                    .schedule()?
+                    .open()?
+                    .replay(config.instance)?
+                    .plan()
+                    .initial_version(),
+            },
             None,
             self.authority()?,
-            metis_protocol::l1::Finality::External,
             &self.json("evidence.json")?,
         )?;
         let mut last = None;
         for h in 1..=parent {
             let input = self.height(h)?;
-            let history: Option<Value> = input
-                .history
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?;
-            let record = ReplayInputs::from_ssz_bytes(&input.record)
-                .map_err(|e| anyhow::anyhow!("record SSZ: {e:?}"))?;
-            replay.advance_unsigned(
-                record,
+
+            // The signed record and the whole History: this cursor is
+            // Metis's own, with its light client.
+            let history = self.json(&format!("{h}.history.json")).ok();
+            replay.advance(
+                self.read(&format!("{h}.ssz"))?,
                 &input.witness,
                 &input.header,
-                &[],
                 &[],
                 history.as_ref(),
             )?;
@@ -167,6 +188,7 @@ impl Archive {
                 count: c.count,
             }),
             published: L1Source::from(parent_replay.published()),
+            published_auth_version: parent_replay.published_auth_version().into(),
             source_frontier: sections.native_frontier.to_vec(),
             origin_nodes: nodes,
         })))
@@ -176,9 +198,11 @@ impl Archive {
     pub fn height(&self, h: u64) -> Result<HeightInput> {
         let r = self.signed_record(h)?;
         let record = r.replay_inputs().as_ssz_bytes();
-        let header = match (r.header.kind, r.body.predicate) {
-            (1, _) => self.read(&format!("{h}.header.rlp"))?.to_vec(),
-            (3, 2) => self.read(&format!("{h}.candidate-header.rlp"))?.to_vec(),
+        let header = match (r.header.kind, r.body.predicate()) {
+            (NORMAL, _) => self.read(&format!("{h}.header.rlp"))?.to_vec(),
+            (INVALID_PAYLOAD, INVALID_EXECUTION_HASH | INVALID_EXECUTION_BLOCK_SIZE) => {
+                self.read(&format!("{h}.candidate-header.rlp"))?.to_vec()
+            }
             _ => vec![],
         };
         Ok(HeightInput {
@@ -186,7 +210,6 @@ impl Archive {
             witness: self.read(&format!("{h}.witness.rlp"))?.to_vec(),
             header,
             requests: vec![],
-            release_code: vec![],
             history: self
                 .json(&format!("{h}.history.json"))
                 .ok()

@@ -1,19 +1,23 @@
-//! Range replay of Metis test vectors `spec/testvectors/source-history.tar.gz`
-//! (heights 1..=5 from Genesis, with a source switch at 4) and
-//! `gloas-history.tar.gz` (the same over an L1 that activates Gloas), both of
-//! the Metis revision `Cargo.lock` pins.
+//! Range replay of Metis test vector `spec/testvectors/source-history.tar.gz`
+//! (heights 1..=5 from Genesis, with a source switch at 4), of the Metis
+//! revision `Cargo.lock` pins.
 use alloy_primitives::B256;
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result};
 use metis_aggregation::{
-    AggregationInput, Fact, HistoryWitness, SignatureJournal, aggregate_proofs, auth_init,
-    authenticate_history, history::checkpoint_id, replay_init, witness,
+    AggregationInput, Fact, HistoryWitness, SignatureJournal, aggregate, authenticate_history,
+    history::checkpoint_id, witness,
 };
 use metis_da::DaPublicValues;
 use metis_da_blob::manifest::{BatchManifest, ReplayAccumulator};
-use metis_protocol::{BlockIDDomain, Hash, normal::ReplayInputs};
+use metis_protocol::{
+    DACodecVersion, ProtocolVersion,
+    normal::ReplayInputs,
+    proof_artifact::initial_replay_commitment,
+    signature_batch::{SignaturePublicValues, initial_auth_list_commitment},
+};
 use metis_range::{RangeInput, RangeOutput, Start, archive::Archive, replay};
-use metis_signature::{HeightInput, SIGNATURE_PROFILE_ID, SignatureInput};
+use metis_signature::{HeightInput, SIGNATURE_PROOF_VERSION, SignatureInput};
 use ssz::Decode;
 use std::{path::Path, sync::OnceLock};
 
@@ -35,9 +39,9 @@ fn batch() -> B256 {
     B256::repeat_byte(0xba)
 }
 
-/// The source protocol profile of the archive's records.
-fn source_profile(a: &Archive) -> Result<B256> {
-    Ok(a.signed_record(1)?.open.protocol_profile.into())
+/// The protocol version of the archive's records: the last of its schedule.
+fn version(a: &Archive) -> Result<ProtocolVersion> {
+    Ok(a.schedule()?.open()?.version)
 }
 
 /// The replay accumulator and the obligations commitment the Batch of the
@@ -45,8 +49,8 @@ fn source_profile(a: &Archive) -> Result<B256> {
 fn initial(a: &Archive) -> Result<(B256, B256)> {
     let (network, parent) = (a.config()?.instance, a.genesis_head()?.block_id.into());
     Ok((
-        replay_init(network, 1, LAST, parent),
-        auth_init(network, source_profile(a)?, 1, LAST, parent),
+        initial_replay_commitment(network, 1, LAST, parent),
+        initial_auth_list_commitment(network, version(a)?, 1, LAST, parent),
     ))
 }
 
@@ -67,8 +71,7 @@ fn input(
     let a = archive();
     Ok(RangeInput {
         config: a.config()?,
-        settlement_instance: B256::repeat_byte(0x11),
-        settlement_profile: B256::repeat_byte(0x22),
+        schedule: a.schedule()?,
         batch: batch(),
         accumulator_before: before.0,
         auth_before: before.1,
@@ -112,19 +115,14 @@ fn finalized(history: &serde_json::Value) -> &serde_json::Value {
 
 /// The witness authenticating `facts` under the newest of these histories as
 /// the checkpoint: its light-client header, the execution headers down to the
-/// oldest history's block, and the Beacon headers of the facts before Gloas.
-fn history_of(
-    evidence: &[serde_json::Value],
-    facts: &[Vec<u8>],
-    gloas_slot: u64,
-) -> Result<HistoryWitness> {
+/// oldest history's block, and the Beacon headers down to the oldest fact's.
+fn history_of(evidence: &[serde_json::Value], facts: &[Vec<u8>]) -> Result<HistoryWitness> {
     let checkpoint = witness::checkpoint(
         finalized(evidence.last().unwrap()),
         B256::repeat_byte(0x41),
         B256::repeat_byte(0x42),
-        B256::repeat_byte(0x43),
+        1,
         4,
-        gloas_slot,
     )?;
     let mut headers = Vec::new();
     for e in evidence.iter().rev() {
@@ -134,22 +132,6 @@ fn history_of(
         }
     }
 
-    let mut beacons = Vec::new();
-    for fact in facts {
-        let fact = Fact::decode(fact)?;
-        if fact.slot < gloas_slot {
-            beacons.push(
-                evidence
-                    .iter()
-                    .map(|e| witness::beacon_header(&finalized(e)["beacon"]).unwrap())
-                    .find(|h| h.root() == fact.beacon)
-                    .expect("a source of the archive"),
-            );
-        }
-    }
-
-    // Beacon headers from the checkpoint block's parent down to the oldest
-    // fact from Gloas on.
     let known: Vec<_> = evidence
         .iter()
         .flat_map(|e| {
@@ -158,29 +140,22 @@ fn history_of(
         })
         .map(|h| witness::beacon_header(h).unwrap())
         .collect();
+    let oldest = Fact::decode(facts.first().context("no fact")?)?;
     let mut ancestors = Vec::new();
-    let oldest = facts
-        .iter()
-        .map(|f| Fact::decode(f).unwrap())
-        .find(|f| f.slot >= gloas_slot);
-    if let Some(oldest) = oldest {
-        let mut root = B256::from(checkpoint.header.root());
-        let mut parent = B256::from(checkpoint.header.parent_root);
-        while root != oldest.beacon {
-            let header = known
-                .iter()
-                .find(|h| h.root() == parent)
-                .expect("a Beacon header of the archive");
-            (root, parent) = (parent, header.parent_root.into());
-            ancestors.push(header.clone());
-        }
+    let mut root = B256::from(checkpoint.header.root());
+    let mut parent = B256::from(checkpoint.header.parent_root);
+    while root != oldest.beacon {
+        let header = known
+            .iter()
+            .find(|h| h.root() == parent)
+            .expect("a Beacon header of the archive");
+        (root, parent) = (parent, header.parent_root.into());
+        ancestors.push(header.clone());
     }
 
     Ok(HistoryWitness {
         checkpoint,
         headers,
-        beacons,
-        bridge: Vec::new(),
         ancestors,
     })
 }
@@ -189,7 +164,7 @@ fn history_of(
 const SOURCES: [&str; 3] = ["evidence.json", "1.history.json", "2.history.json"];
 
 fn history(facts: &[Vec<u8>]) -> Result<HistoryWitness> {
-    history_of(&evidence(archive(), &SOURCES), facts, u64::MAX)
+    history_of(&evidence(archive(), &SOURCES), facts)
 }
 
 fn whole() -> &'static RangeOutput {
@@ -248,21 +223,34 @@ fn sources_bound_to_execution_headers() -> Result<()> {
 fn signature_input(a: &Archive, out: &RangeOutput, auth: B256) -> Result<SignatureInput> {
     let v = &out.public_values;
     Ok(SignatureInput {
-        journal: SignatureJournal {
-            network: v.network,
-            source_profile: source_profile(a)?,
-            signature_profile: SIGNATURE_PROFILE_ID,
+        schedule: a.schedule()?,
+        journal: SignaturePublicValues {
+            network_instance_id: v.network,
+            protocol_version: version(a)?,
+            signature_proof_version: SIGNATURE_PROOF_VERSION,
             start_height: 1,
             end_height: LAST,
             parent_block_id: v.parent.consensusBlockID,
             last_block_id: v.post.consensusBlockID,
             auth_list_commitment: auth,
         }
-        .encode(),
+        .encode()
+        .to_vec(),
         heights: (1..=LAST)
             .map(|h| HeightInput::from_signed_record(a.read(&format!("{h}.ssz"))?))
             .collect::<Result<_>>()?,
     })
+}
+
+/// The unsigned record of height `h`.
+fn record(a: &Archive, h: u64) -> Result<ReplayInputs> {
+    Ok(ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap())
+}
+
+/// The execution times of the first and last record of the archive.
+fn times(a: &Archive) -> Result<(u64, u64)> {
+    let time = |h| anyhow::Ok(record(a, h)?.body.context.execution_time);
+    Ok((time(1)?, time(LAST)?))
 }
 
 /// One range over the whole Batch ends at the archive head. Its accumulator
@@ -283,7 +271,12 @@ fn whole_batch() -> Result<()> {
     );
     assert_eq!((v.accumulatorBefore, v.authBefore), a0()?);
     assert_eq!(v.network, a.config()?.instance);
-    assert_eq!(v.rollupConfigHash, a.config()?.hash());
+    assert_eq!(v.configHash, a.config()?.hash());
+    let opened = a.schedule()?.open()?;
+    assert_eq!(
+        (v.scheduleCommitment, v.protocolVersion),
+        (opened.commitment, opened.version.0)
+    );
 
     // Genesis source and the History of heights 1 and 2.
     assert_eq!(out.facts.len(), 3);
@@ -293,39 +286,37 @@ fn whole_batch() -> Result<()> {
         metis_aggregation::history_facts_digest(&out.facts)
     );
 
-    // The archive's L1 schedules no Gloas.
-    assert_eq!(v.gloasSlot, u64::MAX);
-
     // The DA side: Metis's accumulator over the same unsigned records ends
     // at both commitments.
+    let (start_time, end_time) = times(a)?;
     let manifest = BatchManifest {
-        networkInstanceId: v.network,
-        daCodecVersion: 1,
-        authListCommitment: v.authAfter,
-        startHeight: 1,
-        endHeight: LAST,
-        parentBlockId: v.parent.consensusBlockID,
-        lastBlockId: v.post.consensusBlockID,
-        replayCommitment: v.accumulatorAfter,
-        encodedLength: 1,
-        blobHashesRoot: B256::ZERO,
+        network_instance_id: v.network,
+        da_codec_version: DACodecVersion(1),
+        auth_list_commitment: v.authAfter,
+        start_height: 1,
+        end_height: LAST,
+        start_execution_time: start_time,
+        end_execution_time: end_time,
+        parent_block_id: v.parent.consensusBlockID,
+        last_block_id: v.post.consensusBlockID,
+        replay_commitment: v.accumulatorAfter,
+        encoded_length: 1,
+        blob_hashes_root: B256::ZERO,
     };
-    let domain = BlockIDDomain(Hash(domain(b"METIS_BLOCK_ID")));
-    let mut accumulator = ReplayAccumulator::new(&manifest, domain)?;
+    let rules = opened.replay(v.network)?;
+    let mut accumulator = ReplayAccumulator::with_schedule(&manifest, rules)?;
     for h in 1..=LAST {
-        let record = ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap();
-        accumulator.push_replay(&record)?;
+        accumulator.push_replay(&record(a, h)?)?;
     }
 
     accumulator.finish()?;
 
     // Another obligations commitment is not the records'.
     let mut other = manifest.clone();
-    other.authListCommitment = B256::repeat_byte(9);
-    let mut accumulator = ReplayAccumulator::new(&other, domain)?;
+    other.auth_list_commitment = B256::repeat_byte(9);
+    let mut accumulator = ReplayAccumulator::with_schedule(&other, rules)?;
     for h in 1..=LAST {
-        let record = ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap();
-        accumulator.push_replay(&record)?;
+        accumulator.push_replay(&record(a, h)?)?;
     }
 
     assert!(accumulator.finish().is_err());
@@ -334,19 +325,20 @@ fn whole_batch() -> Result<()> {
     // the replay derived from the parent roles, and of no other list.
     let signatures = signature_input(a, out, v.authAfter)?;
     assert_eq!(
-        metis_signature::verify(&signatures)?.as_slice(),
-        signatures.journal
+        metis_signature::verify(&signatures)?[..signatures.journal.len()],
+        signatures.journal[..]
     );
     let other = signature_input(a, out, B256::repeat_byte(9))?;
     assert!(metis_signature::verify(&other).is_err());
     Ok(())
 }
 
-/// The replay pins the profiles: a record that names another source protocol
-/// profile or execution profile than the configuration gives for its height
-/// is rejected, whatever it is signed with.
+/// The replay runs under the rules of the schedule's version: a record that
+/// names another protocol version or network is rejected, whatever it is
+/// signed with, and so is a schedule that does not end at the records'
+/// version.
 #[test]
-fn rejects_another_profile() -> Result<()> {
+fn rejects_another_version() -> Result<()> {
     use ssz::Encode;
     let a = archive();
     let run = |change: &dyn Fn(&mut ReplayInputs)| -> Result<RangeOutput> {
@@ -359,26 +351,26 @@ fn rejects_another_profile() -> Result<()> {
     run(&|_| {})?;
     for (what, change) in [
         (
-            "source protocol profile",
-            (&|r: &mut ReplayInputs| r.open.protocol_profile[0] ^= 1) as &dyn Fn(&mut ReplayInputs),
+            "protocol version",
+            (&|r: &mut ReplayInputs| r.body.context.protocol_version.0 += 1)
+                as &dyn Fn(&mut ReplayInputs),
         ),
-        ("execution profile", &|r| r.open.execution_profile[0] ^= 1),
-        ("network", &|r| r.open.instance[0] ^= 1),
+        ("network", &|r| r.body.context.network_instance_id[0] ^= 1),
     ] {
-        assert_eq!(
-            run(change).unwrap_err().to_string(),
-            "signed instance or profile mismatch",
-            "{what}"
-        );
+        assert!(run(change).is_err(), "{what}");
     }
 
-    // The configured execution profile must be the protocol's.
+    // A later version activates before the record's execution time.
     let mut other = input(a.genesis()?, 1..=1, a0()?)?;
-    other.config.execution_profile.0[0] ^= 1;
-    assert_eq!(
-        replay(&other).unwrap_err().to_string(),
-        "unsupported Genesis execution profile"
-    );
+    let version = other.schedule.open()?.version.0;
+    other.schedule.upgrades.push((1, version + 1));
+    assert!(replay(&other).is_err());
+
+    // One that activates after it: the proof would commit another schedule
+    // and version, which is not the records'.
+    let mut other = input(a.genesis()?, 1..=1, a0()?)?;
+    other.schedule.upgrades.push((u64::MAX, version + 1));
+    assert!(replay(&other).is_err());
     Ok(())
 }
 
@@ -389,14 +381,12 @@ fn obligations_fold_from_the_given_start() -> Result<()> {
     use metis_protocol::signature_batch::append_auth_height;
     let a = archive();
     let whole = &whole().public_values;
-    let domain = BlockIDDomain(Hash(domain(b"METIS_BLOCK_ID")));
 
     // Height by height, over the roots Metis derives from the records.
     let mut auth = a0()?.1;
     let mut steps = vec![auth];
     for h in 1..=LAST {
-        let record = ReplayInputs::from_ssz_bytes(&a.height(h)?.record).unwrap();
-        auth = append_auth_height(auth, h, &record.auth_roots(domain)?)?;
+        auth = append_auth_height(auth, h, &record(a, h)?.auth_roots()?)?;
         steps.push(auth);
     }
 
@@ -433,15 +423,17 @@ fn split_batch_aggregates() -> Result<()> {
     assert_eq!(r2.authAfter, whole.authAfter);
     assert_ne!(r1.authAfter, whole.authAfter);
 
+    let (start_time, end_time) = times(a)?;
     let da = DaPublicValues {
         network: whole.network,
-        instance: whole.instance,
-        sourceProtocolProfile: source_profile(a)?,
+        scheduleCommitment: whole.scheduleCommitment,
+        protocolVersion: whole.protocolVersion,
         daCodecVersion: 1,
-        blockIdDomain: domain(b"METIS_BLOCK_ID").into(),
         batch: batch(),
         startHeight: 1,
         endHeight: LAST,
+        startExecutionTime: start_time,
+        endExecutionTime: end_time,
         parentBlockId: whole.parent.consensusBlockID,
         lastBlockId: whole.post.consensusBlockID,
         replay: whole.accumulatorAfter,
@@ -453,19 +445,21 @@ fn split_batch_aggregates() -> Result<()> {
     let signatures = signature_input(a, self::whole(), whole.authAfter)?;
     let journal = metis_signature::verify(&signatures)?.to_vec();
 
-    // The vector's L1 state is not at hand, so without the publications.
     let input = AggregationInput {
         da_vkey: [1; 8],
         signature_vkey: [3; 8],
         range_vkey: [2; 8],
+        instance: [0x11; 32],
+        proof_config_hash: [0x22; 32],
         da: vec![da.abi_encode()],
         signatures: vec![journal],
         ranges: vec![r1.abi_encode(), r2.abi_encode()],
         facts: vec![first.facts.clone(), second.facts.clone()],
         history: history(&self::whole().facts)?,
-        ..Default::default()
     };
-    let settlement = aggregate_proofs(&input, |_, _| {})?;
+    let settlement = aggregate(&input, |_, _| {})?;
+    let programs = &settlement.programs;
+    let settlement = &settlement.values;
     let checkpoint = history(&self::whole().facts)?.checkpoint;
     assert_eq!(
         settlement.historyCheckpointID,
@@ -476,242 +470,130 @@ fn split_batch_aggregates() -> Result<()> {
             checkpoint.header.slot,
             checkpoint.header.root(),
             checkpoint.header.state_root.into(),
-            checkpoint.profile.into(),
+            checkpoint.version,
         )
     );
     assert_eq!(settlement.parent, whole.parent);
     assert_eq!(settlement.post, whole.post);
-    assert_eq!(settlement.replay, whole.accumulatorAfter);
-    assert_eq!(settlement.profile, B256::repeat_byte(0x22));
+    assert_eq!(settlement.replayCommitment, whole.accumulatorAfter);
+    assert_eq!(settlement.scheduleCommitment, whole.scheduleCommitment);
+    assert_eq!(settlement.instance, B256::repeat_byte(0x11));
+    assert_eq!(settlement.proofConfigHash, B256::repeat_byte(0x22));
+    assert_eq!(programs.configHash, a.config()?.hash());
+
+    // The range of the claim and the full publication word of the Batch.
+    let range = B256::from_slice(
+        &[1, LAST, start_time, end_time]
+            .map(u64::to_be_bytes)
+            .concat(),
+    );
+    assert_eq!(
+        settlement.rangePublicationCommitment,
+        metis_aggregation::range_publication_commitment(range, &[alloy_primitives::U256::from(1)])
+    );
 
     // A second range that does not continue the first's obligations, and a
-    // DA proof under another source profile, whose initial commitment the
-    // range proofs do not start from.
+    // DA proof and signature journal under another protocol version, whose
+    // initial commitment the range proofs do not start from.
     let loose = replay(&resumed((r1.accumulatorAfter, middle().1))?)?;
     let mut broken = input.clone();
     broken.ranges[1] = loose.public_values.abi_encode();
-    assert!(aggregate_proofs(&broken, |_, _| {}).is_err());
+    assert!(aggregate(&broken, |_, _| {}).is_err());
     let mut broken = input.clone();
     let mut other = da.clone();
-    other.sourceProtocolProfile = B256::repeat_byte(0x33);
+    other.protocolVersion += 1;
     broken.da[0] = other.abi_encode();
     let mut journal = SignatureJournal::decode(&input.signatures[0])?;
-    journal.source_profile = other.sourceProtocolProfile;
+    journal.protocol_version = other.protocolVersion;
     broken.signatures[0] = journal.encode();
-    assert!(aggregate_proofs(&broken, |_, _| {}).is_err());
+    assert!(aggregate(&broken, |_, _| {}).is_err());
     Ok(())
 }
 
 /// The facts of the archive's replay are authenticated along its real L1
-/// execution chain, and only as that chain has them.
+/// chains, and only as those chains have them.
 #[test]
 fn facts_authenticate_under_a_checkpoint() -> Result<()> {
+    let a = archive();
     let facts = &whole().facts;
     fn refs(facts: &[Vec<u8>]) -> Vec<&[u8]> {
         facts.iter().map(Vec::as_slice).collect()
     }
-    let full = history(facts)?;
-
-    // Slots 64, 96 and 128 carry execution blocks 31, 63 and 95.
-    assert_eq!(full.headers.len(), 65);
-    assert_eq!(full.checkpoint.header.slot, 128);
-    authenticate_history(&full, &refs(facts), u64::MAX)?;
-    let rejects = |w: &HistoryWitness, facts: &[Vec<u8>], gloas: u64, what: &str| {
-        assert!(
-            authenticate_history(w, &refs(facts), gloas).is_err(),
-            "accepted: {what}"
-        );
-    };
-
-    // An older checkpoint cannot authenticate a newer fact.
-    let evidence = evidence(archive(), &SOURCES);
-    let older = finalized(&evidence[1]);
-    let mut w = full.clone();
-    w.checkpoint = witness::checkpoint(older, B256::ZERO, B256::ZERO, B256::ZERO, 3, u64::MAX)?;
-    w.headers.drain(..32);
-    rejects(&w, facts, u64::MAX, "fact newer than the checkpoint");
-
-    // It authenticates the two facts it covers, the newer one as its own block.
-    w.beacons.pop();
-    authenticate_history(&w, &refs(&facts[..2]), u64::MAX)?;
-
-    // A fact naming another execution block, Beacon block or slot.
-    for (at, what) in [(71, "execution hash"), (39, "Beacon root"), (7, "slot")] {
-        for i in 0..facts.len() {
-            let mut facts = facts.clone();
-            facts[i][at] ^= 1;
-            rejects(&full, &facts, u64::MAX, what);
-        }
-    }
-
-    // A fact pairing a Beacon block with the execution block below its own.
-    let mut shifted = facts.clone();
-    let below = alloy_primitives::keccak256(&full.headers[33]);
-    shifted[1][40..].copy_from_slice(below.as_slice());
-    rejects(&full, &shifted, u64::MAX, "neighbouring execution block");
-
-    // A broken or incomplete header chain.
-    let mut w = full.clone();
-    w.headers.swap(10, 11);
-    rejects(&w, facts, u64::MAX, "unlinked headers");
-    let mut w = full.clone();
-    w.headers.pop();
-    rejects(&w, facts, u64::MAX, "chain short of the oldest fact");
-    let mut w = full.clone();
-    w.headers.remove(0);
-    rejects(&w, facts, u64::MAX, "chain not starting at the checkpoint");
-
-    // The checkpoint's execution block is bound to its Beacon block body.
-    let mut w = full.clone();
-    w.checkpoint.execution_branch[0][0] ^= 1;
-    rejects(&w, facts, u64::MAX, "execution branch");
-    let mut w = full.clone();
-    w.checkpoint.execution_branch.pop();
-    rejects(&w, facts, u64::MAX, "short execution branch");
-
-    // The checkpoint block is read as a block of its fork.
-    rejects(&full, facts, 128, "Fulu checkpoint read as a Gloas one");
-    authenticate_history(&full, &refs(facts), 129)?;
-    Ok(())
-}
-
-/// The replay of an L1 that activates Gloas at slot 192: its sources are the
-/// Fulu block of slot 64 and the Gloas blocks of slots 192 and 224.
-#[test]
-fn gloas_facts_authenticate() -> Result<()> {
-    const GLOAS: u64 = 192;
-    fn refs(facts: &[Vec<u8>]) -> Vec<&[u8]> {
-        facts.iter().map(Vec::as_slice).collect()
-    }
-    let a = Archive::open(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gloas-history.tar.gz"),
-    )?;
-    let before = initial(&a)?;
-    let out = replay(&RangeInput {
-        config: a.config()?,
-        settlement_instance: B256::repeat_byte(0x11),
-        settlement_profile: B256::repeat_byte(0x22),
-        batch: batch(),
-        accumulator_before: before.0,
-        auth_before: before.1,
-        start: a.genesis()?,
-        heights: (1..=LAST).map(|h| a.height(h)).collect::<Result<_>>()?,
-    })?;
-    assert_eq!(out.public_values.gloasSlot, GLOAS);
-    let facts = &out.facts;
     let slots: Vec<u64> = facts
         .iter()
         .map(|f| Fact::decode(f).unwrap().slot)
         .collect();
-    assert_eq!(slots, [64, 192, 224]);
+    assert_eq!(slots, [16, 40, 48]);
+    let full = history(facts)?;
 
-    let evidence = evidence(&a, &SOURCES);
-    let full = history_of(&evidence, facts, GLOAS)?;
+    // Under the block of slot 48: the 32 execution headers down to the
+    // oldest fact's, and the Beacon headers of the 31 blocks down to slot 16.
+    assert_eq!(full.checkpoint.header.slot, 48);
+    assert_eq!((full.headers.len(), full.ancestors.len()), (32, 31));
+    authenticate_history(&full, &refs(facts))?;
+    let rejects = |w: &HistoryWitness, facts: &[Vec<u8>], what: &str| {
+        assert!(
+            authenticate_history(w, &refs(facts)).is_err(),
+            "accepted: {what}"
+        );
+    };
 
-    // The checkpoint, the Gloas block of slot 224, proves the parent of its
-    // bid's block: execution block 223, not the block it bids on.
+    // The checkpoint proves the parent of its bid's block, not the block it
+    // bids on.
     let bid: serde_json::Value = serde_json::from_slice(a.read("bid.json")?)?;
     let hash = |key: &str| serde_json::from_value::<B256>(bid[key].clone()).unwrap();
-    assert_eq!(full.checkpoint.header.slot, 224);
     assert_eq!(
         B256::from(full.checkpoint.execution),
         hash("parent_block_hash")
     );
     assert_ne!(hash("block_hash"), hash("parent_block_hash"));
     assert_eq!(full.checkpoint.execution_branch.len(), 11);
-
-    // Blocks 223 down to 64, and one Beacon header: the Fulu fact's.
-    assert_eq!((full.headers.len(), full.beacons.len()), (160, 1));
-    authenticate_history(&full, &refs(facts), GLOAS)?;
-
-    let rejects = |w: &HistoryWitness, facts: &[Vec<u8>], gloas: u64, what: &str| {
-        assert!(
-            authenticate_history(w, &refs(facts), gloas).is_err(),
-            "accepted: {what}"
-        );
-    };
-    rejects(
-        &full,
-        facts,
-        u64::MAX,
-        "Gloas checkpoint read as a Fulu one",
-    );
-
-    // The checkpoint cannot prove the block its bid is on.
     let mut w = full.clone();
     w.checkpoint.execution = hash("block_hash").0;
-    rejects(&w, facts, GLOAS, "the bid's block");
-    for i in 0..facts.len() {
-        let mut changed = facts.clone();
-        changed[i][71] ^= 1;
-        rejects(&full, &changed, GLOAS, "execution hash");
-    }
+    rejects(&w, facts, "the bid's block");
 
-    // Every fact is bound to its Beacon block and slot: the Gloas facts along
-    // the 32 Beacon headers of slots 223 to 192 below the checkpoint.
-    assert_eq!(full.ancestors.len(), 32);
-    for i in 0..facts.len() {
-        for byte in [7, 39] {
-            let mut changed = facts.clone();
-            changed[i][byte] ^= 1;
-            rejects(&full, &changed, GLOAS, "slot or Beacon root");
+    // An older checkpoint cannot authenticate a newer fact. It authenticates
+    // the two facts it covers, the newer one as its own block.
+    let evidence = evidence(a, &SOURCES);
+    let w = history_of(&evidence[..2], facts)?;
+    rejects(&w, facts, "fact newer than the checkpoint");
+    authenticate_history(&w, &refs(&facts[..2]))?;
+
+    // A fact naming another execution block, Beacon block or slot.
+    for (at, what) in [(71, "execution hash"), (39, "Beacon root"), (7, "slot")] {
+        for i in 0..facts.len() {
+            let mut facts = facts.clone();
+            facts[i][at] ^= 1;
+            rejects(&full, &facts, what);
         }
     }
 
+    // A broken or incomplete chain of execution headers.
+    let mut w = full.clone();
+    w.headers.swap(10, 11);
+    rejects(&w, facts, "unlinked headers");
+    let mut w = full.clone();
+    w.headers.pop();
+    rejects(&w, facts, "chain short of the oldest fact");
+    let mut w = full.clone();
+    w.headers.remove(0);
+    rejects(&w, facts, "chain not starting at the checkpoint");
+
+    // The same of Beacon headers.
+    let mut w = full.clone();
+    w.ancestors.swap(10, 11);
+    rejects(&w, facts, "unlinked Beacon headers");
     let mut w = full.clone();
     w.ancestors.pop();
-    rejects(
-        &w,
-        facts,
-        GLOAS,
-        "Beacon headers short of the oldest Gloas fact",
-    );
+    rejects(&w, facts, "Beacon headers short of the oldest fact");
 
-    // The fork boundary: the Fulu block of slot 191 carries the last payload
-    // before Gloas, execution block 191. It is not a source of the replay, so
-    // its fact is made here from the archive's headers.
-    let first = self::evidence(&a, &["evidence.json", "1.history.json"]);
-    let block = witness::beacon_header(&first[1]["Beacon"][0])?;
-    assert_eq!(block.slot, GLOAS - 1);
-    let mut w = history_of(&first, &[], GLOAS)?;
-    assert_eq!(w.checkpoint.header.slot, GLOAS);
-    let last = [Fact {
-        slot: block.slot,
-        beacon: block.root(),
-        execution: w.checkpoint.execution.into(),
-    }
-    .encode()];
-
-    // Under the first Gloas checkpoint it is the checkpoint L1 block, with
-    // no header above it.
-    w.headers.truncate(1);
-    w.beacons = vec![block.clone()];
-    authenticate_history(&w, &refs(&last), GLOAS)?;
-
-    // Under a later one the first Gloas payload names it.
-    let mut later = full.clone();
-    later.headers.truncate(33);
-    later.beacons = vec![block.clone()];
-    later.ancestors.clear();
-    authenticate_history(&later, &refs(&last), GLOAS)?;
-
-    // Not the Fulu block before it.
-    let before = witness::beacon_header(&first[1]["Beacon"][1])?;
-    let mut wrong = Fact::decode(&last[0])?;
-    (wrong.slot, wrong.beacon) = (before.slot, before.root());
-    for mut witness in [w.clone(), later.clone()] {
-        witness.beacons = vec![before.clone()];
-        rejects(&witness, &[wrong.encode()], GLOAS, "another Fulu block");
-    }
-
-    // A Fulu checkpoint served in the Gloas format: slot 160, whose own
-    // payload is execution block 160. It covers the Fulu fact only.
-    let transition = self::evidence(&a, &["evidence.json", "transition.history.json"]);
-    let w = history_of(&transition, &facts[..1], GLOAS)?;
-    assert_eq!(w.checkpoint.header.slot, 160);
-    assert_eq!(w.checkpoint.execution_branch.len(), 9);
-    authenticate_history(&w, &refs(&facts[..1]), GLOAS)?;
-    rejects(&w, facts, GLOAS, "facts newer than the checkpoint");
+    // The checkpoint's execution block is bound to its Beacon block body.
+    let mut w = full.clone();
+    w.checkpoint.execution_branch[0][0] ^= 1;
+    rejects(&w, facts, "execution branch");
+    let mut w = full.clone();
+    w.checkpoint.execution_branch.pop();
+    rejects(&w, facts, "short execution branch");
     Ok(())
 }
 
@@ -791,13 +673,6 @@ fn rejects_out_of_order_heights() -> Result<()> {
     input.heights.truncate(1);
     assert!(replay(&input).is_err());
     Ok(())
-}
-
-/// A domain tag right-padded to 32 bytes.
-fn domain(tag: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    out[..tag.len()].copy_from_slice(tag);
-    out
 }
 
 /// The openings a Metis node exports at each height of the archive

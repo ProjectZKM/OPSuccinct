@@ -4,19 +4,24 @@
 //! 1. Index new L1 events (Batches, publications, checkpoints).
 //! 2. Read the Accepted cursor; cancel requests it has settled.
 //! 3. Plan the frontier: contiguous registered Batches from the cursor whose
-//!    blob positions are all published, within the settlement's limits on
-//!    the Batches and consensus heights of one settlement.
+//!    blob positions are all published and whose protocol version is the
+//!    proof configuration's, within the limits on the Batches and consensus
+//!    heights of one settlement.
 //! 4. Ask for a DA proof and a signature proof per frontier Batch, and range
 //!    proofs over its heights.
-//! 5. When enough leading Batches are proven, ask for an aggregation proof.
+//! 5. When enough leading Batches are proven, ask for an aggregation proof
+//!    under a registered history checkpoint, registering one if none is
+//!    late enough.
 //! 6. Start queued requests while proving slots are free.
 //! 7. Submit a finished aggregation with `acceptRange`.
 use crate::{
     blobs::Beacon,
+    checkpoint,
     config::Config,
     contracts::{
-        IDevelopmentProofFixtures, IL1Settlement, IShrinkVerifier, Programs, ProofConfig,
-        StateAnchor, check_proof_config, check_submission, settlement_claim,
+        Adapter, IDevelopmentProofFixtures, IHistoryRegistry, IL1Settlement, IMetisZirenVerifier,
+        IShrinkVerifier, Programs, Route, SETTLEMENT_VALUES_BYTES, StateAnchor, check_proof_config,
+        check_submission, settlement_claim, settlement_values,
     },
     db::{
         Batch, Commitments, Db, LOCK_TIMEOUT_SECS, LockLost, Request, RequestMode, RequestStatus,
@@ -37,13 +42,14 @@ use alloy::{
     providers::{DynProvider, Provider, ProviderBuilder},
     signers::local::PrivateKeySigner,
 };
-use alloy_primitives::{Address, B256, Bytes, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, bail, ensure};
 use metis_aggregation::aggregate;
-use metis_range::{RollupConfig, Schedule};
+use metis_da_blob::manifest::range_word;
+use metis_range::{RollupConfig, ScheduleWitness};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -63,10 +69,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// `METIS_BLOCK_ID`, right-padded: the BlockID domain Metis derives BlockIDs
-/// under (`genesis/profile.json` `BlockIDDomain`, `normal::Header::head`),
-/// which the signature program pins.
-pub const BLOCK_ID_DOMAIN: B256 = B256::new(metis_signature::BLOCK_ID_DOMAIN);
+/// How long a `registerFinalizedCheckpoint` is waited for.
+const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How long a registered checkpoint is waited for in the index before
+/// another is registered. The index follows the configured block tag, which
+/// with `finalized` is two epochs behind.
+const REGISTRATION_INDEXED_WITHIN: Duration = Duration::from_secs(30 * 60);
 
 /// Everything a proving task needs; shared by all tasks.
 struct Shared {
@@ -81,10 +90,9 @@ struct Shared {
     l1: DynProvider,
     settlement_address: Address,
     registry: Address,
+    /// The registry's network, instance and History version.
+    registry_identity: (B256, B256, u32),
     commitments: Commitments,
-    /// `L1Settlement.MAX_SETTLED_HEIGHTS()`: most consensus heights one
-    /// settlement advances.
-    max_heights: u64,
 }
 
 pub struct Service {
@@ -105,9 +113,20 @@ pub struct Service {
     preparing: Option<Sent>,
     /// The aggregation request whose settlement is being refused.
     refused: Option<Refused>,
-    /// The Batch last reported as advancing more heights than one settlement
-    /// may, so that it is reported once and not in every loop.
-    oversized: Option<B256>,
+    /// The Batch last reported as of another protocol version than the proof
+    /// configuration's, likewise.
+    other_version: HashSet<B256>,
+    /// The checkpoint last registered, or found registered, and not yet in
+    /// the index.
+    registering: Option<Registering>,
+}
+
+/// A checkpoint that is registered on L1 and that the index has yet to reach.
+#[derive(Debug, Clone, Copy)]
+struct Registering {
+    /// Slot of its finalized block.
+    slot: u64,
+    at: Instant,
 }
 
 /// An `acceptRange`, or the `prepare` before it, sent and not yet seen mined.
@@ -188,14 +207,15 @@ fn replacement_fee(fee: u128, estimate: u128) -> u128 {
     (fee + fee / 8 + 1).max(estimate)
 }
 
-/// The keys and configuration hash requests are made under.
-pub fn commitments(prover: &Prover, rollup: &RollupConfig) -> Commitments {
+/// The keys and configuration requests are made under.
+pub fn commitments(prover: &Prover, rollup: &RollupConfig, proof_config_hash: B256) -> Commitments {
     Commitments {
         da_vkey: metis_aggregation::vkey_commitment(&prover.da.vkey_words()),
         signature_vkey: metis_aggregation::vkey_commitment(&prover.signature.vkey_words()),
         range_vkey: metis_aggregation::vkey_commitment(&prover.range.vkey_words()),
         aggregation_vkey: prover.aggregation.vkey_bytes32(),
-        rollup_config_hash: rollup.hash(),
+        config_hash: rollup.hash(),
+        proof_config_hash,
     }
 }
 
@@ -206,41 +226,93 @@ impl From<&Commitments> for Programs {
             range_vkey: c.range_vkey,
             da_vkey: c.da_vkey,
             signature_vkey: c.signature_vkey,
-            rollup_config_hash: c.rollup_config_hash,
+            config_hash: c.config_hash,
         }
     }
 }
 
-/// The verifier `acceptRange` calls now: the Ziren verifier, or in mock mode
-/// Metis's development fixtures. It is a value of the proof configuration,
-/// which the upgrade path can replace under a running service, so it is read
-/// when it is used and not kept.
-async fn range_verifier(ctx: &Shared) -> Result<Address> {
-    let verifier = IL1Settlement::new(ctx.settlement_address, &ctx.l1)
-        .rangeVerifier()
-        .call()
-        .await?;
-    ensure!(
-        verifier != Address::ZERO,
-        "the settlement's proof configuration is withdrawn: it names no verifier"
-    );
-    Ok(verifier)
-}
-
-/// The settlement's proof configuration, zero values while it is withdrawn.
-pub async fn stored_proof_config(l1: &DynProvider, settlement: Address) -> Result<ProofConfig> {
-    IL1Settlement::new(settlement, l1)
-        .proofConfig()
+/// The proof configuration `hash` as the settlement holds it; zero values
+/// for a hash that was never approved.
+pub async fn stored_route(l1: &DynProvider, settlement: Address, hash: B256) -> Result<Route> {
+    let stored = IL1Settlement::new(settlement, l1)
+        .proofConfigs(hash)
         .call()
         .await
-        .with_context(|| format!("reading the proof configuration of settlement {settlement}"))
+        .with_context(|| {
+            format!("reading proof configuration {hash} of settlement {settlement}")
+        })?;
+    Ok(Route {
+        verifier: stored.verifier,
+        protocol_version: stored.protocolVersion,
+        history_version: stored.historyVersion,
+        enabled: stored.enabled,
+    })
 }
 
-/// Whether a settlement from the anchor at consensus height `anchor` to a
-/// Batch ending at `end` advances at most `max` heights, as `acceptRange`
-/// requires.
-pub fn within_heights(anchor: u64, end: u64, max: u64) -> bool {
-    end.saturating_sub(anchor) <= max
+/// What the verifier adapter at `verifier` pins.
+pub async fn stored_adapter(l1: &DynProvider, verifier: Address) -> Result<Adapter> {
+    let adapter = IMetisZirenVerifier::new(verifier, l1);
+    let read = async {
+        anyhow::Ok(Adapter {
+            programs: Programs {
+                aggregation_vkey: adapter.aggregationVkey().call().await?,
+                range_vkey: adapter.rangeVkeyCommitment().call().await?,
+                da_vkey: adapter.daVkeyCommitment().call().await?,
+                signature_vkey: adapter.signatureVkeyCommitment().call().await?,
+                config_hash: adapter.configHash().call().await?,
+            },
+            proof_config_hash: adapter.proofConfigHash().call().await?,
+        })
+    };
+    read.await
+        .with_context(|| format!("reading the verifier {verifier}: it is not a MetisZirenVerifier"))
+}
+
+/// The verifier `acceptRange` calls under the service's proof configuration:
+/// the adapter, or in mock mode Metis's development fixtures. The
+/// configuration can be disabled under a running service, so it is read when
+/// it is used.
+async fn range_verifier(ctx: &Shared) -> Result<Address> {
+    let hash = ctx.settlement.proof_config_hash;
+    let route = stored_route(&ctx.l1, ctx.settlement_address, hash).await?;
+    ensure!(
+        route.enabled,
+        "the proof configuration {hash} of the settlement is disabled"
+    );
+    Ok(route.verifier)
+}
+
+/// The protocol schedule of the settlement through `version`: its initial
+/// version and its upgrades up to the one that activates `version`.
+async fn schedule_through(
+    l1: &DynProvider,
+    settlement: Address,
+    version: u32,
+) -> Result<ScheduleWitness> {
+    let contract = IL1Settlement::new(settlement, l1);
+    let initial = contract.initialProtocolVersion().call().await?;
+    let mut upgrades = Vec::new();
+
+    if initial != version {
+        let count = contract.upgradeCount().call().await?;
+        let mut index = U256::ZERO;
+
+        loop {
+            ensure!(
+                index < count,
+                "protocol version {version} is not in the settlement's schedule"
+            );
+            let upgrade = contract.upgrades(index).call().await?;
+            upgrades.push((upgrade.timestamp, upgrade.version));
+
+            if upgrade.version == version {
+                break;
+            }
+            index += U256::from(1);
+        }
+    }
+
+    Ok(ScheduleWitness { initial, upgrades })
 }
 
 impl Service {
@@ -271,46 +343,60 @@ impl Service {
         let chain_id = l1.get_chain_id().await?;
         let contract = IL1Settlement::new(config.settlement_address, &l1);
         let registry = contract.historyRegistry().call().await?;
-        let verifier = contract.rangeVerifier().call().await?;
+        let hash = config.proof_config_hash;
+        let route = stored_route(&l1, config.settlement_address, hash).await?;
+        ensure!(
+            route.verifier != Address::ZERO,
+            "the settlement has no proof configuration {hash}"
+        );
+
+        // The schedule the guests replay under is the one the settlement
+        // committed for the version of the configuration.
+        let version = route.protocol_version;
+        let schedule = schedule_through(&l1, config.settlement_address, version).await?;
+        let schedule_commitment = contract.scheduleCommitments(version).call().await?;
+        let opened = schedule.open()?;
+        ensure!(
+            opened.version.0 == version && opened.commitment == schedule_commitment,
+            "the settlement's upgrades do not give the schedule commitment {schedule_commitment} \
+             it holds for protocol version {version}"
+        );
+
+        // A checkpoint is of the registry's History version when it is
+        // registered, and `acceptRange` takes one of the configuration's.
+        let registry_identity = crate::history::identity(&l1, registry).await?;
+        ensure!(
+            registry_identity.2 == route.history_version,
+            "the History registry registers checkpoints of version {}, and the proof \
+             configuration {hash} takes version {}",
+            registry_identity.2,
+            route.history_version
+        );
         let outbox_domain = contract.outboxDomain().call().await?;
-        let successor = contract.successorOutboxDomain().call().await?;
-        let activation = contract.outboxActivationE().call().await?;
         let settlement = Settlement {
             network: contract.network().call().await?,
             instance: contract.settlementInstance().call().await?,
-            profile: contract.settlementProfile().call().await?,
+            proof_config_hash: hash,
+            schedule,
+            version,
+            schedule_commitment,
             execution_genesis: config.execution_genesis,
-            outbox: (outbox_domain != B256::ZERO).then_some(Schedule {
-                initial: outbox_domain,
-                successor: (activation != 0).then_some((activation, successor)),
-            }),
+            outbox: (outbox_domain != B256::ZERO).then_some(outbox_domain),
         };
 
         // What `acceptRange` accepts in one settlement. A claim of more is
-        // rejected, so the frontier is planned within both.
-        let settled_batches = contract.MAX_SETTLED_BATCHES().call().await?;
-        let settled_heights = contract.MAX_SETTLED_HEIGHTS().call().await?;
+        // rejected, so the frontier is planned within it.
+        let settled_batches = contract.MAX_BATCHES().call().await?;
         ensure!(
             config.max_settlement_batches >= 1,
             "MAX_SETTLEMENT_BATCHES must be at least 1"
         );
         ensure!(
-            alloy_primitives::U256::from(config.max_settlement_batches) <= settled_batches,
+            U256::from(config.max_settlement_batches) <= settled_batches,
             "MAX_SETTLEMENT_BATCHES {} is more than the settlement accepts in one settlement ({settled_batches})",
             config.max_settlement_batches
         );
         let max_batches = config.max_settlement_batches;
-
-        ensure!(
-            config.max_settlement_heights >= 1,
-            "MAX_SETTLEMENT_HEIGHTS must be at least 1"
-        );
-        ensure!(
-            config.max_settlement_heights <= settled_heights,
-            "MAX_SETTLEMENT_HEIGHTS {} is more than the settlement accepts in one settlement ({settled_heights})",
-            config.max_settlement_heights
-        );
-        let max_heights = config.max_settlement_heights;
 
         let rpc = MetisRpc::new(&config.metis_rpc);
         let replay_config = rpc.replay_config().await?;
@@ -354,31 +440,30 @@ impl Service {
             })
             .await??
         };
-        let commitments = commitments(&prover, &rollup);
+        let commitments = commitments(&prover, &rollup, hash);
         info!(
             da_vkey = %commitments.da_vkey,
             signature_vkey = %commitments.signature_vkey,
             range_vkey = %commitments.range_vkey,
             aggregation_vkey = %commitments.aggregation_vkey,
-            rollup_config_hash = %commitments.rollup_config_hash,
-            range_verifier = %verifier,
+            config_hash = %commitments.config_hash,
+            proof_config_hash = %hash,
+            protocol_version = version,
+            verifier = %route.verifier,
             max_batches,
-            max_heights,
             "programs set up"
         );
 
-        // L1Settlement verifies a proof of its configuration's aggregation
-        // key over that configuration's rollup config hash and three child
-        // key commitments, so a proof under any other would be rejected. Mock
-        // mode makes no proof: its settlement's verifier is the development
-        // fixtures contract, which accepts pinned pairs whatever the
-        // configuration holds, as long as one is set.
-        let stored = stored_proof_config(&l1, config.settlement_address).await?;
-        check_proof_config(
-            &(&commitments).into(),
-            &stored,
-            config.backend != Backend::Mock,
-        )?;
+        // The verifier of the configuration verifies a proof of the
+        // aggregation key it pins over the configuration hash and three
+        // child key commitments it pins, so a proof under any other would be
+        // rejected. Mock mode makes no proof: its settlement's verifier is
+        // the development fixtures contract, which accepts pinned pairs.
+        let adapter = match config.backend {
+            Backend::Mock => None,
+            _ => Some(stored_adapter(&l1, route.verifier).await?),
+        };
+        check_proof_config(hash, &route, &(&commitments).into(), adapter.as_ref())?;
 
         let mode = if config.backend == Backend::Mock {
             RequestMode::Mock
@@ -444,8 +529,8 @@ impl Service {
             ctx: Arc::new(Shared {
                 settlement_address: config.settlement_address,
                 registry,
+                registry_identity,
                 commitments,
-                max_heights,
                 config,
                 db,
                 rpc,
@@ -465,7 +550,8 @@ impl Service {
             sent: None,
             preparing: None,
             refused: None,
-            oversized: None,
+            other_version: HashSet::new(),
+            registering: None,
         })
     }
 
@@ -550,13 +636,17 @@ impl Service {
 
     /// Contiguous registered Batches from the Accepted cursor whose blob
     /// positions are all published: `publishedBitmap[batchID]` is
-    /// `(1 << blobs) - 1` in the L1 block scanned up to. The settlement does
-    /// not check this itself, only that a Batch is registered: the proof
-    /// does, so a Batch enters the frontier only once it holds.
+    /// `(1 << blobs) - 1` in the L1 block scanned up to. The proof commits
+    /// to that word for every Batch and the settlement to the one it holds,
+    /// so a Batch enters the frontier only once it is published in full.
     ///
-    /// At most `MAX_SETTLEMENT_BATCHES` Batches that together advance at
-    /// most `MAX_SETTLEMENT_HEIGHTS` consensus heights from the anchor, the limits of
-    /// one `acceptRange`.
+    /// At most `MAX_SETTLEMENT_BATCHES` Batches.
+    ///
+    /// A Batch of another protocol version than the proof configuration's
+    /// does not enter the frontier: `acceptRange` takes Batches of one
+    /// version under a configuration of that version, and the guests replay
+    /// under its rules only. The frontier ends where no Batch of the
+    /// service's version is registered.
     ///
     /// Several Batches can be registered at one height on one parent. One
     /// that was refused `MAX_ATTEMPTS` times because of what it published
@@ -579,33 +669,18 @@ impl Service {
                 }
                 let pubs = self.ctx.db.publications(id).await?;
                 match published(b.blob_count as u32, &pubs) {
-                    Ok(Some(_)) => {
+                    // A Batch of another version is not the service's to
+                    // settle, and another Batch at this height may be.
+                    Ok(Some(_)) if self.of_own_version(&b).await? => {
                         next = Some(b);
                         break;
                     }
+                    Ok(Some(_)) => {}
                     Ok(None) => {}
                     Err(e) => warn!(batch = %id, "publications unusable: {e:#}"),
                 }
             }
             let Some(b) = next else { break };
-            if !within_heights(
-                anchor.consensusHeight,
-                b.end_height as u64,
-                self.ctx.max_heights,
-            ) {
-                let id = B256::from_slice(&b.batch_id);
-                if out.is_empty() && self.oversized != Some(id) {
-                    self.oversized = Some(id);
-                    warn!(
-                        batch = %id,
-                        start,
-                        end = b.end_height,
-                        max_heights = self.ctx.max_heights,
-                        "the next Batch alone advances more heights than one settlement may; it cannot be settled"
-                    );
-                }
-                break;
-            }
             start = b.end_height as u64 + 1;
             parent = B256::from_slice(&b.last_block_id);
             out.push(b);
@@ -614,6 +689,42 @@ impl Service {
         Ok(out)
     }
 
+    /// Whether the settlement gives the execution times of `b` the protocol
+    /// version of the service's proof configuration.
+    async fn of_own_version(&mut self, b: &Batch) -> Result<bool> {
+        let ctx = &self.ctx;
+        let own = ctx.settlement.version;
+        let manifest = metis_da::decode_manifest(&b.manifest)?;
+        let contract = IL1Settlement::new(ctx.settlement_address, &ctx.l1);
+        let first = contract
+            .versionAt(manifest.start_execution_time)
+            .call()
+            .await?;
+        let last = contract
+            .versionAt(manifest.end_execution_time)
+            .call()
+            .await?;
+        if (first, last) == (own, own) {
+            return Ok(true);
+        }
+
+        let id = B256::from_slice(&b.batch_id);
+
+        if self.other_version.insert(id) {
+            warn!(
+                batch = %id,
+                start = b.start_height,
+                first,
+                last,
+                own,
+                "the next Batch is of another protocol version than the proof configuration's; \
+                 it is left to a service of that version's configuration"
+            );
+        }
+        Ok(false)
+    }
+
+    /// The heights of each range proof of `b`, `RANGE_PROOF_HEIGHTS` a proof.
     fn range_splits(&self, b: &Batch) -> Vec<(u64, u64)> {
         range_splits(
             b.start_height as u64,
@@ -622,6 +733,8 @@ impl Service {
         )
     }
 
+    /// Add a request for a proof of type `t` over `start..=end`, unless the
+    /// same request has failed `MAX_ATTEMPTS` times already.
     async fn ask(
         &self,
         t: RequestType,
@@ -645,6 +758,8 @@ impl Service {
         Ok(())
     }
 
+    /// Ask for the proofs of every frontier Batch that are not asked for yet:
+    /// one DA proof, one signature proof and its range proofs.
     async fn ask_batch_proofs(&self, frontier: &[Batch]) -> Result<()> {
         let Some(first) = frontier.first() else {
             return Ok(());
@@ -679,12 +794,11 @@ impl Service {
     }
 
     /// The leading frontier Batches whose DA, signature and range proofs are
-    /// complete, each with the source protocol profile its DA proof commits,
-    /// and when the proofs of the first of them were complete.
+    /// complete, and when the proofs of the first of them were complete.
     async fn proven_prefix(
         &self,
         frontier: &[Batch],
-    ) -> Result<(Vec<(Batch, B256)>, Option<chrono::NaiveDateTime>)> {
+    ) -> Result<(Vec<Batch>, Option<chrono::NaiveDateTime>)> {
         let Some(first) = frontier.first() else {
             return Ok((vec![], None));
         };
@@ -714,71 +828,46 @@ impl Service {
                 .chain([d.updated_at, s.updated_at])
                 .max()
                 .expect("non-empty");
-            let values = metis_da::DaPublicValues::decode(
-                d.public_values
-                    .as_deref()
-                    .context("DA proof without public values")?,
-            )?;
             oldest = oldest.or(Some(complete_at));
-            out.push((b.clone(), values.sourceProtocolProfile));
+            out.push(b.clone());
         }
 
         Ok((out, oldest))
     }
 
-    async fn ask_aggregation(&self, anchor: &StateAnchor, frontier: &[Batch]) -> Result<()> {
+    /// Ask for the aggregation proof of the proven Batches at the head of the
+    /// frontier, once there are `MIN_SETTLEMENT_BATCHES` of them or the first
+    /// has waited `MAX_SETTLEMENT_DELAY`, under a registered checkpoint that
+    /// is not older than their newest L1 source. Without such a checkpoint
+    /// one is registered and the request waits for it.
+    async fn ask_aggregation(&mut self, anchor: &StateAnchor, frontier: &[Batch]) -> Result<()> {
+        let ctx = self.ctx.clone();
         let start = anchor.consensusHeight + 1;
-        let db = &self.ctx.db;
+        let db = &ctx.db;
         let live = db
             .live_requests(RequestType::Aggregation, start - 1, &self.commitments)
             .await?;
         if live.iter().any(|r| r.start_height as u64 == start) {
             return Ok(());
         }
-        let (proven, oldest) = self.proven_prefix(frontier).await?;
-        let now = db.now().await?;
-
-        // One settlement holds Batches of one source protocol profile only;
-        // the aggregation guest rejects any other. The Manifest does not
-        // name the profile: it is the one a Batch's DA proof commits.
-        let profiles: Vec<B256> = proven.iter().map(|(_, profile)| *profile).collect();
-        let group = &proven[..same_source_prefix(&profiles)];
+        let (group, oldest) = self.proven_prefix(frontier).await?;
         if group.is_empty() {
             return Ok(());
         }
 
-        // A group that ends at a source profile change cannot grow.
-        let closed = group.len() < proven.len();
+        let now = db.now().await?;
         let waited = oldest
             .map(|t| (now - t).num_seconds().max(0) as u64)
             .unwrap_or_default();
-        if !closed
-            && group.len() < self.ctx.config.min_settlement_batches
-            && waited < self.ctx.config.max_settlement_delay
+        if group.len() < ctx.config.min_settlement_batches
+            && waited < ctx.config.max_settlement_delay
         {
             return Ok(());
         }
         let ids: Vec<B256> = group
             .iter()
-            .map(|(b, _)| B256::from_slice(&b.batch_id))
+            .map(|b| B256::from_slice(&b.batch_id))
             .collect();
-        let registry = self.indexer.registry;
-        let checkpoint = match self.ctx.config.history_checkpoint_id {
-            Some(id) => match db.checkpoint(registry, id).await? {
-                Some(c) => c,
-                None => {
-                    warn!(%id, "HISTORY_CHECKPOINT_ID is not registered yet; waiting");
-                    return Ok(());
-                }
-            },
-            None => match db.latest_checkpoint(registry).await? {
-                Some(c) => c,
-                None => {
-                    warn!("no history checkpoint registered yet; waiting");
-                    return Ok(());
-                }
-            },
-        };
 
         // The checkpoint must not be older than any L1 source the range
         // proofs used: the facts are authenticated below its block.
@@ -795,42 +884,49 @@ impl Service {
             )?);
         }
 
-        if newest.is_some_and(|slot| slot > checkpoint.slot) {
+        let registry = self.indexer.registry;
+        let named = ctx.config.history_checkpoint_id;
+        let registered = match named {
+            Some(id) => db.checkpoint(registry, id).await?,
+            None => db.latest_checkpoint(registry).await?,
+        };
+        let late_enough = registered.filter(|c| newest.is_none_or(|slot| slot <= c.slot));
+        let Some(checkpoint) = late_enough else {
+            match (named, registered) {
+                (Some(id), None) => {
+                    warn!(%id, "HISTORY_CHECKPOINT_ID is not registered yet; waiting")
+                }
+                (Some(id), Some(c)) => warn!(
+                    %id,
+                    slot = c.slot,
+                    newest,
+                    "HISTORY_CHECKPOINT_ID is older than the newest L1 source; it cannot be used"
+                ),
+                (None, _) => self.register_checkpoint(newest).await,
+            }
+            return Ok(());
+        };
+
+        // `acceptRange` takes a checkpoint of the History version of the
+        // proof configuration, which a registry upgrade leaves behind.
+        let version = IHistoryRegistry::new(registry, &ctx.l1)
+            .checkpointVersions(checkpoint.id)
+            .call()
+            .await?;
+        if version != ctx.registry_identity.2 {
             warn!(
                 checkpoint = %checkpoint.id,
-                slot = checkpoint.slot,
-                newest,
-                "history checkpoint is older than the newest L1 source; waiting for a later one"
+                version,
+                "the history checkpoint is of another History version than the proof configuration's"
             );
+
+            if named.is_none() {
+                self.register_checkpoint(newest).await;
+            }
             return Ok(());
         }
 
-        // Nor older than the publication that set the last bit of a Batch's
-        // bitmap: the proof reads the bitmaps in the state the checkpoint
-        // proves. From Gloas on that is the block below the checkpoint's.
-        let gloas = metis_range::gloas_slot(&self.ctx.rollup.authority);
-        let mut completed = None;
-        for (b, _) in group {
-            let pubs = db.publications(B256::from_slice(&b.batch_id)).await?;
-            let Some(done) = published(b.blob_count as u32, &pubs)? else {
-                warn!(batch = %B256::from_slice(&b.batch_id), "the Batch is no longer published in full; waiting");
-                return Ok(());
-            };
-            let time = pubs[done.completed_by].l1_block_time as u64;
-            completed = completed.max(Some(self.ctx.beacon.slot_at(time)));
-        }
-
-        if completed.is_some_and(|slot| !state_includes(checkpoint.slot, slot, gloas)) {
-            warn!(
-                checkpoint = %checkpoint.id,
-                slot = checkpoint.slot,
-                completed,
-                "history checkpoint is older than the last publication; waiting for a later one"
-            );
-            return Ok(());
-        }
-
-        let end = group.last().expect("non-empty").0.end_height as u64;
+        let end = group.last().expect("non-empty").end_height as u64;
         self.ask(
             RequestType::Aggregation,
             start,
@@ -839,6 +935,102 @@ impl Service {
             Some(checkpoint.id),
         )
         .await
+    }
+
+    /// Register the checkpoint of the Beacon node's latest finality update,
+    /// for a settlement whose newest L1 source is of slot `newest`. Nothing
+    /// is sent while that checkpoint is still older than the source, while
+    /// L1 does not hold its attested root yet, or while one registered here
+    /// is on its way into the index.
+    ///
+    /// A registration that fails is logged and tried again in a later pass:
+    /// the proofs of other Batches do not wait for it.
+    async fn register_checkpoint(&mut self, newest: Option<u64>) {
+        if let Err(e) = self.try_register_checkpoint(newest).await {
+            warn!(newest, "history checkpoint not registered: {e:#}");
+        }
+    }
+
+    async fn try_register_checkpoint(&mut self, newest: Option<u64>) -> Result<()> {
+        let ctx = self.ctx.clone();
+
+        if !ctx.config.register_checkpoints {
+            warn!(
+                newest,
+                "no history checkpoint late enough is registered; waiting for one"
+            );
+            return Ok(());
+        }
+
+        if self.registering.is_some_and(|r| {
+            newest.is_none_or(|slot| slot <= r.slot) && r.at.elapsed() < REGISTRATION_INDEXED_WITHIN
+        }) {
+            return Ok(());
+        }
+
+        // A settlement or its `prepare` on its way keeps the sender's nonce.
+        if self.sent.is_some() || self.preparing.is_some() {
+            return Ok(());
+        }
+
+        // A checkpoint is registered under the registry's History version,
+        // which an upgrade of the registry changes. One of another version
+        // than the proof configuration's cannot be used.
+        let registry = IHistoryRegistry::new(ctx.registry, &self.sender);
+        let version = registry.historyVersion().call().await?;
+        let own = ctx.registry_identity.2;
+        if version != own {
+            warn!(
+                version,
+                own,
+                "the History registry registers checkpoints of another version than the proof \
+                 configuration's; none is registered"
+            );
+            return Ok(());
+        }
+
+        let found = checkpoint::candidate(&ctx.l1, &ctx.beacon, ctx.registry_identity).await?;
+        let Some(candidate) = found else {
+            info!("L1 does not hold the latest finality update's attested root yet; waiting");
+            return Ok(());
+        };
+        let slot = candidate.finalized.slot;
+
+        if newest.is_some_and(|newest| newest > slot) {
+            info!(
+                slot,
+                newest, "the finalized checkpoint is older than the newest L1 source; waiting"
+            );
+            return Ok(());
+        }
+
+        if registry.checkpointVersions(candidate.id).call().await? == 0 {
+            let call = registry.registerFinalizedCheckpoint(
+                U256::from(candidate.timestamp),
+                checkpoint::header(&candidate.observed),
+                candidate.epoch,
+                checkpoint::header(&candidate.finalized),
+                candidate.branch.clone(),
+            );
+            let receipt = tokio::time::timeout(REGISTRATION_TIMEOUT, async {
+                anyhow::Ok(call.send().await?.get_receipt().await?)
+            })
+            .await
+            .context("registerFinalizedCheckpoint was not mined in time")?
+            .context("registerFinalizedCheckpoint")?;
+            ensure!(
+                receipt.status(),
+                "registerFinalizedCheckpoint reverted: {}",
+                receipt.transaction_hash
+            );
+            info!(checkpoint = %candidate.id, slot, tx = %receipt.transaction_hash, "history checkpoint registered");
+        }
+
+        self.registering = Some(Registering {
+            slot,
+            at: Instant::now(),
+        });
+        Ok(())
     }
 
     /// Collect finished tasks; a task error fails its request.
@@ -906,33 +1098,25 @@ impl Service {
     }
 
     /// The selector a shrink proof is sent behind: the first four bytes of
-    /// `VERIFIER_HASH()` of the shrink verifier, which is built for a Ziren
-    /// version: the settlement names the aggregation program in each call.
-    /// Read when a proof is sent, since the verifier can be deployed after
-    /// the first proof is made. None in other modes.
-    async fn shrink_selector(&self) -> Result<Option<[u8; 4]>> {
-        let ctx = &self.ctx;
-        if ctx.config.aggregation_mode != AggregationMode::Shrink {
-            return Ok(None);
-        }
-        let address = self.shrink_verifier().await?;
-        let verifier = IShrinkVerifier::new(address, &ctx.l1);
-        let hint =
-            "no shrink verifier answers there: set SHRINK_VERIFIER when rangeVerifier is a gateway";
-        let hash = verifier
+    /// `VERIFIER_HASH()` of the shrink verifier at `address`.
+    async fn shrink_selector(&self, address: Address) -> Result<[u8; 4]> {
+        let hash = IShrinkVerifier::new(address, &self.ctx.l1)
             .VERIFIER_HASH()
             .call()
             .await
-            .with_context(|| format!("VERIFIER_HASH() of {address}: {hint}"))?;
-        Ok(Some(hash[..4].try_into().expect("four bytes")))
+            .with_context(|| format!("VERIFIER_HASH() of {address}"))?;
+        Ok(hash[..4].try_into().expect("four bytes"))
     }
 
-    /// The shrink verifier: `SHRINK_VERIFIER`, or the settlement's verifier.
+    /// The shrink verifier: the Ziren verifier the adapter of the proof
+    /// configuration names. The adapter is read through the configuration,
+    /// which fails once that is disabled.
     async fn shrink_verifier(&self) -> Result<Address> {
-        match self.ctx.config.shrink_verifier {
-            Some(address) => Ok(address),
-            None => range_verifier(&self.ctx).await,
-        }
+        let adapter = range_verifier(&self.ctx).await?;
+        Ok(IMetisZirenVerifier::new(adapter, &self.ctx.l1)
+            .verifier()
+            .call()
+            .await?)
     }
 
     /// The nonce and fees of a transaction sent now, and the transactions it
@@ -999,7 +1183,7 @@ impl Service {
         Ok(())
     }
 
-    /// Shrink mode: whether the verifier holds, for this sender, what the
+    /// Shrink mode: whether the verifier at `address` holds, for this sender, what the
     /// first packet of the stored proof leaves, so that `acceptRange` can
     /// pass on the second. One transaction of a public node does not hold
     /// the proof, so the first packet goes to `prepare` of the verifier,
@@ -1007,12 +1191,18 @@ impl Service {
     ///
     /// A `prepare` that is mined and leaves another result is not sent
     /// again, at most of a block's gas each time: the proof is failed.
-    async fn prepared(&mut self, request: i64, stored: &[u8], values: &[u8]) -> Result<bool> {
+    async fn prepared(
+        &mut self,
+        request: i64,
+        address: Address,
+        stored: &[u8],
+        values: &[u8],
+    ) -> Result<bool> {
         let ctx = self.ctx.clone();
         let packet: ShrinkPacket = bincode::deserialize(stored)?;
         let key = self.commitments.aggregation_vkey;
         let expected = packet.prepared(key, values);
-        let verifier = IShrinkVerifier::new(self.shrink_verifier().await?, &self.sender);
+        let verifier = IShrinkVerifier::new(address, &self.sender);
         if verifier.prepared(self.sender_address).call().await? == expected {
             self.preparing = None;
             return Ok(true);
@@ -1142,16 +1332,27 @@ impl Service {
             .proof
             .as_deref()
             .context("aggregation without proof")?;
-        let selector = self.shrink_selector().await?;
         let mode = self.ctx.config.aggregation_mode;
+
+        // Shrink mode only: the verifier, and the selector of its proofs.
+        let verifier = match mode {
+            AggregationMode::Shrink => Some(self.shrink_verifier().await?),
+            _ => None,
+        };
+        let selector = match verifier {
+            Some(address) => Some(self.shrink_selector(address).await?),
+            None => None,
+        };
 
         match onchain_proof(stored, mode, selector, self.sender_address) {
             // A shrink proof goes in two transactions: these bytes are its
             // second packet, which the verifier takes once it holds what
             // the first leaves.
             Ok(proof) => {
-                let ready = mode != AggregationMode::Shrink
-                    || self.prepared(request.id, stored, values).await?;
+                let ready = match verifier {
+                    Some(address) => self.prepared(request.id, address, stored, values).await?,
+                    None => true,
+                };
                 Ok(ready.then(|| Bytes::from(proof)))
             }
             // Proved before a restart in another mode: this verifier route
@@ -1214,10 +1415,24 @@ impl Service {
             .public_values
             .as_deref()
             .context("aggregation without public values")?;
-        let guest = metis_aggregation::SettlementPublicValues::abi_decode(committed)?;
+        let guest = metis_aggregation::SettlementPublicValues::abi_decode(
+            committed
+                .get(..SETTLEMENT_VALUES_BYTES)
+                .context("short aggregation public values")?,
+        )?;
 
-        // The Batches the aggregation covers, in the order it folded their IDs.
-        let claim = settlement_claim(&guest, request.batch_ids());
+        // The Batches the aggregation covers, in the order it folded their
+        // IDs, and the range of their Manifests.
+        let ids = request.batch_ids();
+        let (first, last) = (
+            ids.first().context("aggregation without Batches")?,
+            ids.last().context("aggregation without Batches")?,
+        );
+        let manifest = async |id: B256| -> Result<metis_da::Manifest> {
+            metis_da::decode_manifest(&ctx.db.batch(id).await?.manifest)
+        };
+        let range = range_word(&manifest(*first).await?, &manifest(*last).await?);
+        let claim = settlement_claim(&guest, ids.clone(), range);
         if StateAnchor::from(guest.parent.clone()) != *anchor {
             warn!(
                 id = request.id,
@@ -1233,21 +1448,36 @@ impl Service {
             return Ok(());
         }
 
-        // The bytes the settlement will verify the proof over: its own
-        // identity and current anchor, the claim and its proof configuration's
-        // values.
-        let values = IL1Settlement::new(ctx.settlement_address, &ctx.l1)
-            .proofPublicValues(claim.clone())
-            .call()
-            .await?;
+        // The values the settlement will verify the proof over: its own
+        // identity and current anchor, the proof configuration, the claim
+        // and the publication words it holds for the Batches.
+        let reader = IL1Settlement::new(ctx.settlement_address, &ctx.l1);
+        let mut bitmaps = Vec::with_capacity(ids.len());
+
+        for id in &ids {
+            bitmaps.push(reader.publishedBitmap(*id).call().await?);
+        }
+
+        let hash = ctx.settlement.proof_config_hash;
+        let settlement = settlement_values(
+            ctx.settlement.network,
+            ctx.settlement.instance,
+            hash,
+            ctx.settlement.schedule_commitment,
+            anchor.clone(),
+            &claim,
+            &bitmaps,
+        )?;
+
+        if let Err(e) = check_submission(committed, &settlement, &(&self.commitments).into()) {
+            return self.refuse(request.id, format!("{e:#}")).await;
+        }
+
         let proof = match &self.pinner {
             // Mock: there is no proof. The development verifier accepts
-            // pinned pairs only, whatever the configuration holds.
+            // pinned pairs only: the values the settlement gives it.
             Some(pinner) => {
-                if let Err(e) = check_submission(committed, &values, false) {
-                    return self.refuse(request.id, format!("{e:#}")).await;
-                }
-
+                let values = Bytes::from(settlement.abi_encode());
                 let proof = Bytes::from(keccak256(&values).to_vec());
                 let fixtures = IDevelopmentProofFixtures::new(range_verifier(&ctx).await?, pinner);
                 if !fixtures
@@ -1265,20 +1495,17 @@ impl Service {
                 }
                 proof
             }
-            // A real proof verifies only over the bytes the guest committed.
-            None => {
-                if let Err(e) = check_submission(committed, &values, true) {
-                    return self.refuse(request.id, format!("{e:#}")).await;
-                }
-                match self.stored_proof(&request, &values).await? {
-                    Some(proof) => proof,
-                    None => return Ok(()),
-                }
-            }
+
+            // A real proof verifies over the bytes the guest committed: the
+            // settlement's values and the four words the adapter appends.
+            None => match self.stored_proof(&request, committed).await? {
+                Some(proof) => proof,
+                None => return Ok(()),
+            },
         };
 
         let contract = IL1Settlement::new(ctx.settlement_address, &self.sender);
-        let call = contract.acceptRange(claim, proof);
+        let call = contract.acceptRange(hash, claim, proof);
         if let Err(e) = call.call().await {
             if reverted(&e) {
                 return self
@@ -1318,28 +1545,6 @@ impl Service {
         }
 
         sent.map(|_| ())
-    }
-}
-
-/// Length of the leading run of `profiles` (the source protocol profiles of
-/// Batches in height order) equal to the first: the Batches one settlement
-/// can hold, by the boundary the aggregation guest enforces.
-pub fn same_source_prefix(profiles: &[B256]) -> usize {
-    profiles
-        .iter()
-        .position(|profile| *profile != profiles[0])
-        .unwrap_or(profiles.len())
-}
-
-/// Whether the L1 state the checkpoint at slot `checkpoint` proves holds what
-/// the block of slot `slot` wrote. Before Gloas a checkpoint proves its own
-/// block's execution state; from Gloas on, that of the last block executed
-/// before it.
-pub fn state_includes(checkpoint: u64, slot: u64, gloas_slot: u64) -> bool {
-    if checkpoint >= gloas_slot {
-        slot < checkpoint
-    } else {
-        slot <= checkpoint
     }
 }
 
@@ -1527,10 +1732,10 @@ async fn da_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     let done =
         published(b.blob_count as u32, &pubs)?.context("the Batch is not published in full")?;
     let blobs = ctx.beacon.batch_blobs(&done.hashes, &pubs).await?;
-    let instance = ctx.settlement.instance;
+    let schedule = ctx.settlement.schedule.clone();
     let input = tokio::task::spawn_blocking(move || {
         // The blobs are now known to be the ones L1 holds for the Batch.
-        let input = inputs::da_input(b.manifest, instance, &done.hashes, blobs)?;
+        let input = inputs::da_input(&schedule, b.manifest, &done.hashes, blobs)?;
         // Admission: the Batch must verify natively before proving. What
         // fails here is on L1 and fails again: the Batch's own failure.
         metis_da::verify(&input)
@@ -1545,27 +1750,32 @@ async fn da_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
 async fn signature_stdin(ctx: &Shared, request: &Request) -> Result<ZKMStdin> {
     let id = request.batch_ids()[0];
     let b = ctx.db.batch(id).await?;
-    let manifest = metis_da::Manifest::abi_decode(&b.manifest)?;
+    let manifest = metis_da::decode_manifest(&b.manifest)?;
     let records = inputs::batch_records(&ctx.rpc, &manifest).await?;
-    let input = inputs::signature_input(&manifest, &records)?;
+    let input = inputs::signature_input(&manifest, &ctx.settlement.schedule, &records)?;
 
-    // Admission: every signature must verify natively, for the journal the
-    // Manifest gives.
-    let journal = tokio::task::spawn_blocking({
+    // The journal on the left is of the records the network signed, the one
+    // on the right of the Batch's Manifest: the Batch names other records.
+    // Checked first, since the signature check below refuses such a Batch
+    // too, and that refusal would not pass the Batch over.
+    let signed = metis_signature::journal_of(&input.heights)
+        .context("the node's records give no journal")
+        .context(CheckFailed)?;
+
+    if signed.encode()[..] != input.journal[..] {
+        return Err(
+            anyhow::anyhow!("signature journal differs from the Batch's").context(BatchRejected),
+        );
+    }
+
+    // Admission: every signature must verify natively.
+    tokio::task::spawn_blocking({
         let input = input.clone();
         move || metis_signature::verify(&input)
     })
     .await?
     .context("signatures rejected by the native check")
     .context(CheckFailed)?;
-
-    // The journal on the left is of the heights the network signed, the one
-    // on the right of the Batch's Manifest: the Batch names other heights.
-    if journal[..] != input.journal[..] {
-        return Err(
-            anyhow::anyhow!("signature journal differs from the Batch's").context(BatchRejected),
-        );
-    }
 
     let mut stdin = ZKMStdin::new();
     stdin.write(&input);
@@ -1692,8 +1902,12 @@ async fn aggregation_stdin(
         signature: c.signature.vkey_words(),
         range: c.range.vkey_words(),
     };
-    let (mut input, subproofs) =
-        inputs::aggregation_parts(&keys, ctx.config.settlement_address, batches);
+    let (mut input, subproofs) = inputs::aggregation_parts(
+        &keys,
+        ctx.settlement.instance,
+        ctx.settlement.proof_config_hash,
+        batches,
+    );
 
     // The L1 history the facts are authenticated with, under the checkpoint.
     let mut merged: Vec<&[u8]> = input.facts.iter().flatten().map(Vec::as_slice).collect();
@@ -1704,32 +1918,12 @@ async fn aggregation_stdin(
         .checkpoint(ctx.registry, checkpoint)
         .await?
         .with_context(|| format!("checkpoint {checkpoint} is not indexed"))?;
-    input.history = crate::history::witness(
-        &ctx.l1,
-        &ctx.beacon,
-        ctx.registry,
-        registered,
-        &merged,
-        metis_range::gloas_slot(&ctx.rollup.authority),
-    )
-    .await
-    .context("history witness")?;
+    input.history =
+        crate::history::witness(&ctx.l1, &ctx.beacon, ctx.registry, registered, &merged)
+            .await
+            .context("history witness")?;
 
-    // The published bitmaps of the Batches, in the state of the checkpoint's
-    // execution block.
-    let number =
-        crate::history::block_number(&ctx.l1, input.history.checkpoint.execution.into()).await?;
-    input.publications = crate::publications::witness(
-        &ctx.l1,
-        ctx.config.settlement_address,
-        number,
-        &request.batch_ids(),
-    )
-    .await
-    .context("publication witness")?;
-
-    // Admission: the sub-proofs must join up, and every Batch be published
-    // in full in that state, before the expensive proof.
+    // Admission: the sub-proofs must join up before the expensive proof.
     let expected = tokio::task::spawn_blocking({
         let input = input.clone();
         move || aggregate(&input, |_, _| {})
@@ -1737,7 +1931,8 @@ async fn aggregation_stdin(
     .await?
     .context("sub-proofs do not aggregate")
     .context(CheckFailed)?;
-    if expected.historyCheckpointID != checkpoint {
+
+    if expected.values.historyCheckpointID != checkpoint {
         return Err(anyhow::anyhow!("aggregation names another checkpoint").context(CheckFailed));
     }
     let mut stdin = ZKMStdin::new();
@@ -1750,17 +1945,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_settlement_advances_at_most_the_settled_heights() {
-        // From the anchor at 100, 1,024 heights end at 1,124.
-        assert!(within_heights(100, 101, 1024));
-        assert!(within_heights(100, 1124, 1024));
-        assert!(!within_heights(100, 1125, 1024));
-        // The first settlement, from the genesis anchor.
-        assert!(within_heights(0, 1024, 1024));
-        assert!(!within_heights(0, 1025, 1024));
-    }
-
-    #[test]
     fn splits_a_batch_into_range_proofs() {
         assert_eq!(
             range_splits(1, 39, 10),
@@ -1771,42 +1955,6 @@ mod tests {
             range_splits(5, 9, 0),
             vec![(5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
         );
-    }
-
-    #[test]
-    fn a_settlement_group_ends_at_a_source_profile_change() {
-        let of = |sources: &[u8]| {
-            let profiles: Vec<B256> = sources.iter().map(|s| B256::repeat_byte(*s)).collect();
-            same_source_prefix(&profiles)
-        };
-        assert_eq!(of(&[]), 0);
-        assert_eq!(of(&[1]), 1);
-        assert_eq!(of(&[1, 1, 1]), 3);
-        assert_eq!(of(&[1, 1, 2, 2]), 2);
-        assert_eq!(of(&[1, 2, 1]), 1);
-    }
-
-    #[test]
-    fn a_checkpoint_state_holds_publications_up_to_its_executed_block() {
-        const GLOAS: u64 = 100;
-        // Before Gloas: the checkpoint's own block.
-        assert!(state_includes(50, 49, GLOAS));
-        assert!(state_includes(50, 50, GLOAS));
-        assert!(!state_includes(50, 51, GLOAS));
-        // From Gloas on: the block before the checkpoint's.
-        assert!(state_includes(100, 99, GLOAS));
-        assert!(!state_includes(100, 100, GLOAS));
-        assert!(state_includes(120, 119, GLOAS));
-        assert!(!state_includes(120, 120, GLOAS));
-    }
-
-    #[test]
-    fn block_id_domain_is_the_profile_value() {
-        // Metis genesis/profile.json "BlockIDDomain".
-        let profile: B256 = "0x4d455449535f424c4f434b5f4944000000000000000000000000000000000000"
-            .parse()
-            .unwrap();
-        assert_eq!(BLOCK_ID_DOMAIN, profile);
     }
 
     #[test]

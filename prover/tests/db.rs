@@ -24,7 +24,8 @@ fn commitments(x: u8) -> Commitments {
         signature_vkey: B256::repeat_byte(x + 4),
         range_vkey: B256::repeat_byte(x + 1),
         aggregation_vkey: B256::repeat_byte(x + 2),
-        rollup_config_hash: B256::repeat_byte(x + 3),
+        config_hash: B256::repeat_byte(x + 3),
+        proof_config_hash: B256::repeat_byte(x + 5),
     }
 }
 

@@ -5,8 +5,7 @@
 //! Without an archive it runs Metis's six-height signed history
 //! (`spec/testvectors/requests/TestMaximumRecoveryRecords.json.gz`, with
 //! key reveals) under Metis's journal for it
-//! (`spec/testvectors/da/signature-public-values.json`, with the program's
-//! own signature profile). With a Metis history
+//! (`spec/testvectors/da/signature-public-values.json`). With a Metis history
 //! archive it runs the heights `first..=last` of the archive's signed records
 //! as a Batch of their own.
 //!
@@ -18,13 +17,13 @@
 //! ```
 use alloy_primitives::{B256, hex};
 use anyhow::Context;
-use metis_aggregation::{SignatureJournal, auth_init};
 use metis_protocol::{
-    BlockIDDomain, Hash, HeaderRoot, derive_block_id, normal::ReplayInputs,
-    signature_batch::append_auth_height,
+    Hash, HeaderRoot, derive_block_id,
+    normal::ReplayInputs,
+    signature_batch::{SignaturePublicValues, append_auth_height, initial_auth_list_commitment},
 };
 use metis_signature::{
-    BLOCK_ID_DOMAIN, HeightInput, JOURNAL_BYTES, SIGNATURE_PROFILE_ID, SignatureInput, verify,
+    HeightInput, SIGNATURE_PROOF_VERSION, ScheduleWitness, SignatureInput, verify,
 };
 use ssz::{Decode, Encode};
 use std::io::Read;
@@ -93,12 +92,18 @@ fn recovery_records() -> anyhow::Result<SignatureInput> {
         "../../crates/da/tests/data/signature-public-values.json"
     ))?;
 
-    // The vector's journal names its own signature profile (bytes 64..96);
-    // the program proves journals of the profile it is approved as.
-    let mut journal = hex::decode(vector["journal"].as_str().context("journal")?)?;
-    anyhow::ensure!(journal.len() == JOURNAL_BYTES, "journal length");
-    journal[64..96].copy_from_slice(SIGNATURE_PROFILE_ID.as_slice());
-    Ok(SignatureInput { journal, heights })
+    let journal = hex::decode(vector["journal"].as_str().context("journal")?)?;
+
+    // The history was made under version 1, with no upgrade.
+    let schedule = ScheduleWitness {
+        initial: 1,
+        upgrades: vec![],
+    };
+    Ok(SignatureInput {
+        schedule,
+        journal,
+        heights,
+    })
 }
 
 /// The heights `first..=last` of a history archive as one Batch: its
@@ -117,30 +122,34 @@ fn archive_batch(path: &std::path::Path, first: u64, last: u64) -> anyhow::Resul
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let (head, tail) = (&records[0], &records[records.len() - 1]);
-    let domain = BlockIDDomain(Hash(BLOCK_ID_DOMAIN));
-    let network = B256::from(head.open.instance);
-    let source_profile = B256::from(head.open.protocol_profile);
+    let network = B256::from(head.body.context.network_instance_id);
+    let version = head.body.context.protocol_version;
     let parent_block_id = B256::from(head.header.parent_id);
-    let mut auth = auth_init(network, source_profile, first, last, parent_block_id);
+    let mut auth = initial_auth_list_commitment(network, version, first, last, parent_block_id);
     for record in &records {
-        auth = append_auth_height(auth, record.header.height, &record.auth_roots(domain)?)?;
+        auth = append_auth_height(auth, record.header.height, &record.auth_roots()?)?;
     }
-    let journal = SignatureJournal {
-        network,
-        source_profile,
-        signature_profile: SIGNATURE_PROFILE_ID,
+
+    let journal = SignaturePublicValues {
+        network_instance_id: network,
+        protocol_version: version,
+        signature_proof_version: SIGNATURE_PROOF_VERSION,
         start_height: first,
         end_height: last,
         parent_block_id,
-        last_block_id: derive_block_id(HeaderRoot(Hash(tail.header.tree_hash_root().0)), domain)
+        last_block_id: derive_block_id(HeaderRoot(Hash(tail.header.tree_hash_root().0)))
             .0
             .0
             .into(),
         auth_list_commitment: auth,
     }
-    .encode();
-    anyhow::ensure!(journal.len() == JOURNAL_BYTES, "journal length");
-    Ok(SignatureInput { journal, heights })
+    .encode()
+    .to_vec();
+    Ok(SignatureInput {
+        schedule: archive.schedule()?,
+        journal,
+        heights,
+    })
 }
 
 #[cfg(test)]
@@ -153,7 +162,12 @@ mod tests {
     fn recovery_records_verify_natively() {
         let input = recovery_records().unwrap();
         assert_eq!(input.heights.len(), 6);
-        assert_eq!(verify(&input).unwrap()[..], input.journal[..]);
+        assert_eq!(verify(&input).unwrap()[..152], input.journal[..]);
+    }
+
+    fn archive_schedule(path: &std::path::Path) -> ScheduleWitness {
+        let archive = metis_range::archive::Archive::open(path).unwrap();
+        archive.schedule().unwrap()
     }
 
     #[test]
@@ -162,7 +176,10 @@ mod tests {
             .join("../crates/range/tests/data/source-history.tar.gz");
         for (first, last) in [(1, 5), (3, 4)] {
             let input = archive_batch(&path, first, last).unwrap();
-            assert_eq!(verify(&input).unwrap()[..], input.journal[..]);
+            let committed = verify(&input).unwrap();
+            let schedule = archive_schedule(&path).open().unwrap().commitment;
+            assert_eq!(committed[..152], input.journal[..]);
+            assert_eq!(committed[152..], schedule[..]);
         }
     }
 }

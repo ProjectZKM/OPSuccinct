@@ -107,5 +107,8 @@ pub struct Commitments {
     pub signature_vkey: B256,
     pub range_vkey: B256,
     pub aggregation_vkey: B256,
-    pub rollup_config_hash: B256,
+    /// The configuration hash the range proofs commit.
+    pub config_hash: B256,
+    /// The proof configuration of the settlement the proofs are for.
+    pub proof_config_hash: B256,
 }

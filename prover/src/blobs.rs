@@ -42,6 +42,16 @@ impl Beacon {
         })
     }
 
+    /// The time of slot `slot`: the timestamp of the L1 block of that slot.
+    pub fn time_of(&self, slot: u64) -> u64 {
+        self.genesis_time + slot * self.seconds_per_slot
+    }
+
+    /// Seconds of a slot of the Beacon chain.
+    pub fn seconds_per_slot(&self) -> u64 {
+        self.seconds_per_slot
+    }
+
     /// The slot of the L1 block with timestamp `time`.
     pub fn slot_at(&self, time: u64) -> u64 {
         (time - self.genesis_time) / self.seconds_per_slot

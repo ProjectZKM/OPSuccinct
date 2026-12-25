@@ -1,10 +1,11 @@
-//! The service against the real L1 contracts on a local `anvil`: the named
-//! proof configurations, the bytes checked before a submission, the L1 index
-//! and the published-bitmap witness.
+//! The service against the real L1 contracts on a local `anvil`: the proof
+//! configurations of the settlement and the verifier adapter, checkpoint
+//! registration, the values a settlement is verified over and the L1 index.
 //!
-//! Needs `anvil` and `cast` (Foundry) and Metis's compiled contracts
-//! (`contracts/out` of the Metis checkout beside this repository); the test
-//! says so and passes when one is missing. The index part also needs
+//! Needs `anvil` and `cast` (Foundry), Metis's compiled contracts
+//! (`contracts/out` of the Metis checkout beside this repository) and the
+//! adapter's (`forge build --root contracts/metis-verifier`); the test says
+//! so and passes when one is missing. The index part also needs
 //! `TEST_DATABASE_URL`.
 use alloy::{
     eips::BlockNumberOrTag,
@@ -14,32 +15,31 @@ use alloy::{
     signers::local::PrivateKeySigner,
     sol,
 };
-use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, aliases::U96, keccak256};
 use alloy_sol_types::{SolCall, SolValue};
 use metis_aggregation::{
-    SettlementPublicValues, authenticate_publications,
-    publication::{full_bitmap, state_root},
+    full_bitmap,
+    history::{BeaconHeader, checkpoint_id},
 };
+use metis_da_blob::manifest::{blob_hash_root, range_word};
 use metis_prover::{
+    checkpoint,
     contracts::{
-        IL1Settlement, Programs, ProofConfig, check_proof_config, check_submission,
-        settlement_claim,
+        BatchManifest, IDevelopmentProofFixtures, IHistoryRegistry, IL1Settlement, Programs,
+        SettlementClaim, check_proof_config, check_submission, settlement_values,
     },
     db::Db,
     l1::{Indexer, blob_count, published, published_bitmap},
-    publications, service,
+    proof_config::{program_commitment, proof_config_hash},
+    service,
 };
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 
 sol! {
-    struct SourceProfileRange {
-        uint64 start;
-        bytes32 profile;
-    }
-
     struct GenesisAnchor {
         bytes32 consensusBlockID;
         bytes32 consensusStateRoot;
@@ -47,60 +47,58 @@ sol! {
         bytes32 executionStateRoot;
     }
 
-    /// `ProofConfig` of `SettlementRange.sol`, as `initialize` takes it.
-    struct GenesisProofConfig {
+    struct ProofApproval {
         address verifier;
-        bytes32 aggregationVkey;
-        bytes32 rangeVkeyCommitment;
-        bytes32 daVkeyCommitment;
-        bytes32 signatureVkeyCommitment;
-        bytes32 rollupConfigHash;
+        bytes32 configHash;
     }
 
     function initialize(
         address owner,
         bytes32 network,
         bytes32 instance,
-        bytes32 settlementProfile,
-        SourceProfileRange[] profiles,
-        GenesisAnchor anchor,
-        GenesisProofConfig genesisProofConfig
+        uint32 initialVersion,
+        ProofApproval config,
+        bytes32 program,
+        GenesisAnchor anchor
     );
 
-    /// OpenZeppelin `ProxyAdmin`: the only caller the proxy takes upgrades
-    /// from, and with them the calls of the settlement's upgrade path.
-    function upgradeAndCall(address proxy, address implementation, bytes data) payable;
+    function approveProofConfig(uint32 version, uint32 historyVersion, ProofApproval config, bytes32 program);
+
+    function disableProofConfig(bytes32 proofConfigHash);
 
     function setDAPublisher(address publisher, bool authorized);
-}
 
-/// ERC-1967 storage slots of a proxy: its implementation and its admin.
-const IMPLEMENTATION_SLOT: &str =
-    "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
-const ADMIN_SLOT: &str = "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103";
+    function setProver(address prover, bool authorized);
 
-async fn slot_address(l1: &DynProvider, contract: Address, slot: &str) -> Address {
-    let word = l1
-        .get_storage_at(contract, slot.parse().unwrap())
-        .await
-        .unwrap();
-    Address::from_word(B256::from(word))
-}
+    /// `BatchManifest`, as `publishDA` takes it.
+    struct ManifestWords {
+        bytes32 networkInstanceId;
+        uint96 codecAndLength;
+        bytes32 authListCommitment;
+        bytes32 range;
+        bytes32 parentBlockId;
+        bytes32 lastBlockId;
+        bytes32 replayCommitment;
+        bytes32 blobHashesRoot;
+    }
 
-fn proof_config(p: &Programs, verifier: Address) -> ProofConfig {
-    ProofConfig {
-        verifier,
-        aggregationVkey: p.aggregation_vkey,
-        rangeVkeyCommitment: p.range_vkey,
-        daVkeyCommitment: p.da_vkey,
-        signatureVkeyCommitment: p.signature_vkey,
-        rollupConfigHash: p.rollup_config_hash,
+    function publishDA(ManifestWords manifest, uint32 groupIndex, bytes32[] proof);
+
+    /// `Programs` of `MetisConfig.sol`, as the adapter's constructor takes it.
+    struct AdapterPrograms {
+        bytes32 aggregationVkey;
+        bytes32 rangeVkeyCommitment;
+        bytes32 daVkeyCommitment;
+        bytes32 signatureVkeyCommitment;
+        bytes32 configHash;
     }
 }
 
 /// anvil's first development account.
 const KEY: &str = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-const PUBLISH_DA: &str = "publishDA((bytes32,uint32,bytes32,uint64,uint64,bytes32,bytes32,bytes32,uint64,bytes32),uint32,bytes32[])";
+/// anvil's second development account: the owner of the settlement, which
+/// must not be the owner of its proxy admin.
+const OWNER_KEY: &str = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 fn tool(name: &str) -> Option<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -117,11 +115,16 @@ fn tool(name: &str) -> Option<PathBuf> {
         })
 }
 
-fn artifacts() -> Option<PathBuf> {
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../metis/contracts/out");
-    out.join("L1Settlement.sol/L1Settlement.json")
-        .exists()
-        .then_some(out)
+/// Metis's compiled contracts and the verifier adapter's.
+fn artifacts() -> Option<(PathBuf, PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let metis = root.join("../../metis/contracts/out");
+    let adapter = root.join("../contracts/metis-verifier/out");
+    (metis.join("L1Settlement.sol/L1Settlement.json").exists()
+        && adapter
+            .join("MetisZirenVerifier.sol/MetisZirenVerifier.json")
+            .exists())
+    .then_some((metis, adapter))
 }
 
 /// Stops the node it started when dropped.
@@ -197,15 +200,15 @@ async fn deploy(l1: &DynProvider, out: &Path, artifact: &str, args: Vec<u8>) -> 
         .expect("deployed")
 }
 
-/// `cast send --blob`: a transaction with the blob `cast` makes of `file`.
-/// Returns the transaction hash.
-fn blob_transaction(cast: &Path, url: &str, file: &Path, to: Address, call: &[String]) -> B256 {
+/// `cast send --blob`: a transaction with the blobs `cast` makes of `file`
+/// and the calldata `call`. Returns the transaction hash.
+fn blob_transaction(cast: &Path, url: &str, file: &Path, to: Address, call: &[u8]) -> B256 {
     let output = Command::new(cast)
         .args(["send", "--rpc-url", url, "--private-key", KEY, "--json"])
         .args(["--blob", "--path"])
         .arg(file)
         .arg(to.to_string())
-        .args(call)
+        .arg(alloy_primitives::hex::encode_prefixed(call))
         .output()
         .expect("cast send");
     assert!(
@@ -222,108 +225,118 @@ fn blob_transaction(cast: &Path, url: &str, file: &Path, to: Address, call: &[St
         .unwrap()
 }
 
-/// The versioned hash of the one blob of transaction `hash`.
-async fn blob_hash(l1: &DynProvider, hash: B256) -> B256 {
+/// The versioned hashes of the blobs of transaction `hash`.
+async fn blob_hashes(l1: &DynProvider, hash: B256) -> Vec<B256> {
     let tx: serde_json::Value = l1
         .raw_request("eth_getTransactionByHash".into(), (hash,))
         .await
         .unwrap();
-    let hashes: Vec<B256> = serde_json::from_value(tx["blobVersionedHashes"].clone())
-        .unwrap_or_else(|e| panic!("blob hashes of {tx}: {e}"));
-    assert_eq!(hashes.len(), 1, "one blob per transaction");
-    hashes[0]
+    serde_json::from_value(tx["blobVersionedHashes"].clone())
+        .unwrap_or_else(|e| panic!("blob hashes of {tx}: {e}"))
 }
 
-/// `keccak256(abi.encode(METIS_BLOB_LEAF_V1, index, hash))`: a leaf of the
-/// Manifest's blob hash tree, which a publication of the other blob of a
-/// two-blob Batch gives as its range proof.
-fn leaf(index: u32, hash: B256) -> B256 {
-    keccak256((keccak256(b"METIS_BLOB_LEAF_V1"), index, hash).abi_encode_params())
-}
+/// The leaf of group `index` in the Manifest's blob hash tree
+/// (`groupLeaf` of `BlobCoverage.sol`): a Batch of two groups gives the leaf
+/// of the other one as the proof of a publication.
+fn group_leaf(index: u32, hashes: &[B256]) -> B256 {
+    let mut bytes = (keccak256(b"METIS_BLOB_GROUP_V1"), index).abi_encode_params();
 
-struct Header {
-    number: u64,
-    state_root: B256,
-}
-
-/// The state root of block `number`, from its header as the guest takes it.
-async fn header(l1: &DynProvider, number: u64) -> Header {
-    let block: serde_json::Value = l1
-        .raw_request(
-            "eth_getBlockByNumber".into(),
-            (format!("{number:#x}"), false),
-        )
-        .await
-        .unwrap();
-    let rlp = metis_aggregation::witness::execution_header_rlp(&block).unwrap();
-    assert_eq!(
-        keccak256(&rlp).to_string(),
-        block["hash"].as_str().unwrap(),
-        "header does not hash to the block"
-    );
-    Header {
-        number,
-        state_root: state_root(&rlp).unwrap(),
+    for hash in hashes {
+        bytes.extend_from_slice(hash.as_slice());
     }
+
+    keccak256(bytes)
+}
+
+fn sha_pair(left: B256, right: B256) -> B256 {
+    let mut hasher = Sha256::new();
+    hasher.update(left);
+    hasher.update(right);
+    B256::from_slice(&hasher.finalize())
+}
+
+/// A finality branch for `finalized` at `epoch` and the state root it ends
+/// at: the SSZ path of generalized index 735, `finalized_checkpoint.root` of
+/// a Gloas state.
+fn finality_branch(finalized: &BeaconHeader, epoch: u64) -> (Vec<B256>, B256) {
+    let mut first = [0u8; 32];
+    first[..8].copy_from_slice(&epoch.to_le_bytes());
+    let mut branch = vec![B256::from(first)];
+    branch.extend((1u8..9).map(B256::repeat_byte));
+    let (mut node, mut index) = (finalized.root(), 735u32);
+
+    for sibling in &branch {
+        node = match index & 1 {
+            1 => sha_pair(*sibling, node),
+            _ => sha_pair(node, *sibling),
+        };
+        index >>= 1;
+    }
+
+    assert_eq!(index, 1);
+    (branch, node)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn settlement_on_anvil() {
-    let (Some(anvil_bin), Some(cast), Some(out)) = (tool("anvil"), tool("cast"), artifacts())
+    let (Some(anvil_bin), Some(cast), Some((out, adapter_out))) =
+        (tool("anvil"), tool("cast"), artifacts())
     else {
-        eprintln!("skipped: needs anvil, cast and ../metis/contracts/out");
+        eprintln!(
+            "skipped: needs anvil, cast, ../metis/contracts/out and contracts/metis-verifier/out"
+        );
         return;
     };
     let node = anvil(&anvil_bin).await;
     let signer: PrivateKeySigner = KEY.parse().unwrap();
-    let owner = signer.address();
+    let deployer = signer.address();
     let l1 = ProviderBuilder::new()
         .wallet(EthereumWallet::from(signer))
         .connect_http(node.url.parse().unwrap())
         .erased();
 
-    // What the settlement is initialized to accept proofs of.
+    // The owner of the settlement sets publishers and provers; the owner of
+    // its proxy admin, here the deployer, approves proof configurations.
+    let owner_signer: PrivateKeySigner = OWNER_KEY.parse().unwrap();
+    let owner = owner_signer.address();
+    let as_owner = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(owner_signer))
+        .connect_http(node.url.parse().unwrap())
+        .erased();
+
     let own = Programs {
         aggregation_vkey: keccak256(b"aggregation vkey"),
         range_vkey: B256::with_last_byte(9),
         da_vkey: B256::with_last_byte(10),
         signature_vkey: B256::with_last_byte(11),
-        rollup_config_hash: B256::with_last_byte(8),
+        config_hash: B256::with_last_byte(8),
     };
-    let (network, instance, profile) = (
-        keccak256(b"network"),
-        keccak256(b"instance"),
-        keccak256(b"settlement profile"),
-    );
-    let source_profile = keccak256(b"source profile");
+    let (network, instance) = (keccak256(b"network"), keccak256(b"instance"));
+    let (version, history_version) = (1u32, 1u32);
 
-    // The development verifier: a Ziren verifier that accepts pinned pairs.
-    let verifier = deploy(
+    // A development settlement: its Genesis configuration is verified by the
+    // fixtures contract, which accepts pinned pairs, and is still keyed by
+    // the production hash, of no program.
+    let fixtures = deploy(
         &l1,
         &out,
         "DevelopmentProofFixtures.sol/DevelopmentProofFixtures.json",
         vec![],
     )
     .await;
+    let registry_instance = keccak256(b"history");
     let registry = deploy(
         &l1,
         &out,
         "HistoryRegistry.sol/HistoryRegistry.json",
-        (
-            network,
-            keccak256(b"history"),
-            keccak256(b"history profile"),
-            u64::MAX,
-            32u64,
-        )
-            .abi_encode_params(),
+        (network, registry_instance, 32u64, history_version).abi_encode_params(),
     )
     .await;
     let implementation = deploy(
         &l1,
         &out,
         "L1Settlement.sol/L1Settlement.json",
-        (registry, B256::ZERO, B256::ZERO, 0u64, B256::ZERO).abi_encode_params(),
+        (registry, B256::ZERO, true).abi_encode_params(),
     )
     .await;
     let genesis = GenesisAnchor {
@@ -332,54 +345,133 @@ async fn settlement_on_anvil() {
         executionBlockHash: keccak256(b"genesis el"),
         executionStateRoot: keccak256(b"genesis state"),
     };
+    let mock_hash = proof_config_hash(version, history_version, B256::ZERO);
     let initialize = initializeCall {
         owner,
         network,
         instance,
-        settlementProfile: profile,
-        profiles: vec![SourceProfileRange {
-            start: 1,
-            profile: source_profile,
-        }],
-        anchor: genesis.clone(),
-        // The verifier is part of the proof configuration, not of the
-        // implementation.
-        genesisProofConfig: GenesisProofConfig {
-            verifier,
-            aggregationVkey: own.aggregation_vkey,
-            rangeVkeyCommitment: own.range_vkey,
-            daVkeyCommitment: own.da_vkey,
-            signatureVkeyCommitment: own.signature_vkey,
-            rollupConfigHash: own.rollup_config_hash,
+        initialVersion: version,
+        config: ProofApproval {
+            verifier: fixtures,
+            configHash: mock_hash,
         },
+        program: B256::ZERO,
+        anchor: genesis.clone(),
     }
     .abi_encode();
-
-    // A transparent proxy: its admin contract, owned by `owner`, is the
-    // settlement's upgrade authority.
     let settlement = deploy(
         &l1,
         &out,
         "TransparentUpgradeableProxy.sol/TransparentUpgradeableProxy.default.json",
-        (implementation, owner, Bytes::from(initialize)).abi_encode_params(),
+        (implementation, deployer, Bytes::from(initialize)).abi_encode_params(),
     )
     .await;
-    let admin = slot_address(&l1, settlement, ADMIN_SLOT).await;
-    assert_ne!(admin, Address::ZERO);
     let contract = IL1Settlement::new(settlement, &l1);
 
-    // Startup: the settlement holds the configuration it was initialized
-    // with, and the limits of one settlement.
-    assert_eq!(contract.rangeVerifier().call().await.unwrap(), verifier);
+    // Startup: the configuration the settlement was initialized with, and
+    // the limit of one settlement. Mock mode asks no more of it.
     assert_eq!(contract.historyRegistry().call().await.unwrap(), registry);
+    assert_eq!(contract.MAX_BATCHES().call().await.unwrap(), U256::from(64));
+    let route = service::stored_route(&l1, settlement, mock_hash)
+        .await
+        .unwrap();
     assert_eq!(
-        contract.MAX_SETTLED_BATCHES().call().await.unwrap(),
-        U256::from(64)
+        (
+            route.verifier,
+            route.protocol_version,
+            route.history_version,
+            route.enabled
+        ),
+        (fixtures, version, history_version, true)
     );
-    assert_eq!(contract.MAX_SETTLED_HEIGHTS().call().await.unwrap(), 1024);
-    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
-    assert_eq!(Programs::from(&stored), own);
-    check_proof_config(&own, &stored, true).unwrap();
+    check_proof_config(mock_hash, &route, &own, None).unwrap();
+    assert_eq!(
+        metis_prover::history::identity(&l1, registry)
+            .await
+            .unwrap(),
+        (network, registry_instance, history_version)
+    );
+
+    // A hash the settlement never approved, and a contract that is no
+    // settlement.
+    let unknown = keccak256(b"unknown configuration");
+    let none = service::stored_route(&l1, settlement, unknown)
+        .await
+        .unwrap();
+    let error = check_proof_config(unknown, &none, &own, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has no proof configuration"), "{error}");
+    assert!(
+        service::stored_route(&l1, registry, mock_hash)
+            .await
+            .is_err()
+    );
+
+    // The verifier adapter of the service's programs over a Ziren verifier
+    // (one that accepts a single proof, from the adapter's tests). Its hash
+    // is the one the settlement computes for its program.
+    let verifier_hash = keccak256(b"ziren verifier");
+    let ziren = deploy(
+        &l1,
+        &adapter_out,
+        "MetisZirenVerifier.t.sol/OneProofVerifier.json",
+        (
+            verifier_hash,
+            own.aggregation_vkey,
+            Bytes::new(),
+            Bytes::new(),
+        )
+            .abi_encode_params(),
+    )
+    .await;
+    let adapter_programs = AdapterPrograms {
+        aggregationVkey: own.aggregation_vkey,
+        rangeVkeyCommitment: own.range_vkey,
+        daVkeyCommitment: own.da_vkey,
+        signatureVkeyCommitment: own.signature_vkey,
+        configHash: own.config_hash,
+    };
+    let adapter = deploy(
+        &l1,
+        &adapter_out,
+        "MetisZirenVerifier.sol/MetisZirenVerifier.json",
+        (ziren, adapter_programs, version, history_version).abi_encode_params(),
+    )
+    .await;
+    let program = program_commitment(&own, verifier_hash);
+    let hash = proof_config_hash(version, history_version, program);
+    let pinned = service::stored_adapter(&l1, adapter).await.unwrap();
+    assert_eq!(pinned.programs, own);
+    assert_eq!(pinned.proof_config_hash, hash);
+
+    // The fixtures contract is no adapter.
+    assert!(service::stored_adapter(&l1, fixtures).await.is_err());
+
+    // Approved by the owner of the proxy admin, and by nobody else.
+    let approve = approveProofConfigCall {
+        version,
+        historyVersion: history_version,
+        config: ProofApproval {
+            verifier: adapter,
+            configHash: hash,
+        },
+        program,
+    }
+    .abi_encode();
+    let to_settlement = |call: Vec<u8>| {
+        TransactionRequest::default()
+            .with_to(settlement)
+            .with_input(call)
+    };
+    assert!(as_owner.call(to_settlement(approve.clone())).await.is_err());
+    send(&l1, to_settlement(approve)).await;
+    let route = service::stored_route(&l1, settlement, hash).await.unwrap();
+    assert_eq!((route.verifier, route.enabled), (adapter, true));
+    check_proof_config(hash, &route, &own, Some(&pinned)).unwrap();
+
+    // A service of other programs, or of this adapter under another hash,
+    // does not start.
     for other in [
         Programs {
             signature_vkey: B256::with_last_byte(12),
@@ -398,322 +490,328 @@ async fn settlement_on_anvil() {
             ..own
         },
         Programs {
-            rollup_config_hash: B256::with_last_byte(12),
+            config_hash: B256::with_last_byte(12),
             ..own
         },
     ] {
-        assert!(check_proof_config(&other, &stored, true).is_err());
+        assert!(check_proof_config(hash, &route, &other, Some(&pinned)).is_err());
     }
 
-    // A contract that is no settlement has no configuration.
-    assert!(service::stored_proof_config(&l1, registry).await.is_err());
-
-    // Before a submission: the settlement builds the bytes it verifies the
-    // proof over from the claim, its own state and its proof configuration.
-    // They are the guest's for a proof of this settlement, these programs
-    // and the current anchor, and of no other.
-    let anchor = contract.currentAnchor().call().await.unwrap();
-    assert_eq!(anchor.consensusHeight, 0);
-    assert_eq!(anchor.consensusBlockID, genesis.consensusBlockID);
-    let mut post: metis_aggregation::StateAnchor = anchor.clone().into();
-    post.consensusHeight = 39;
-    post.consensusBlockID = keccak256(b"block 39");
-    post.executionHeight = 39;
-
-    // Two Batches: the guest commits the commitment to their IDs, and the
-    // claim names them.
-    let ids = vec![keccak256(b"first batch"), keccak256(b"second batch")];
-    let guest = SettlementPublicValues {
-        network,
-        instance,
-        profile,
-        settlement,
-        batch: metis_aggregation::batch_commitment(&ids).unwrap(),
-        replay: keccak256(b"replays"),
-        rollupConfigHash: own.rollup_config_hash,
-        rangeVkeyCommitment: own.range_vkey,
-        daVkeyCommitment: own.da_vkey,
-        signatureVkeyCommitment: own.signature_vkey,
-        historyCheckpointID: keccak256(b"checkpoint"),
-        parent: anchor.clone().into(),
-        post,
-    };
-    let claim = settlement_claim(&guest, ids.clone());
-    let values = contract
-        .proofPublicValues(claim.clone())
-        .call()
+    let mock_route = service::stored_route(&l1, settlement, mock_hash)
         .await
         .unwrap();
-    let committed = guest.abi_encode();
-    assert_eq!(committed.len(), 31 * 32);
-    assert_eq!(values.to_vec(), committed);
+    assert!(check_proof_config(mock_hash, &mock_route, &own, Some(&pinned)).is_err());
 
-    // The settlement folds the IDs in the order given, and takes no empty list.
-    let reordered = settlement_claim(&guest, vec![ids[1], ids[0]]);
-    let other = contract.proofPublicValues(reordered).call().await.unwrap();
-    assert!(check_submission(&committed, &other, true).is_err());
-    assert!(
-        contract
-            .proofPublicValues(settlement_claim(&guest, vec![]))
-            .call()
-            .await
-            .is_err()
-    );
-    check_submission(&committed, &values, true).unwrap();
-    check_submission(&committed, &values, false).unwrap();
-
-    // A proof for another settlement, or made under other programs or from
-    // another anchor, does not pass.
-    let changed = |change: &dyn Fn(&mut SettlementPublicValues)| {
-        let mut other = guest.clone();
-        change(&mut other);
-        other.abi_encode()
-    };
-    for other in [
-        changed(&|g| g.settlement = registry),
-        changed(&|g| g.signatureVkeyCommitment = B256::with_last_byte(12)),
-        changed(&|g| g.rollupConfigHash = B256::with_last_byte(12)),
-        changed(&|g| g.parent.consensusBlockID = keccak256(b"another parent")),
-        changed(&|g| g.instance = keccak256(b"another instance")),
-    ] {
-        assert!(check_submission(&other, &values, true).is_err());
-    }
-
-    // A claim of more Batches than one settlement may name has no values.
-    let too_many = (0..65u8).map(|i| keccak256([i])).collect::<Vec<_>>();
-    assert!(
-        contract
-            .proofPublicValues(settlement_claim(&guest, too_many[..64].to_vec()))
-            .call()
-            .await
-            .is_ok()
-    );
-    assert!(
-        contract
-            .proofPublicValues(settlement_claim(&guest, too_many))
-            .call()
-            .await
-            .is_err()
-    );
-
-    // The configuration replaced, for programs of other keys. Only the
-    // proxy's admin may set it, and it does so with the implementation the
-    // proxy already has: neither the implementation nor the profile changes.
-    let next = Programs {
-        aggregation_vkey: keccak256(b"next aggregation vkey"),
-        range_vkey: B256::with_last_byte(19),
-        da_vkey: B256::with_last_byte(20),
-        signature_vkey: B256::with_last_byte(21),
-        rollup_config_hash: own.rollup_config_hash,
-    };
-    let set = |programs: &Programs| {
-        IL1Settlement::setProofConfigCall {
-            config: proof_config(programs, verifier),
-        }
-        .abi_encode()
-    };
-
-    // Not the upgrade authority: the owner's direct call reverts.
-    assert!(
-        contract
-            .setProofConfig(proof_config(&next, verifier))
-            .call()
-            .await
-            .is_err()
-    );
-    assert!(contract.withdrawProofConfig().call().await.is_err());
-    let through_admin = |call: Vec<u8>| {
-        TransactionRequest::default().with_to(admin).with_input(
-            upgradeAndCallCall {
-                proxy: settlement,
-                implementation,
-                data: call.into(),
+    // Disabled, the configuration takes no settlement: no service starts
+    // under it. The Genesis configuration is not affected.
+    send(
+        &l1,
+        to_settlement(
+            disableProofConfigCall {
+                proofConfigHash: hash,
             }
             .abi_encode(),
-        )
-    };
-    send(&l1, through_admin(set(&next))).await;
-    assert_eq!(
-        slot_address(&l1, settlement, IMPLEMENTATION_SLOT).await,
-        implementation
-    );
-    assert_eq!(contract.settlementProfile().call().await.unwrap(), profile);
-
-    // There is no overlap: from that transaction on a service of the new
-    // programs starts, and one of the replaced programs does not. Its proofs
-    // are of no use.
-    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
-    assert_eq!(Programs::from(&stored), next);
-    check_proof_config(&next, &stored, true).unwrap();
-    assert!(check_proof_config(&own, &stored, true).is_err());
-
-    // The settlement verifies over the new programs' values: a proof of the
-    // old ones is rejected before it is sent. Mock mode pins what the
-    // settlement asks for.
-    let values = contract
-        .proofPublicValues(claim.clone())
-        .call()
-        .await
-        .unwrap();
-    assert_ne!(values.to_vec(), committed);
-    let error = check_submission(&committed, &values, true)
+        ),
+    )
+    .await;
+    let route = service::stored_route(&l1, settlement, hash).await.unwrap();
+    let error = check_proof_config(hash, &route, &own, Some(&pinned))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("than the proof commits"), "{error}");
-    check_submission(&committed, &values, false).unwrap();
-    let next_guest = changed(&|g| {
-        g.rangeVkeyCommitment = next.range_vkey;
-        g.daVkeyCommitment = next.da_vkey;
-        g.signatureVkeyCommitment = next.signature_vkey;
-    });
-    assert_eq!(values.to_vec(), next_guest);
+    assert!(error.contains("is disabled"), "{error}");
+    let hash = mock_hash;
+    let route = service::stored_route(&l1, settlement, hash).await.unwrap();
+    check_proof_config(hash, &route, &own, None).unwrap();
 
-    // Withdrawn, the settlement has no configuration: no service starts, in
-    // mock mode either, and there are no values to prove over.
-    send(
-        &l1,
-        through_admin(IL1Settlement::withdrawProofConfigCall {}.abi_encode()),
+    // A history checkpoint, registered as the service does: the attested
+    // header is the one the Beacon roots contract holds a root of, and the
+    // finalized one is under its state root. The Beacon roots contract here
+    // answers every timestamp with that root.
+    let finalized = BeaconHeader {
+        slot: 32,
+        proposer_index: 5,
+        parent_root: [1; 32],
+        state_root: [2; 32],
+        body_root: [3; 32],
+    };
+    let epoch = 1;
+    let (branch, state_root) = finality_branch(&finalized, epoch);
+    assert_eq!(checkpoint::branch_epoch(&branch).unwrap(), epoch);
+    let observed = BeaconHeader {
+        slot: 100,
+        proposer_index: 6,
+        parent_root: [4; 32],
+        state_root: state_root.0,
+        body_root: [5; 32],
+    };
+    let mut code = vec![0x7f];
+    code.extend_from_slice(observed.root().as_slice());
+    code.extend_from_slice(&[0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+    l1.raw_request::<_, ()>(
+        "anvil_setCode".into(),
+        (checkpoint::BEACON_ROOTS, Bytes::from(code)),
     )
-    .await;
-    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
-    for exact in [true, false] {
-        let error = check_proof_config(&next, &stored, exact)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("has no proof configuration"), "{error}");
-    }
-
-    assert!(
-        contract
-            .proofPublicValues(claim.clone())
+    .await
+    .unwrap();
+    let checkpoint_id = checkpoint_id(
+        network,
+        registry_instance,
+        epoch,
+        finalized.slot,
+        finalized.root(),
+        finalized.state_root.into(),
+        history_version,
+    );
+    let history = IHistoryRegistry::new(registry, &l1);
+    assert_eq!(
+        history
+            .checkpointVersions(checkpoint_id)
             .call()
             .await
-            .is_err()
+            .unwrap(),
+        0
     );
-
-    // Set again, for the service's own programs.
-    send(&l1, through_admin(set(&own))).await;
-    let stored = service::stored_proof_config(&l1, settlement).await.unwrap();
-    check_proof_config(&own, &stored, true).unwrap();
-
-    // Publications: a Batch of two blobs, published one blob at a time, the
-    // second position first.
+    let register = |branch: Vec<B256>| {
+        history.registerFinalizedCheckpoint(
+            U256::from(1),
+            checkpoint::header(&observed),
+            epoch,
+            checkpoint::header(&finalized),
+            branch,
+        )
+    };
+    let mut wrong = branch.clone();
+    wrong[3] = B256::ZERO;
+    assert!(register(wrong).call().await.is_err());
     assert_eq!(
-        contract.PUBLISHED_BITMAP_SLOT().call().await.unwrap(),
-        U256::from(metis_aggregation::publication::PUBLISHED_BITMAP_SLOT)
+        register(branch.clone()).call().await.unwrap(),
+        checkpoint_id
     );
-    send(
-        &l1,
-        TransactionRequest::default()
-            .with_to(settlement)
-            .with_input(
-                setDAPublisherCall {
-                    publisher: owner,
-                    authorized: true,
-                }
-                .abi_encode(),
-            ),
-    )
-    .await;
+    let receipt = register(branch.clone())
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
+        .await
+        .unwrap();
+    assert!(receipt.status());
+    assert_eq!(
+        history
+            .checkpointVersions(checkpoint_id)
+            .call()
+            .await
+            .unwrap(),
+        history_version
+    );
+
+    // Publications: a Batch of seven blobs in two groups, the second group
+    // published first.
+    for call in [
+        setDAPublisherCall {
+            publisher: deployer,
+            authorized: true,
+        }
+        .abi_encode(),
+        setProverCall {
+            prover: deployer,
+            authorized: true,
+        }
+        .abi_encode(),
+    ] {
+        send(&as_owner, to_settlement(call)).await;
+    }
+
     let dir = std::env::temp_dir().join(format!("metis-prover-l1-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let files = [dir.join("blob0"), dir.join("blob1")];
-    std::fs::write(&files[0], b"the first blob of the Batch").unwrap();
-    std::fs::write(&files[1], b"the second blob of the Batch").unwrap();
+    let files = [dir.join("group0"), dir.join("group1")];
+
+    // `cast` packs 31 bytes into a field element: six blobs and one.
+    let six: Vec<u8> = (0..5 * 126_976 + 4096u32)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    std::fs::write(&files[0], six).unwrap();
+    std::fs::write(&files[1], b"the last blob of the Batch").unwrap();
 
     // The hashes `cast` gives these files, from transactions to nobody.
     let nobody = Address::repeat_byte(0xee);
-    let mut hashes = Vec::new();
+    let mut groups = Vec::new();
     for file in &files {
         let tx = blob_transaction(&cast, &node.url, file, nobody, &[]);
-        hashes.push(blob_hash(&l1, tx).await);
+        groups.push(blob_hashes(&l1, tx).await);
     }
 
-    assert_ne!(hashes[0], hashes[1]);
-    let manifest = metis_da::Manifest {
+    assert_eq!((groups[0].len(), groups[1].len()), (6, 1));
+    let hashes = groups.concat();
+    let words = BatchManifest {
         networkInstanceId: network,
-        daCodecVersion: 1,
+        codecAndLength: (U96::from(1) << 64) | U96::from(6 * metis_da::BLOB_CAPACITY as u64 + 1),
         authListCommitment: keccak256(b"obligations"),
-        startHeight: 1,
-        endHeight: 39,
+        range: B256::from_slice(&[1u64, 39, 1000, 1078].map(u64::to_be_bytes).concat()),
         parentBlockId: genesis.consensusBlockID,
         lastBlockId: keccak256(b"block 39"),
         replayCommitment: keccak256(b"replay"),
-        encodedLength: metis_da::BLOB_CAPACITY as u64 + 1,
-        blobHashesRoot: metis_da_blob::manifest::blob_hash_root(&hashes),
+        blobHashesRoot: blob_hash_root(&hashes),
     };
+    let manifest = metis_da::decode_manifest(&words.abi_encode()).unwrap();
+    assert_eq!(manifest.abi_encode(), words.abi_encode());
     manifest.verify_blob_hashes(&hashes).unwrap();
-    assert_eq!(blob_count(&manifest).unwrap(), 2);
+    assert_eq!(blob_count(&manifest).unwrap(), 7);
     let id = manifest.id();
-    let tuple = format!(
-        "({},{},{},{},{},{},{},{},{},{})",
-        manifest.networkInstanceId,
-        manifest.daCodecVersion,
-        manifest.authListCommitment,
-        manifest.startHeight,
-        manifest.endHeight,
-        manifest.parentBlockId,
-        manifest.lastBlockId,
-        manifest.replayCommitment,
-        manifest.encodedLength,
-        manifest.blobHashesRoot,
-    );
-    let publish = |position: u32| {
-        let other = 1 - position;
-        let call = [
-            PUBLISH_DA.to_owned(),
-            tuple.clone(),
-            position.to_string(),
-            format!("[{}]", leaf(other, hashes[other as usize])),
-        ];
-        blob_transaction(
-            &cast,
-            &node.url,
-            &files[position as usize],
-            settlement,
-            &call,
-        )
+    let leaves = [group_leaf(0, &groups[0]), group_leaf(1, &groups[1])];
+    let publish = |group: u32| {
+        let call = publishDACall {
+            manifest: ManifestWords::abi_decode(&words.abi_encode()).unwrap(),
+            groupIndex: group,
+            proof: vec![leaves[1 - group as usize]],
+        }
+        .abi_encode();
+        blob_transaction(&cast, &node.url, &files[group as usize], settlement, &call)
     };
     let bitmap = || async { contract.publishedBitmap(id).call().await.unwrap() };
-    let batches = [(id, 2u32)];
-    let ids = [id];
-    let witness_at = |number: u64| publications::witness(&l1, settlement, number, &ids);
 
     assert_eq!(bitmap().await, U256::ZERO);
     let tx = publish(1);
-    assert_eq!(blob_hash(&l1, tx).await, hashes[1]);
-    assert_eq!(bitmap().await, U256::from(0b10));
-    let partial = header(&l1, l1.get_block_number().await.unwrap()).await;
-    let tx = publish(0);
-    assert_eq!(blob_hash(&l1, tx).await, hashes[0]);
-    assert_eq!(bitmap().await, full_bitmap(2).unwrap());
-    let full = header(&l1, l1.get_block_number().await.unwrap()).await;
-    assert!(partial.number < full.number);
+    assert_eq!(blob_hashes(&l1, tx).await, groups[1]);
+    assert_eq!(bitmap().await, U256::from(1 << 6));
+    let partial = (l1.get_block_number().await.unwrap(), bitmap().await);
 
-    // The witness the aggregation guest checks: the bitmap is full in the
-    // state of the block that published the last position, and in no earlier
-    // one.
-    let witness = witness_at(full.number).await.unwrap();
-    assert_eq!(witness.bitmaps.len(), 1);
-    authenticate_publications(&witness, full.state_root, settlement, &batches).unwrap();
-    let error =
-        authenticate_publications(&witness, partial.state_root, settlement, &batches).unwrap_err();
-    assert!(!error.to_string().is_empty());
-    let earlier = witness_at(partial.number).await.unwrap();
-    let error = authenticate_publications(&earlier, partial.state_root, settlement, &batches)
+    // Before a submission: the values the settlement will verify the proof
+    // over are built from the claim and its state. The proof is of a Batch
+    // published in full, so while a group is missing they are not the
+    // proof's.
+    let anchor = contract.currentAnchor().call().await.unwrap();
+    assert_eq!(anchor.consensusHeight, 0);
+    assert_eq!(anchor.consensusBlockID, genesis.consensusBlockID);
+    let mut post = anchor.clone();
+    post.consensusHeight = 39;
+    post.consensusBlockID = manifest.last_block_id;
+    post.consensusStateRoot = keccak256(b"state 39");
+    post.executionHeight = 39;
+    post.executionBlockHash = keccak256(b"block 39 el");
+    post.executionStateRoot = keccak256(b"state 39 el");
+    let claim = SettlementClaim {
+        batches: vec![id],
+        range: range_word(&manifest, &manifest),
+        replayCommitment: manifest.replay_commitment,
+        historyCheckpointID: checkpoint_id,
+        post,
+    };
+    assert_eq!(claim.range, words.range);
+    let schedule = contract.scheduleCommitments(version).call().await.unwrap();
+    assert_ne!(schedule, B256::ZERO);
+    let values = |bitmaps: &[U256]| {
+        settlement_values(
+            network,
+            instance,
+            hash,
+            schedule,
+            anchor.clone(),
+            &claim,
+            bitmaps,
+        )
+        .unwrap()
+    };
+    let guest = values(&[full_bitmap(7).unwrap()]);
+    let mut committed = guest.abi_encode();
+    assert_eq!(committed.len(), 28 * 32);
+    committed.extend(own.words().abi_encode());
+    let error = check_submission(&committed, &values(&[partial.1]), &own)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("is not published in full"), "{error}");
+    assert!(error.contains("not published in full"), "{error}");
 
-    // A Batch the settlement never saw has no bitmap.
-    let unknown = [(keccak256(b"unknown"), 1u32)];
-    let absent = publications::witness(&l1, settlement, full.number, &[unknown[0].0])
+    let tx = publish(0);
+    assert_eq!(blob_hashes(&l1, tx).await, groups[0]);
+    assert_eq!(bitmap().await, full_bitmap(7).unwrap());
+    let full = l1.get_block_number().await.unwrap();
+    assert!(partial.0 < full);
+    let settled = values(&[bitmap().await]);
+    assert_eq!(settled, guest);
+    check_submission(&committed, &settled, &own).unwrap();
+
+    // A proof made under other programs, for another settlement or from
+    // another anchor does not pass.
+    let other_programs = Programs {
+        range_vkey: B256::with_last_byte(12),
+        ..own
+    };
+    assert!(check_submission(&committed, &settled, &other_programs).is_err());
+    let changed = |change: &dyn Fn(&mut metis_aggregation::SettlementPublicValues)| {
+        let mut other = guest.clone();
+        change(&mut other);
+        let mut bytes = other.abi_encode();
+        bytes.extend(own.words().abi_encode());
+        bytes
+    };
+
+    for other in [
+        changed(&|g| g.instance = keccak256(b"another instance")),
+        changed(&|g| g.proofConfigHash = unknown),
+        changed(&|g| g.scheduleCommitment = B256::ZERO),
+        changed(&|g| g.parent.consensusBlockID = keccak256(b"another parent")),
+        changed(&|g| g.historyCheckpointID = B256::ZERO),
+    ] {
+        assert!(check_submission(&other, &settled, &own).is_err());
+    }
+
+    // The settlement verifies over exactly those values: as mock mode does,
+    // they are pinned with a proof, and `acceptRange` takes the claim. It
+    // took nothing before, and takes no other values.
+    //
+    // `cast` sent the blob transactions from the same account, behind the
+    // nonces this provider counts, so the sends are made from a fresh one.
+    let sender = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(
+            KEY.parse::<PrivateKeySigner>().unwrap(),
+        ))
+        .connect_http(node.url.parse().unwrap())
+        .erased();
+    let pinner = IDevelopmentProofFixtures::new(fixtures, &sender);
+    let encoded = Bytes::from(settled.abi_encode());
+    let proof = Bytes::from(keccak256(&encoded).to_vec());
+    let accepting = IL1Settlement::new(settlement, &sender);
+    let accept = || accepting.acceptRange(hash, claim.clone(), proof.clone());
+    assert!(accept().call().await.is_err());
+    let receipt = pinner
+        .pin(encoded.clone(), proof.clone())
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
         .await
         .unwrap();
-    assert!(authenticate_publications(&absent, full.state_root, settlement, &unknown).is_err());
+    assert!(receipt.status());
+    assert!(pinner.verify(encoded, proof.clone()).call().await.unwrap());
+
+    // Under a configuration the settlement does not hold, or a checkpoint
+    // that is not registered.
+    assert!(
+        contract
+            .acceptRange(unknown, claim.clone(), proof.clone())
+            .call()
+            .await
+            .is_err()
+    );
+    let mut unregistered = claim.clone();
+    unregistered.historyCheckpointID = keccak256(b"no checkpoint");
+    assert!(
+        contract
+            .acceptRange(hash, unregistered, proof.clone())
+            .call()
+            .await
+            .is_err()
+    );
+    let receipt = accept().send().await.unwrap().get_receipt().await.unwrap();
+    assert!(receipt.status());
+    assert_eq!(contract.latestAcceptedHeight().call().await.unwrap(), 39);
+    assert_eq!(contract.currentAnchor().call().await.unwrap(), claim.post);
+    assert_eq!(
+        contract.latestAcceptedExecutionTime().call().await.unwrap(),
+        1078
+    );
 
     // The index: the Batch from `BatchRegistered`, its publications from
-    // `DAPublished` and the transactions' blob hashes.
+    // `DAPublished` and the transactions' blob hashes, and the checkpoint.
     let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
         eprintln!("index not checked: TEST_DATABASE_URL is not set");
         return;
@@ -733,7 +831,7 @@ async fn settlement_on_anvil() {
         start_block: 0,
         tag: BlockNumberOrTag::Latest,
     };
-    assert_eq!(indexer.sync(&db).await.unwrap(), full.number);
+    assert!(indexer.sync(&db).await.unwrap() >= full);
 
     // A second pass finds nothing new.
     indexer.sync(&db).await.unwrap();
@@ -741,20 +839,26 @@ async fn settlement_on_anvil() {
     assert_eq!(batch.manifest, manifest.abi_encode());
     assert_eq!(
         (batch.start_height, batch.end_height, batch.blob_count),
-        (1, 39, 2)
+        (1, 39, 7)
     );
     let found = db.batches_at(1, genesis.consensusBlockID).await.unwrap();
     assert_eq!(found.len(), 1);
     let pubs = db.publications(id).await.unwrap();
     assert_eq!(pubs.len(), 2);
-    assert_eq!((pubs[0].blob_offset, pubs[1].blob_offset), (1, 0));
-    assert_eq!(pubs[0].l1_block_number as u64, partial.number);
-    assert_eq!(pubs[1].l1_block_number as u64, full.number);
-    assert_eq!(published(2, &pubs[..1]).unwrap(), None);
-    let done = published(2, &pubs).unwrap().unwrap();
+    assert_eq!((pubs[0].blob_offset, pubs[1].blob_offset), (6, 0));
+    assert_eq!(pubs[0].l1_block_number as u64, partial.0);
+    assert_eq!(pubs[1].l1_block_number as u64, full);
+    assert_eq!(published(7, &pubs[..1]).unwrap(), None);
+    let done = published(7, &pubs).unwrap().unwrap();
     assert_eq!(done.hashes, hashes);
     assert_eq!(done.completed_by, 1);
     assert_eq!(published_bitmap(&pubs).unwrap(), bitmap().await);
-    assert_eq!(published_bitmap(&pubs[..1]).unwrap(), U256::from(0b10));
+    assert_eq!(published_bitmap(&pubs[..1]).unwrap(), partial.1);
+    let registered = db
+        .checkpoint(registry, checkpoint_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((registered.epoch, registered.slot), (epoch, finalized.slot));
     let _ = std::fs::remove_dir_all(&dir);
 }

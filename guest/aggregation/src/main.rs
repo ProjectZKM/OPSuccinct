@@ -4,7 +4,8 @@
 //! sub-proof in the order the guest verifies them: every DA proof, then every
 //! signature proof, then every range proof.
 //!
-//! Output: `abi.encode(SettlementPublicValues)`.
+//! Output: `abi.encode(SettlementPublicValues)`, then the four words of
+//! `ProgramWords`.
 #![no_main]
 zkm_zkvm::entrypoint!(main);
 

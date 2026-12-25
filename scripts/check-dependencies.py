@@ -52,7 +52,34 @@ def check_pin(root=ROOT):
         raise ValueError('Cargo.lock differs from the shared Ziren rev')
     if not actual.issubset(commits[commit]):
         raise ValueError('Cargo.lock does not resolve all shared Ziren dependencies')
+    check_guests(root, repository, key, value)
     return f'{key}={value} (lock commit {commit})'
+
+
+def check_guests(root, repository, key, value):
+    """Every guest pins the same Ziren and links one `zkm-zkvm` and one `zkm-lib`.
+
+    The precompile patches name Ziren by a tag or by its default branch. Unless
+    the guest's manifest sends them to the pinned revision, each links its own
+    copy of `zkm-lib`.
+    """
+    for manifest_path in sorted((root / 'guest').glob('*/Cargo.toml')):
+        guest = manifest_path.parent.name
+        manifest = tomllib.loads(manifest_path.read_text())
+        pins = [manifest['dependencies']['zkm-zkvm']]
+        for source, patches in manifest.get('patch', {}).items():
+            if urlsplit(source).path.replace('//', '/').removesuffix('.git') == urlsplit(repository).path.removesuffix('.git'):
+                pins += [patches[name] for name in ('zkm-zkvm', 'zkm-lib') if name in patches]
+        if len(pins) != 3:
+            raise ValueError(f'guest/{guest} does not patch zkm-zkvm and zkm-lib to the pinned Ziren')
+        for dep in pins:
+            if git_ref(dep) != (key, value):
+                raise ValueError(f'guest/{guest} names another Ziren than the workspace: {git_ref(dep)}')
+        resolved = tomllib.loads((manifest_path.parent / 'Cargo.lock').read_text())
+        for name in ('zkm-zkvm', 'zkm-lib'):
+            copies = [p for p in resolved['package'] if p['name'] == name]
+            if len(copies) != 1:
+                raise ValueError(f'guest/{guest}/Cargo.lock holds {len(copies)} packages named {name}: a guest links exactly one')
 
 
 if __name__ == '__main__':

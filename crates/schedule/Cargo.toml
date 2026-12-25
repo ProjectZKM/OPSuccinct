@@ -1,0 +1,16 @@
+[package]
+name = "metis-schedule"
+description = "The protocol schedule the Metis guests run under"
+version = { workspace = true }
+edition = "2024"
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+metis-protocol = { workspace = true }
+alloy-primitives = { version = "1", default-features = false }
+serde = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

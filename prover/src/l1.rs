@@ -4,11 +4,12 @@
 //! with `safe` or `finalized` a reorg never removes an indexed event.
 //!
 //! `publishDA` emits `BatchRegistered(batchID, manifest)` the first time a
-//! Batch is published and `DAPublished(batchID, offset, count)` every time:
-//! the blobs of that transaction are the Batch's blobs at positions
-//! `offset..offset + count`, checked by the contract against the Manifest's
-//! `blobHashesRoot`, and their bits are set in `publishedBitmap[batchID]`.
-//! The event carries no hashes; they are the transaction's.
+//! Batch is published and `DAPublished(batchID, groupIndex)` every time: the
+//! blobs of that transaction are the Batch's blobs of that group of
+//! [`BLOBS_PER_GROUP`] positions, checked by the contract against the
+//! Manifest's `blobHashesRoot`, and their bits are set in
+//! `publishedBitmap[batchID]`. The event carries no hashes; they are the
+//! transaction's.
 use crate::{
     contracts::{IHistoryRegistry, IL1Settlement},
     db::{Db, Publication},
@@ -21,7 +22,8 @@ use alloy::{
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolEvent, SolValue};
 use anyhow::{Context, Result, ensure};
-use metis_aggregation::publication::{MAX_BLOBS, full_bitmap};
+use metis_aggregation::{MAX_BLOBS, full_bitmap};
+use metis_da_blob::manifest::BLOBS_PER_GROUP;
 use std::collections::HashMap;
 use tracing::{info, warn};
 
@@ -36,15 +38,10 @@ pub struct Indexer {
     pub tag: BlockNumberOrTag,
 }
 
-/// Number of blobs of a Batch: `ceil(encodedLength / 126976)`, as
+/// Number of blobs of a Batch: `ceil(encodedLength / 130048)`, as
 /// `L1Settlement` and the DA guest count them.
 pub fn blob_count(manifest: &metis_da::Manifest) -> Result<u32> {
-    let length = usize::try_from(manifest.encodedLength)?;
-    ensure!(
-        (1..=metis_da::MAX_BATCH_BYTES).contains(&length),
-        "Manifest encoded length out of range"
-    );
-    Ok(length.div_ceil(metis_da::BLOB_CAPACITY) as u32)
+    Ok(manifest.blob_count()?.try_into()?)
 }
 
 impl Indexer {
@@ -123,7 +120,9 @@ impl Indexer {
         match log.topic0() {
             Some(&IL1Settlement::BatchRegistered::SIGNATURE_HASH) => {
                 let e = IL1Settlement::BatchRegistered::decode_log(&log.inner)?.data;
-                let Ok(manifest) = metis_da::Manifest::abi_decode(&e.manifest) else {
+                // The eight words the BatchID is of.
+                let bytes = e.manifest.abi_encode();
+                let Ok(manifest) = metis_da::decode_manifest(&bytes) else {
                     warn!(batch = %e.batchID, "undecodable manifest; skipped");
                     return Ok(());
                 };
@@ -135,30 +134,33 @@ impl Indexer {
                 let blobs = blob_count(&manifest)?;
                 db.insert_batch(
                     e.batchID,
-                    &e.manifest,
-                    manifest.startHeight,
-                    manifest.endHeight,
-                    manifest.parentBlockId,
-                    manifest.lastBlockId,
+                    &bytes,
+                    manifest.start_height,
+                    manifest.end_height,
+                    manifest.parent_block_id,
+                    manifest.last_block_id,
                     blobs,
                     number,
                 )
                 .await?;
-                info!(batch = %e.batchID, start = manifest.startHeight, end = manifest.endHeight,
+                info!(batch = %e.batchID, start = manifest.start_height, end = manifest.end_height,
                     blobs, "Batch registered");
             }
             Some(&IL1Settlement::DAPublished::SIGNATURE_HASH) => {
                 let e = IL1Settlement::DAPublished::decode_log(&log.inner)?.data;
                 let tx = log.transaction_hash.context("log without transaction")?;
                 let index = log.log_index.context("log without index")?;
-                // `publishDA` takes every blob of its transaction.
+                // `publishDA` takes every blob of its transaction: one group.
                 let hashes = self.blob_hashes(tx).await?;
                 ensure!(
-                    hashes.len() == e.count as usize,
-                    "DAPublished of {} blobs in transaction {tx} of {}",
-                    e.count,
+                    (1..=BLOBS_PER_GROUP).contains(&hashes.len()),
+                    "DAPublished of a group in transaction {tx} of {} blobs",
                     hashes.len()
                 );
+                let offset = e
+                    .groupIndex
+                    .checked_mul(BLOBS_PER_GROUP as u32)
+                    .context("blob group index out of range")?;
                 let time = match times.get(&hash) {
                     Some(t) => *t,
                     None => {
@@ -173,7 +175,7 @@ impl Indexer {
                         t
                     }
                 };
-                db.insert_publication(e.batchID, tx, index, e.offset, &hashes, number, hash, time)
+                db.insert_publication(e.batchID, tx, index, offset, &hashes, number, hash, time)
                     .await?;
             }
             _ => {}
@@ -314,22 +316,30 @@ mod tests {
     #[test]
     fn blob_count_follows_the_encoded_length() {
         let manifest = |length: u64| metis_da::Manifest {
-            networkInstanceId: B256::ZERO,
-            daCodecVersion: 1,
-            authListCommitment: B256::ZERO,
-            startHeight: 1,
-            endHeight: 1,
-            parentBlockId: B256::ZERO,
-            lastBlockId: B256::ZERO,
-            replayCommitment: B256::ZERO,
-            encodedLength: length,
-            blobHashesRoot: B256::ZERO,
+            network_instance_id: B256::ZERO,
+            da_codec_version: metis_protocol::DACodecVersion(1),
+            auth_list_commitment: B256::ZERO,
+            start_height: 1,
+            end_height: 1,
+            start_execution_time: 1,
+            end_execution_time: 1,
+            parent_block_id: B256::ZERO,
+            last_block_id: B256::ZERO,
+            replay_commitment: B256::ZERO,
+            encoded_length: length,
+            blob_hashes_root: B256::ZERO,
         };
+        let capacity = metis_da::BLOB_CAPACITY as u64;
+        assert_eq!(capacity, 130_048);
         assert_eq!(blob_count(&manifest(1)).unwrap(), 1);
-        assert_eq!(blob_count(&manifest(126_976)).unwrap(), 1);
-        assert_eq!(blob_count(&manifest(126_977)).unwrap(), 2);
-        assert_eq!(blob_count(&manifest(16 << 20)).unwrap(), 133);
+        assert_eq!(blob_count(&manifest(capacity)).unwrap(), 1);
+        assert_eq!(blob_count(&manifest(capacity + 1)).unwrap(), 2);
+        let most = metis_da::MAX_BATCH_BYTES as u64;
+        assert_eq!(
+            u64::from(blob_count(&manifest(most)).unwrap()),
+            most / capacity
+        );
         assert!(blob_count(&manifest(0)).is_err());
-        assert!(blob_count(&manifest((16 << 20) + 1)).is_err());
+        assert!(blob_count(&manifest(most + 1)).is_err());
     }
 }
