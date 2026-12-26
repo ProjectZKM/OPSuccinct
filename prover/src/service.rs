@@ -12,8 +12,14 @@
 //! 5. When enough leading Batches are proven, ask for an aggregation proof
 //!    under a registered history checkpoint, registering one if none is
 //!    late enough.
-//! 6. Start queued requests while proving slots are free.
+//! 6. Start queued requests while proving slots are free, and build the
+//!    input of one more, so that it is ready when a slot is.
 //! 7. Submit a finished aggregation with `acceptRange`.
+//! 8. Register the checkpoint the frontier will settle under, while its
+//!    proofs are made.
+//!
+//! The next iteration follows after `LOOP_INTERVAL`, or as soon as a proof
+//! is made.
 use crate::{
     blobs::Beacon,
     checkpoint,
@@ -50,10 +56,16 @@ use metis_da_blob::manifest::range_word;
 use metis_range::{RollupConfig, ScheduleWitness};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::Arc,
+    task::Poll,
     time::{Duration, Instant},
 };
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::Semaphore,
+    task::{JoinError, JoinHandle},
+};
 use tracing::{error, info, warn};
 use zkm_sdk::ZKMStdin;
 
@@ -77,8 +89,17 @@ const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(180);
 /// with `finalized` is two epochs behind.
 const REGISTRATION_INDEXED_WITHIN: Duration = Duration::from_secs(30 * 60);
 
+/// The longest pause between two looks at a transaction on its way.
+const SENT_LOOKED_AT_EVERY: Duration = Duration::from_secs(4);
+
+/// Requests whose input is built before a proving slot is free for them.
+const PREPARED_AHEAD: usize = 1;
+
 /// Everything a proving task needs; shared by all tasks.
 struct Shared {
+    /// The proving slots, `MAX_CONCURRENT_PROOFS` of them. A task holds one
+    /// while it proves, not while it builds its input.
+    slots: Semaphore,
     config: Config,
     db: Db,
     rpc: MetisRpc,
@@ -119,6 +140,9 @@ pub struct Service {
     /// The checkpoint last registered, or found registered, and not yet in
     /// the index.
     registering: Option<Registering>,
+    /// The Batch whose newest L1 source was last asked of the node, and that
+    /// source's slot.
+    newest_source: Option<(B256, u64)>,
 }
 
 /// A checkpoint that is registered on L1 and that the index has yet to reach.
@@ -527,6 +551,7 @@ impl Service {
                 tag: config.l1_block_tag,
             },
             ctx: Arc::new(Shared {
+                slots: Semaphore::new(config.max_concurrent_proofs),
                 settlement_address: config.settlement_address,
                 registry,
                 registry_identity,
@@ -552,6 +577,7 @@ impl Service {
             refused: None,
             other_version: HashSet::new(),
             registering: None,
+            newest_source: None,
         })
     }
 
@@ -581,7 +607,27 @@ impl Service {
                 error!("loop iteration failed: {e:#}");
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
-            tokio::time::sleep(Duration::from_secs(self.ctx.config.loop_interval)).await;
+            self.pause().await;
+        }
+    }
+
+    /// Wait for the next pass: `LOOP_INTERVAL`, less while a transaction is
+    /// on its way, and no longer than until a proof is made. A task that
+    /// failed does not end the pause: its request is asked for again in the
+    /// next pass, and a node that is down is not to be asked without a break.
+    async fn pause(&mut self) {
+        let mut pause = Duration::from_secs(self.ctx.config.loop_interval);
+        if self.sent.is_some() || self.preparing.is_some() {
+            pause = pause.min(SENT_LOOKED_AT_EVERY);
+        }
+        let until = tokio::time::Instant::now() + pause;
+
+        while let Ok((id, outcome)) =
+            tokio::time::timeout_at(until, next_ended(&mut self.tasks)).await
+        {
+            if self.ended(id, outcome) {
+                return;
+            }
         }
     }
 
@@ -612,6 +658,7 @@ impl Service {
         self.ask_aggregation(&anchor, &frontier).await?;
         self.start_queued().await?;
         self.relay(&anchor).await?;
+        self.register_ahead(&frontier).await;
         ctx.db.refresh_lock().await?;
         Ok(())
     }
@@ -937,6 +984,49 @@ impl Service {
         .await
     }
 
+    /// Register the checkpoint the frontier will settle under while its
+    /// proofs are made. It takes L1 minutes to index one, which
+    /// [`Self::ask_aggregation`] would otherwise wait for with every proof
+    /// done.
+    ///
+    /// The newest L1 source is here the node's word, of the last of the
+    /// `MIN_SETTLEMENT_BATCHES` Batches a settlement needs. It only decides
+    /// whether a checkpoint is registered now: which one is settled under
+    /// is decided by the facts the range proofs commit.
+    async fn register_ahead(&mut self, frontier: &[Batch]) {
+        let config = &self.ctx.config;
+        if !config.register_checkpoints || config.history_checkpoint_id.is_some() {
+            return;
+        }
+        let needed = config.min_settlement_batches.max(1);
+        let Some(last) = frontier.get(needed - 1) else {
+            return;
+        };
+
+        if let Err(e) = self.try_register_ahead(last).await {
+            warn!("history checkpoint not registered ahead: {e:#}");
+        }
+    }
+
+    async fn try_register_ahead(&mut self, last: &Batch) -> Result<()> {
+        let ctx = self.ctx.clone();
+        let id = B256::from_slice(&last.batch_id);
+        let newest = match self.newest_source {
+            Some((batch, slot)) if batch == id => slot,
+            _ => {
+                let at = ctx.rpc.replay_input(last.end_height as u64).await?;
+                self.newest_source = Some((id, at.published.slot));
+                at.published.slot
+            }
+        };
+        let registered = ctx.db.latest_checkpoint(ctx.registry).await?;
+
+        if registered.is_some_and(|c| newest <= c.slot) {
+            return Ok(());
+        }
+        self.try_register_checkpoint(Some(newest)).await
+    }
+
     /// Register the checkpoint of the Beacon node's latest finality update,
     /// for a settlement whose newest L1 source is of slot `newest`. Nothing
     /// is sent while that checkpoint is still older than the source, while
@@ -1033,6 +1123,20 @@ impl Service {
         Ok(())
     }
 
+    /// Take the task of request `id`, which ended with `outcome`, off the
+    /// list. Whether it succeeded; a failure is kept for [`Self::reap`].
+    fn ended(&mut self, id: i64, outcome: Result<Result<()>, JoinError>) -> bool {
+        self.tasks.remove(&id);
+        let outcome = outcome.unwrap_or_else(|e| Err(anyhow::anyhow!("task panicked: {e}")));
+
+        if let Err(e) = outcome {
+            error!(id, "request failed: {e:#}");
+            self.unrecorded.push((id, e));
+            return false;
+        }
+        true
+    }
+
     /// Collect finished tasks; a task error fails its request.
     async fn reap(&mut self) -> Result<()> {
         let finished: Vec<i64> = self
@@ -1042,15 +1146,8 @@ impl Service {
             .map(|(id, _)| *id)
             .collect();
         for id in finished {
-            let handle = self.tasks.remove(&id).expect("listed");
-            let outcome = match handle.await {
-                Ok(r) => r,
-                Err(e) => Err(anyhow::anyhow!("task panicked: {e}")),
-            };
-            if let Err(e) = outcome {
-                error!(id, "request failed: {e:#}");
-                self.unrecorded.push((id, e));
-            }
+            let outcome = self.tasks.get_mut(&id).expect("listed").await;
+            self.ended(id, outcome);
         }
 
         // A failure stays here until the database has it: lost, its request
@@ -1071,7 +1168,8 @@ impl Service {
     }
 
     async fn start_queued(&mut self) -> Result<()> {
-        while (self.ctx.db.in_progress().await? as usize) < self.ctx.config.max_concurrent_proofs {
+        let most = self.ctx.config.max_concurrent_proofs + PREPARED_AHEAD;
+        while (self.ctx.db.in_progress().await? as usize) < most {
             let Some(request) = self.ctx.db.next_unrequested(&self.commitments).await? else {
                 break;
             };
@@ -1087,7 +1185,7 @@ impl Service {
             {
                 continue;
             }
-            info!(id = request.id, ?request.req_type, request.start_height, request.end_height, "proving");
+            info!(id = request.id, ?request.req_type, request.start_height, request.end_height, "preparing");
             let ctx = self.ctx.clone();
             let id = request.id;
             self.tasks
@@ -1548,6 +1646,20 @@ impl Service {
     }
 }
 
+/// The next of `tasks` to end, with its outcome. It must then leave `tasks`:
+/// a handle gives its outcome once. Without tasks this never returns.
+async fn next_ended<T>(tasks: &mut HashMap<i64, JoinHandle<T>>) -> (i64, Result<T, JoinError>) {
+    std::future::poll_fn(|cx| {
+        for (id, task) in tasks.iter_mut() {
+            if let Poll::Ready(outcome) = Pin::new(task).poll(cx) {
+                return Poll::Ready((*id, outcome));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// The complete range proofs of `batch` over exactly `splits`, in their
 /// order, or `None` while one is missing. Proofs of another split of the
 /// same Batch, left by an earlier `RANGE_PROOF_HEIGHTS`, are not taken.
@@ -1691,6 +1803,7 @@ async fn prove_input(
     ctx.db
         .set_witnessgen_duration(request.id, started.elapsed().as_millis() as u64)
         .await?;
+    let slot = ctx.slots.acquire().await?;
     if !ctx
         .db
         .transition(
@@ -1704,6 +1817,13 @@ async fn prove_input(
     }
     let prover = ctx.prover.clone();
     let req_type = request.req_type;
+    info!(
+        id = request.id,
+        ?req_type,
+        request.start_height,
+        request.end_height,
+        "proving"
+    );
     let proved = tokio::task::spawn_blocking(move || match req_type {
         RequestType::Da => prover.prove_compressed(&prover.da, stdin),
         RequestType::Signature => prover.prove_compressed(&prover.signature, stdin),
@@ -1711,6 +1831,7 @@ async fn prove_input(
         RequestType::Aggregation => prover.prove_aggregation(stdin, &subproofs),
     })
     .await??;
+    drop(slot);
     ctx.db
         .complete(
             request.id,
@@ -1955,6 +2076,35 @@ mod tests {
             range_splits(5, 9, 0),
             vec![(5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
         );
+    }
+
+    #[tokio::test]
+    async fn the_task_that_ends_first_is_taken_first() {
+        let mut tasks = HashMap::new();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        tasks.insert(1, tokio::spawn(async move { wait.await.is_ok() }));
+        tasks.insert(2, tokio::spawn(async { true }));
+
+        let (id, outcome) = next_ended(&mut tasks).await;
+        assert_eq!((id, outcome.unwrap()), (2, true));
+        tasks.remove(&2);
+
+        // None ended: the wait goes on, and giving it up loses nothing.
+        let short = Duration::from_millis(20);
+        let none = tokio::time::timeout(short, next_ended(&mut tasks)).await;
+        assert!(none.is_err());
+        go.send(()).unwrap();
+        let (id, outcome) = next_ended(&mut tasks).await;
+        assert_eq!((id, outcome.unwrap()), (1, true));
+        tasks.remove(&1);
+
+        let none = tokio::time::timeout(short, next_ended(&mut tasks)).await;
+        assert!(none.is_err());
+
+        // A panic is an outcome too.
+        tasks.insert(3, tokio::spawn(async { panic!("of the test") }));
+        let (id, outcome) = next_ended(&mut tasks).await;
+        assert!(id == 3 && outcome.unwrap_err().is_panic());
     }
 
     #[test]
