@@ -195,7 +195,7 @@ impl Archive {
     }
 
     /// The inputs of height `h`.
-    pub fn height(&self, h: u64) -> Result<HeightInput> {
+    pub fn height(&self, h: u64) -> Result<HeightInput<'static>> {
         let r = self.signed_record(h)?;
         let record = r.replay_inputs().as_ssz_bytes();
         let header = match (r.header.kind, r.body.predicate()) {
@@ -206,9 +206,9 @@ impl Archive {
             _ => vec![],
         };
         Ok(HeightInput {
-            record,
-            witness: self.read(&format!("{h}.witness.rlp"))?.to_vec(),
-            header,
+            record: record.into(),
+            witness: self.read(&format!("{h}.witness.rlp"))?.to_vec().into(),
+            header: header.into(),
             requests: vec![],
             history: self
                 .json(&format!("{h}.history.json"))

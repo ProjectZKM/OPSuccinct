@@ -19,7 +19,7 @@ Its output is `RangePublicValues`, for the
 >
 > - The workspace `Cargo.toml` and every `guest/*/Cargo.toml` patch the Metis
 >   crates to the multi-Batch settlement branch
->   (`feat/multi-batch-settlement-v2` of `felicityin/metis`), which is not in
+>   (`temp/replay-perf-on-pr30` of `eigmax/metis`), which is not in
 >   Metis `main` yet.
 > - A range proof alone does not show that its L1 sources are finalized or
 >   that its records are signed. It is sound only with the aggregation

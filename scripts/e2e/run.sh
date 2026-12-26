@@ -59,7 +59,7 @@ case "$RUN/" in "${METIS:-/nonexistent}"/*) die "RUN must be outside $METIS" ;; 
 
 GPU=${GPU:-docker}
 GPU_DEVICE=${GPU_DEVICE:-0}
-GPU_IMAGE=${GPU_IMAGE:-ghcr.io/projectzkm/ziren-gpu:2c16b62-a9322c28}
+GPU_IMAGE=${GPU_IMAGE:-ghcr.io/projectzkm/ziren-gpu:v2.2.0}
 GPU_PORT=${GPU_PORT:-50600}
 FLEET_APP=${FLEET_APP:-metis-e2e-gpu-server}
 NODE_PORT=${NODE_PORT:-24745}

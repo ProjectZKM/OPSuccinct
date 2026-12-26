@@ -67,7 +67,7 @@ fn input(
     start: Start,
     heights: std::ops::RangeInclusive<u64>,
     before: (B256, B256),
-) -> Result<RangeInput> {
+) -> Result<RangeInput<'static>> {
     let a = archive();
     Ok(RangeInput {
         config: a.config()?,
@@ -81,7 +81,7 @@ fn input(
 }
 
 /// The second range, resumed after `SPLIT`, with the pending History supplied again.
-fn resumed(before: (B256, B256)) -> Result<RangeInput> {
+fn resumed(before: (B256, B256)) -> Result<RangeInput<'static>> {
     let a = archive();
     let (parent, pending_history) = a.replay_to(SPLIT)?;
     assert!(
@@ -345,7 +345,7 @@ fn rejects_another_version() -> Result<()> {
         let mut input = input(a.genesis()?, 1..=1, a0()?)?;
         let mut record = ReplayInputs::from_ssz_bytes(&input.heights[0].record).unwrap();
         change(&mut record);
-        input.heights[0].record = record.as_ssz_bytes();
+        input.heights[0].record = record.as_ssz_bytes().into();
         replay(&input)
     };
     run(&|_| {})?;

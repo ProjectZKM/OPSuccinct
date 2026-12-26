@@ -48,6 +48,9 @@
 //! `batch` is settlement context that the replay does not use. It is
 //! committed as given; aggregation checks it against the DA proof of the
 //! Batch.
+
+use std::borrow::Cow;
+
 use alloy_primitives::{B256, Bytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -59,6 +62,7 @@ use metis_execution_stf::replay::{
 };
 use metis_protocol::{
     bridge::Checkpoint,
+    keccak256_parts,
     l1::{Anchor, Authority, BLOB_FORKS, BeaconPreset, Finality},
     normal::Head,
 };
@@ -216,11 +220,13 @@ pub enum Start {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParentInput {
     /// SSZ `normal::Header` of the parent height.
+    #[serde(with = "serde_bytes")]
     pub header: Vec<u8>,
     /// RLP of the execution header the parent header names by hash: the
     /// parent's own block if the parent is a NORMAL height, else the last
     /// execution block before it. It gives the execution height and state
     /// root, which the result header does not carry.
+    #[serde(with = "serde_bytes")]
     pub execution_header: Vec<u8>,
     /// Outbox checkpoint after the parent height.
     pub outbox: Option<OutboxState>,
@@ -230,6 +236,7 @@ pub struct ParentInput {
     /// under.
     pub published_auth_version: B256,
     /// CL frontier opening the `L1_ANCHOR` leaf against the parent consensus root.
+    #[serde(with = "serde_bytes")]
     pub source_frontier: Vec<u8>,
     /// Execution trie nodes of the parent's latest L1Origin record.
     pub origin_nodes: Vec<Vec<u8>>,
@@ -291,21 +298,26 @@ impl From<&L1Source> for Anchor {
 
 /// The inputs of one height, as `StateReplay::advance` takes them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct HeightInput {
+pub struct HeightInput<'a> {
     /// SSZ `ReplayInputs`, the unsigned record: the bytes the DA proof decoded.
-    pub record: Vec<u8>,
+    #[serde(borrow, with = "serde_bytes")]
+    pub record: Cow<'a, [u8]>,
     /// RLP replay Witness.
-    pub witness: Vec<u8>,
+    #[serde(borrow, with = "serde_bytes")]
+    pub witness: Cow<'a, [u8]>,
     /// Execution header (NORMAL) or candidate header, else empty.
-    pub header: Vec<u8>,
+    #[serde(borrow, with = "serde_bytes")]
+    pub header: Cow<'a, [u8]>,
     pub requests: Vec<Vec<u8>>,
     /// JSON L1 History authenticating a new source, if the height needs one.
     pub history: Option<String>,
 }
 
-/// The range guest's input.
+/// The range guest's input. Its byte strings are `serde_bytes`: the encoding is
+/// that of a `Vec<u8>`, but the guest borrows them from it, or decodes them in one
+/// copy, not by the byte.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RangeInput {
+pub struct RangeInput<'a> {
     pub config: RollupConfig,
     /// The protocol schedule; committed as `scheduleCommitment`.
     pub schedule: ScheduleWitness,
@@ -319,7 +331,8 @@ pub struct RangeInput {
     pub auth_before: B256,
     pub start: Start,
     /// At least one height, consecutive from the start's height + 1.
-    pub heights: Vec<HeightInput>,
+    #[serde(borrow)]
+    pub heights: Vec<HeightInput<'a>>,
 }
 
 /// One step of the Batch replay accumulator (Metis `ReplayAccumulator::push_replay`)
@@ -329,16 +342,16 @@ pub struct RangeInput {
 /// height 8 and length 4 bytes big-endian.
 pub fn replay_step(accumulator: B256, height: u64, record: &[u8]) -> Result<B256> {
     let len = u32::try_from(record.len())?;
-    let mut preimage = Vec::with_capacity(44 + record.len());
-    preimage.extend_from_slice(keccak256(b"METIS_REPLAY_RECORD_V1").as_slice());
-    preimage.extend_from_slice(&height.to_be_bytes());
-    preimage.extend_from_slice(&len.to_be_bytes());
-    preimage.extend_from_slice(record);
-    let record = keccak256(preimage);
+    let record = keccak256_parts(&[
+        keccak256(b"METIS_REPLAY_RECORD_V1").as_slice(),
+        &height.to_be_bytes(),
+        &len.to_be_bytes(),
+        record,
+    ]);
     let mut step = Vec::with_capacity(96);
     step.extend_from_slice(keccak256(b"METIS_REPLAY_STEP_V1").as_slice());
     step.extend_from_slice(accumulator.as_slice());
-    step.extend_from_slice(record.as_slice());
+    step.extend_from_slice(&record.0);
     Ok(keccak256(step))
 }
 

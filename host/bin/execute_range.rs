@@ -54,7 +54,11 @@ fn main() -> anyhow::Result<()> {
 /// The range input of heights `parent + 1..=last` of the archive. The Batch
 /// values (its ID, and the replay accumulator and obligations commitment
 /// before the range) are arbitrary: the program commits them as given.
-fn input(archive_path: &std::path::Path, parent: u64, last: u64) -> anyhow::Result<RangeInput> {
+fn input(
+    archive_path: &std::path::Path,
+    parent: u64,
+    last: u64,
+) -> anyhow::Result<RangeInput<'static>> {
     let archive = Archive::open(archive_path)?;
     let mut heights = (parent + 1..=last)
         .map(|h| archive.height(h))

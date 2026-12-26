@@ -116,7 +116,7 @@ pub fn unsigned_record(h: u64, replay: &[u8]) -> Result<ReplayInputs> {
 }
 
 /// The inputs of height `h` from the node, and the L1 source its record plans.
-pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
+pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput<'static>, [u8; 32])> {
     let input = rpc.replay_input(h).await?;
     let witness = rpc.replay_witness(h, &input).await?;
     let record = unsigned_record(h, &input.replay)?;
@@ -134,9 +134,9 @@ pub async fn height(rpc: &MetisRpc, h: u64) -> Result<(HeightInput, [u8; 32])> {
     };
     Ok((
         HeightInput {
-            record: input.replay,
-            witness,
-            header,
+            record: input.replay.into(),
+            witness: witness.into(),
+            header: header.into(),
             requests: vec![],
             history: input.history,
         },
@@ -280,7 +280,7 @@ async fn heights(
     from: u64,
     to: u64,
     pending: Option<Pending>,
-) -> Result<Vec<HeightInput>> {
+) -> Result<Vec<HeightInput<'static>>> {
     let mut out = Vec::new();
     let mut pending = Some(pending);
     for h in from..=to {
@@ -306,7 +306,7 @@ pub async fn range_input(
     batch: &BatchInfo,
     start: u64,
     end: u64,
-) -> Result<RangeInput> {
+) -> Result<RangeInput<'static>> {
     ensure!(
         batch.start <= start && start <= end && end <= batch.end,
         "range outside its Batch"

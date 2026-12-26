@@ -1,0 +1,15 @@
+[package]
+name = "keccak-hash"
+version = "0.11.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "keccak-hash 0.11.0 on the Keccak-256 of alloy-primitives, for the Ziren zkVM"
+publish = false
+
+[dependencies]
+alloy-primitives = { version = "1", default-features = false }
+primitive-types = { version = "0.13", default-features = false }
+
+[features]
+default = ["std"]
+std = []

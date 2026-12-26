@@ -600,7 +600,10 @@ impl Visit for FoldOrientation {
 }
 macro_rules! structure { ($ty:ty {$($field:ident),* $(,)?}) => { impl Visit for $ty { fn visit(&mut self, t: &mut Tape) -> Result<()> { t.label(stringify!($ty)); let Self { $($field),* } = self; $(t.label(stringify!($field)); $field.visit(t)?;)* Ok(()) } } }; }
 structure!(zkm_pcs::AirOpenedValues<E> { local, next });
-structure!(zkm_pcs::ChipOpenedValues<E> { preprocessed, main, permutation, quotient, local_cumulative_sum, log_degree });
+// A shard of the shrink machine has no Keccak chip, so these are two empty vectors,
+// as the opened values of the permutation trace were in their place.
+structure!(zkm_pcs::keccak_layers::KeccakLayersProof<E> { messages, values });
+structure!(zkm_pcs::ChipOpenedValues<E> { preprocessed, main, keccak_layers, quotient, local_cumulative_sum, log_degree });
 structure!(zkm_pcs::ShardOpenedValues<E> { chips });
 structure!(zkm_pcs::shard_level::shard_proof::TraceRoundCommitment<F> { commitment, original_commitment });
 structure!(zkm_pcs::shard_level::types::LogUpGkrOutput<E> { numerator, denominator });

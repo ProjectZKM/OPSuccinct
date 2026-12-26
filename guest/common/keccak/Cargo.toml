@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "metis-guest-keccak"
+description = "The Keccak-256 hooks of the Metis guests, on Ziren's sponge precompile"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[target.'cfg(target_os = "zkvm")'.dependencies]
+# Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "525df9231e6d342985d2bfd1189eddfe4ef7c8aa" }
+
+[dev-dependencies]
+zkm-lib = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "525df9231e6d342985d2bfd1189eddfe4ef7c8aa" }

@@ -48,7 +48,7 @@ use alloy_primitives::{B256, keccak256};
 use alloy_sol_types::{SolType, SolValue, sol};
 use anyhow::{Result, anyhow, ensure};
 use kzg_rs::{Bytes32, kzg_proof};
-use metis_da_blob::{BLOB_BYTES, unpack_payload};
+use metis_da_blob::{BLOB_BYTES, unpack_payload, unpack_payload_into};
 pub use metis_schedule::ScheduleWitness;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -169,7 +169,8 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
     );
 
     let domain = fr::Domain::new();
-    let mut stream = Vec::with_capacity(length);
+    // The last blob is unpacked by whole groups of 127 bytes, then cut.
+    let mut stream = Vec::with_capacity(length + 127);
     let mut commitments = Vec::with_capacity(blobs.len());
     let mut proofs = Vec::with_capacity(blobs.len());
     let mut points = Vec::with_capacity(blobs.len());
@@ -183,7 +184,7 @@ pub fn verify(input: &DaInput) -> Result<DaPublicValues> {
 
         // Unpacking checks the elements before they are evaluated.
         let used = (length - stream.len()).min(BLOB_CAPACITY);
-        stream.extend(unpack_payload(blob, used)?);
+        unpack_payload_into(blob, used, &mut stream)?;
         let (point, claim) = open(batch, index.try_into()?, blob, *hash, &domain);
         commitments.push(g1(commitment)?);
         proofs.push(g1(proof)?);
