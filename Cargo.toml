@@ -17,12 +17,12 @@ anyhow = "1"
 metis-da-blob = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0", default-features = false }
 metis-protocol = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0" }
 metis-execution-stf = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0" }
-zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
-zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
-zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
-zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
-zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
-zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0" }
+zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-prover = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-core-machine = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
 p3-field = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-keccak = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-symmetric = { git = "https://github.com/ProjectZKM/Plonky3" }
@@ -30,9 +30,10 @@ p3-air = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-koala-bear = { git = "https://github.com/ProjectZKM/Plonky3" }
 p3-uni-stark = { git = "https://github.com/ProjectZKM/Plonky3" }
 
-# The multi-Batch settlement is not on Metis `main` yet: metisl2/metis#30.
+# Until metisl2/metis#30 (multi-Batch settlement) and metisl2/metis#83 (replay
+# performance) are merged: both of them on one branch.
 [patch."https://github.com/metisl2/metis"]
-metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
-metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
-metis-execution-stf = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+metis-da-blob = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }
+metis-protocol = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }
+metis-execution-stf = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }
 

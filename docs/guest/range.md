@@ -19,7 +19,7 @@ Its output is `RangePublicValues`, for the
 >
 > - The workspace `Cargo.toml` and every `guest/*/Cargo.toml` patch the Metis
 >   crates to the multi-Batch settlement branch
->   (`feat/multi-batch-settlement-v2` of `felicityin/metis`), which is not in
+>   (`temp/replay-perf-on-pr30` of `eigmax/metis`), which is not in
 >   Metis `main` yet.
 > - A range proof alone does not show that its L1 sources are finalized or
 >   that its records are signed. It is sound only with the aggregation
@@ -94,16 +94,17 @@ that its obligations are signed.
 
 ## Input
 
-`write(&RangeInput)`:
+`write(&RangeInput)`, then one `write_vec` per height with its unsigned record (SSZ
+`ReplayInputs`), which the guest uses where it was read, without a copy. `RangeInput`
+holds:
 
 - the configuration and the protocol schedule;
 - the BatchID;
 - the accumulator and the obligations commitment before the first height;
 - the start: the Genesis head and evidence, or the parent's header,
   execution header and openings;
-- per height: the unsigned record (SSZ `ReplayInputs`), the witness, the
-  execution or candidate header, the requests, the release code and an
-  optional History.
+- per height: the witness, the execution or candidate header, the requests, the
+  release code and an optional History.
 
 ## Output
 

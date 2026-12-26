@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 metis-aggregation = { path = "../../crates/aggregation" }
 # Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", tag = "v2.2.0", features = ["verify"] }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc", features = ["verify"] }
 # Public values digests of the verified sub-proofs (Ziren sha256 precompile patch below).
 sha2 = "0.10"
 # `keccak256` calls the `native_keccak256` hook in src/main.rs (Ziren keccak precompile).
@@ -38,10 +38,10 @@ k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 # (scripts/check-dependencies.py). A patch must name another source than the
 # one it replaces, which the doubled slash provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", tag = "v2.2.0" }
-zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", tag = "v2.2.0" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
 
-# LOCAL ONLY: the protocol crates of the multi-Batch settlement branch.
+# As in the root manifest: metisl2/metis#30 and metisl2/metis#83.
 [patch."https://github.com/metisl2/metis"]
-metis-da-blob = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
-metis-protocol = { git = "https://github.com/felicityin/metis.git", branch = "feat/multi-batch-settlement-v2" }
+metis-da-blob = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }
+metis-protocol = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }

@@ -135,6 +135,13 @@ or proof, another schedule, and a Batch of another protocol version.
   Version 0.10.4 with one change: a list of bytes is encoded in one copy
   instead of one push per byte. The encodings are identical. All four guests
   use it.
+- **`evm2`** ([`guest/patches/evm2`](../../guest/patches/evm2)), in the range
+  guest. Version 1.0.0 with one change: `count_zero_bytes` counts the zero
+  bytes of calldata a word at a time. Upstream relies on vector instructions,
+  which the zkVM has none of.
+- **`keccak-hash`** ([`guest/patches/keccak-hash`](../../guest/patches/keccak-hash)),
+  in the range guest. The part `eth_trie` uses, on `alloy_primitives::keccak256`
+  instead of `tiny-keccak`, which hashes in software.
 - **`kzg-rs` (0.2.7) and `bls12_381` (0.8.0)**, Ziren's forks. `crates/da`
   uses them for the trusted setup, the challenge powers, the pairing check
   and the curve types on the BLS12-381 precompiles. They name `zkm-lib` of
@@ -181,8 +188,11 @@ What keeps the cost down:
   computed once per Batch, and zero elements are skipped. `tests/field.rs`
   checks the results against ark-ff.
 - **Keccak.** `alloy_primitives::keccak256` runs on the keccak sponge
-  precompile (`native-keccak` feature). Metis's `ReplayAccumulator` hashes
-  each record with one such call.
+  precompile (`native-keccak` feature). The hook is in
+  [`guest/common/keccak`](../../guest/common/keccak), with the one of Metis's
+  `keccak256_parts` (`native-keccak-parts`), which hashes a large input behind a
+  short prefix without joining them first. Metis's `ReplayAccumulator` hashes
+  each record that way.
 - **KZG batch check** ([`crates/da/src/kzg.rs`](../../crates/da/src/kzg.rs)).
   `Σ r^i·y_i` multiplies the generator once. Both sides of the pairing
   equation are accumulated in one pass over the scalar bits on affine

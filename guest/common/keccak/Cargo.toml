@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "metis-guest-keccak"
+description = "The Keccak-256 hooks of the Metis guests, on Ziren's sponge precompile"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[target.'cfg(target_os = "zkvm")'.dependencies]
+# Same Ziren revision as the root workspace pin (scripts/check-dependencies.py).
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+# The type its hook takes.
+metis-native-state = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0", features = ["native-keccak-parts"] }
+
+[dev-dependencies]
+zkm-lib = { git = "https://github.com/ProjectZKM/Ziren.git", rev = "654445bdf828915a6746337d9b4af598432b3acc" }
+
+# As in the root manifest: metisl2/metis#30 and metisl2/metis#83.
+[patch."https://github.com/metisl2/metis"]
+metis-native-state = { git = "https://github.com/eigmax/metis.git", branch = "temp/replay-perf-on-pr30" }

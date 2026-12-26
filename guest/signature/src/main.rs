@@ -9,18 +9,9 @@ zkm_zkvm::entrypoint!(main);
 
 use metis_signature::{SignatureInput, verify};
 
-/// `alloy_primitives::keccak256` with the `native-keccak` feature calls this;
-/// it runs on Ziren's keccak sponge precompile.
-///
-/// # Safety
-///
-/// `bytes` must be valid for `len` bytes and `output` for 32 bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn native_keccak256(bytes: *const u8, len: usize, output: *mut u8) {
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let digest = zkm_zkvm::lib::keccak256::keccak256(input);
-    unsafe { core::ptr::copy_nonoverlapping(digest.as_ptr(), output, 32) };
-}
+// `alloy_primitives::keccak256` and `metis_protocol::keccak256_parts` call its
+// hooks; they run on Ziren's keccak sponge precompile.
+use metis_guest_keccak as _;
 
 pub fn main() {
     let input = zkm_zkvm::io::read::<SignatureInput>();

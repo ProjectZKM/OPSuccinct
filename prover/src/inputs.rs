@@ -468,6 +468,16 @@ pub fn da_input(
     })
 }
 
+/// The range guest's stdin: the input, then the record of every height.
+pub fn range_stdin(input: RangeInput) -> ZKMStdin {
+    let mut stdin = ZKMStdin::new();
+    stdin.write(&input);
+    for height in input.heights {
+        stdin.write_vec(height.record);
+    }
+    stdin
+}
+
 /// The DA guest's stdin, in the order it reads: the protocol schedule,
 /// `abi.encode(BatchManifest)`, the ordered blob versioned hashes, the
 /// blobs, the KZG commitment and proof pairs.
@@ -653,6 +663,40 @@ mod tests {
         expected.extend((0..3).map(|b| (format!("sig{b} proof"), Sub::Signature)));
         expected.extend(ranges.map(|r| (format!("{r} proof"), Sub::Range)));
         assert_eq!(order, expected);
+    }
+
+    /// The range stdin is the input without the records, then every record.
+    #[test]
+    fn range_stdin_ends_with_the_records() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/range/tests/data/source-history.tar.gz");
+        let archive = metis_range::archive::Archive::open(&path).unwrap();
+        let heights = (1..=3)
+            .map(|h| archive.height(h))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let records: Vec<_> = heights.iter().map(|h| h.record.clone()).collect();
+        assert!(records.iter().all(|r| !r.is_empty()));
+        let input = RangeInput {
+            config: archive.config().unwrap(),
+            schedule: archive.schedule().unwrap(),
+            batch: B256::ZERO,
+            accumulator_before: B256::ZERO,
+            auth_before: B256::ZERO,
+            start: archive.genesis().unwrap(),
+            heights,
+        };
+        let expected = replay(&input).unwrap();
+
+        // Read it as the guest does.
+        let stdin = range_stdin(input);
+        assert_eq!(stdin.buffer[1..], records);
+        let mut read: RangeInput = bincode::deserialize(&stdin.buffer[0]).unwrap();
+        assert!(read.heights.iter().all(|h| h.record.is_empty()));
+        for (height, record) in read.heights.iter_mut().zip(&stdin.buffer[1..]) {
+            height.record.clone_from(record);
+        }
+        assert_eq!(replay(&read).unwrap(), expected);
     }
 
     /// The DA stdin is the five items the guest reads, in its order.

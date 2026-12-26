@@ -59,6 +59,7 @@ use metis_execution_stf::replay::{
 };
 use metis_protocol::{
     bridge::Checkpoint,
+    keccak256_parts,
     l1::{Anchor, Authority, BLOB_FORKS, BeaconPreset, Finality},
     normal::Head,
 };
@@ -216,11 +217,13 @@ pub enum Start {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParentInput {
     /// SSZ `normal::Header` of the parent height.
+    #[serde(with = "serde_bytes")]
     pub header: Vec<u8>,
     /// RLP of the execution header the parent header names by hash: the
     /// parent's own block if the parent is a NORMAL height, else the last
     /// execution block before it. It gives the execution height and state
     /// root, which the result header does not carry.
+    #[serde(with = "serde_bytes")]
     pub execution_header: Vec<u8>,
     /// Outbox checkpoint after the parent height.
     pub outbox: Option<OutboxState>,
@@ -230,6 +233,7 @@ pub struct ParentInput {
     /// under.
     pub published_auth_version: B256,
     /// CL frontier opening the `L1_ANCHOR` leaf against the parent consensus root.
+    #[serde(with = "serde_bytes")]
     pub source_frontier: Vec<u8>,
     /// Execution trie nodes of the parent's latest L1Origin record.
     pub origin_nodes: Vec<Vec<u8>>,
@@ -293,17 +297,24 @@ impl From<&L1Source> for Anchor {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HeightInput {
     /// SSZ `ReplayInputs`, the unsigned record: the bytes the DA proof decoded.
+    /// Not part of the encoding: it is an input of its own, which the guest reads
+    /// at an aligned address, without a copy.
+    #[serde(skip)]
     pub record: Vec<u8>,
     /// RLP replay Witness.
+    #[serde(with = "serde_bytes")]
     pub witness: Vec<u8>,
     /// Execution header (NORMAL) or candidate header, else empty.
+    #[serde(with = "serde_bytes")]
     pub header: Vec<u8>,
     pub requests: Vec<Vec<u8>>,
     /// JSON L1 History authenticating a new source, if the height needs one.
     pub history: Option<String>,
 }
 
-/// The range guest's input.
+/// The range guest's input: this, then the record of every height. Its long byte
+/// strings are `serde_bytes`, which has the encoding of a `Vec<u8>` but is decoded
+/// in one copy, not by the byte.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RangeInput {
     pub config: RollupConfig,
@@ -329,16 +340,16 @@ pub struct RangeInput {
 /// height 8 and length 4 bytes big-endian.
 pub fn replay_step(accumulator: B256, height: u64, record: &[u8]) -> Result<B256> {
     let len = u32::try_from(record.len())?;
-    let mut preimage = Vec::with_capacity(44 + record.len());
-    preimage.extend_from_slice(keccak256(b"METIS_REPLAY_RECORD_V1").as_slice());
-    preimage.extend_from_slice(&height.to_be_bytes());
-    preimage.extend_from_slice(&len.to_be_bytes());
-    preimage.extend_from_slice(record);
-    let record = keccak256(preimage);
+    let record = keccak256_parts(&[
+        keccak256(b"METIS_REPLAY_RECORD_V1").as_slice(),
+        &height.to_be_bytes(),
+        &len.to_be_bytes(),
+        record,
+    ]);
     let mut step = Vec::with_capacity(96);
     step.extend_from_slice(keccak256(b"METIS_REPLAY_STEP_V1").as_slice());
     step.extend_from_slice(accumulator.as_slice());
-    step.extend_from_slice(record.as_slice());
+    step.extend_from_slice(&record.0);
     Ok(keccak256(step))
 }
 

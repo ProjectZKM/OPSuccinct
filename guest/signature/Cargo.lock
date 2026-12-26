@@ -676,7 +676,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "constant_time_eq",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.3.2",
 ]
 
 [[package]]
@@ -813,7 +813,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.3.2",
  "rand_core 0.10.1",
 ]
 
@@ -842,7 +842,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.3.2",
  "proptest",
  "serde_core",
 ]
@@ -921,9 +921,9 @@ dependencies = [
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -1775,12 +1775,12 @@ dependencies = [
 
 [[package]]
 name = "keccak"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+checksum = "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.3.2",
 ]
 
 [[package]]
@@ -1862,7 +1862,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#0bf942a359ee2c620de80e4a1a5bf7c871b9fe07"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -1871,9 +1871,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "metis-guest-keccak"
+version = "0.1.0"
+dependencies = [
+ "metis-native-state",
+ "zkm-zkvm",
+]
+
+[[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#0bf942a359ee2c620de80e4a1a5bf7c871b9fe07"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -1885,7 +1893,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/felicityin/metis.git?branch=feat%2Fmulti-batch-settlement-v2#0bf942a359ee2c620de80e4a1a5bf7c871b9fe07"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -1927,6 +1935,7 @@ dependencies = [
  "metis-protocol",
  "metis-schedule",
  "serde",
+ "serde_bytes",
  "tree_hash",
 ]
 
@@ -1936,6 +1945,8 @@ version = "0.1.0"
 dependencies = [
  "alloy-primitives",
  "blst",
+ "metis-guest-keccak",
+ "metis-native-state",
  "metis-signature",
  "zkm-zkvm",
 ]
@@ -2738,6 +2749,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2820,7 +2841,7 @@ version = "0.11.3"
 source = "git+https://github.com/ziren-patches/RustCrypto-hashes?branch=patch-sha2-0.11.3#2108d7f0db11dc35bb6db628b08f102905e2d0a5"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.3.2",
  "digest 0.11.3",
 ]
 
@@ -3430,7 +3451,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?tag=v2.2.0#a9322c2810eb4ecde5d833ec85b11e2c6820826a"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=654445bdf828915a6746337d9b4af598432b3acc#654445bdf828915a6746337d9b4af598432b3acc"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3443,7 +3464,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?tag=v2.2.0#a9322c2810eb4ecde5d833ec85b11e2c6820826a"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=654445bdf828915a6746337d9b4af598432b3acc#654445bdf828915a6746337d9b4af598432b3acc"
 dependencies = [
  "bincode",
  "blake3",
@@ -3463,7 +3484,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?tag=v2.2.0#a9322c2810eb4ecde5d833ec85b11e2c6820826a"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=654445bdf828915a6746337d9b4af598432b3acc#654445bdf828915a6746337d9b4af598432b3acc"
 dependencies = [
  "bincode",
  "cfg-if",

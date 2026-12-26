@@ -48,8 +48,9 @@ state.
 
 ## Loop
 
-Every `LOOP_INTERVAL` seconds, after refreshing its
-[lock](#one-service-per-settlement):
+Every `LOOP_INTERVAL` seconds, and as soon as a proof is made, after
+refreshing its [lock](#one-service-per-settlement). While a transaction is on
+its way the service looks at least every 4 seconds.
 
 1. **Index L1** (`prover/src/l1.rs`): `BatchRegistered(batchID, manifest)`,
    `DAPublished(batchID, groupIndex)` and `HistoryRegistry`
@@ -85,7 +86,8 @@ Every `LOOP_INTERVAL` seconds, after refreshing its
    newest L1 source the range proofs used, the service registers a later
    one or waits for one ([history checkpoints](#history-checkpoints)).
 6. **Prove** queued requests while fewer than `MAX_CONCURRENT_PROOFS` run,
-   aggregations first. Each input is first checked natively (DA check,
+   aggregations first. The input of one more request is built meanwhile, so
+   that its proof starts when a slot is free. Each input is first checked natively (DA check,
    signature verification, range replay, aggregation), so a bad Batch never
    reaches the prover.
 7. **Settle** the finished aggregation that starts at the cursor:
@@ -188,6 +190,10 @@ default) the way Metis's `tools/genesis/register-checkpoint.mjs` does:
 
 Rules:
 
+- The service does not wait for the range proofs to do this: once
+  `MIN_SETTLEMENT_BATCHES` Batches are in the frontier it registers a
+  checkpoint for the newest L1 source the Metis node names for them. The
+  facts of the range proofs still decide which checkpoint is late enough.
 - Nothing is sent while a settlement or its `prepare` is pending.
 - A registered checkpoint is used once the index has it, under
   `L1_BLOCK_TAG`.
@@ -304,7 +310,7 @@ Settings are environment variables (also read from `.env`) or flags
 | `MAX_SETTLEMENT_DELAY` | 600 | Seconds after which fewer than the minimum are settled |
 | `MAX_CONCURRENT_PROOFS` | 1 | Proofs made at once |
 | `MAX_ATTEMPTS` | 6 | Counted failures before a request is not asked again |
-| `LOOP_INTERVAL` | 30 | Seconds between passes |
+| `LOOP_INTERVAL` | 30 | Most seconds between passes |
 | `EXECUTION_GENESIS` | 0 | Execution height of Metis Genesis, part of the configuration hash |
 | `HISTORY_CHECKPOINT_ID` | the latest registered | The history checkpoint to settle under |
 | `REGISTER_CHECKPOINTS` | `true` | Register a finalized checkpoint when no registered one is late enough |
@@ -356,7 +362,7 @@ CUDA_ENDPOINT=http://127.0.0.1:50600/twirp/    # where it listens
   blobs. The DA proof of a Batch of 256 blobs took 179 GB, and then failed
   for device memory on a 32 GB card ([run](e2e.md#a-full-batch)).
 - `MAX_CONCURRENT_PROOFS` (default 1) is the number of requests the server
-  is given at once.
+  is given at once. The service holds the input of one more in memory.
 
 [`scripts/e2e/run.sh`](../scripts/e2e/run.sh) runs the service this way.
 

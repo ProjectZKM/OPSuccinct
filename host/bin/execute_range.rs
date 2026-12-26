@@ -35,7 +35,9 @@ fn main() -> anyhow::Result<()> {
     let expected = replay(&input)?.public_values.abi_encode();
 
     let mut executor = Executor::new(Program::from(&elf)?, ZKMCoreOpts::default());
-    executor.write_vecs(&[bincode::serialize(&input)?]);
+    let mut stdin = vec![bincode::serialize(&input)?];
+    stdin.extend(input.heights.iter().map(|h| h.record.clone()));
+    executor.write_vecs(&stdin);
     executor.run_fast()?;
     anyhow::ensure!(
         executor.state.public_values_stream == expected,

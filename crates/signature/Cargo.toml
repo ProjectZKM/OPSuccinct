@@ -12,6 +12,7 @@ metis-schedule = { path = "../schedule" }
 alloy-primitives = { version = "1", default-features = false, features = ["serde"] }
 ethereum_ssz = "0.10"
 serde = { workspace = true }
+serde_bytes = "0.11"
 anyhow = { workspace = true }
 tree_hash = "0.12"
 

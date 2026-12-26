@@ -12,8 +12,14 @@
 //! 5. When enough leading Batches are proven, ask for an aggregation proof
 //!    under a registered history checkpoint, registering one if none is
 //!    late enough.
-//! 6. Start queued requests while proving slots are free.
+//! 6. Start queued requests while proving slots are free, and build the
+//!    input of one more, so that it is ready when a slot is.
 //! 7. Submit a finished aggregation with `acceptRange`.
+//! 8. Register the checkpoint the frontier will settle under, while its
+//!    proofs are made.
+//!
+//! The next iteration follows after `LOOP_INTERVAL`, or as soon as a proof
+//! is made.
 use crate::{
     blobs::Beacon,
     checkpoint,
@@ -53,7 +59,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{Notify, Semaphore},
+    task::JoinHandle,
+};
 use tracing::{error, info, warn};
 use zkm_sdk::ZKMStdin;
 
@@ -77,8 +86,19 @@ const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(180);
 /// with `finalized` is two epochs behind.
 const REGISTRATION_INDEXED_WITHIN: Duration = Duration::from_secs(30 * 60);
 
+/// The longest pause between two looks at a transaction on its way.
+const SENT_LOOKED_AT_EVERY: Duration = Duration::from_secs(4);
+
+/// Requests whose input is built before a proving slot is free for them.
+const PREPARED_AHEAD: usize = 1;
+
 /// Everything a proving task needs; shared by all tasks.
 struct Shared {
+    /// The proving slots, `MAX_CONCURRENT_PROOFS` of them. A task holds one
+    /// while it proves, not while it builds its input.
+    slots: Semaphore,
+    /// Told when a proof is made, to end the pause of the loop.
+    proved: Notify,
     config: Config,
     db: Db,
     rpc: MetisRpc,
@@ -119,6 +139,9 @@ pub struct Service {
     /// The checkpoint last registered, or found registered, and not yet in
     /// the index.
     registering: Option<Registering>,
+    /// The Batch whose newest L1 source was last asked of the node, and that
+    /// source's slot.
+    newest_source: Option<(B256, u64)>,
 }
 
 /// A checkpoint that is registered on L1 and that the index has yet to reach.
@@ -527,6 +550,8 @@ impl Service {
                 tag: config.l1_block_tag,
             },
             ctx: Arc::new(Shared {
+                slots: Semaphore::new(config.max_concurrent_proofs),
+                proved: Notify::new(),
                 settlement_address: config.settlement_address,
                 registry,
                 registry_identity,
@@ -552,6 +577,7 @@ impl Service {
             refused: None,
             other_version: HashSet::new(),
             registering: None,
+            newest_source: None,
         })
     }
 
@@ -581,8 +607,20 @@ impl Service {
                 error!("loop iteration failed: {e:#}");
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
-            tokio::time::sleep(Duration::from_secs(self.ctx.config.loop_interval)).await;
+            self.pause().await;
         }
+    }
+
+    /// Wait for the next pass: `LOOP_INTERVAL`, less while a transaction is
+    /// on its way, and no longer than until a proof is made. A task that
+    /// failed does not end the pause: its request is asked for again in the
+    /// next pass, and a node that is down is not to be asked without a break.
+    async fn pause(&self) {
+        let mut pause = Duration::from_secs(self.ctx.config.loop_interval);
+        if self.sent.is_some() || self.preparing.is_some() {
+            pause = pause.min(SENT_LOOKED_AT_EVERY);
+        }
+        let _ = tokio::time::timeout(pause, self.ctx.proved.notified()).await;
     }
 
     /// Give the lock up, for a service that stops when told to.
@@ -612,6 +650,7 @@ impl Service {
         self.ask_aggregation(&anchor, &frontier).await?;
         self.start_queued().await?;
         self.relay(&anchor).await?;
+        self.register_ahead(&frontier).await;
         ctx.db.refresh_lock().await?;
         Ok(())
     }
@@ -937,6 +976,49 @@ impl Service {
         .await
     }
 
+    /// Register the checkpoint the frontier will settle under while its
+    /// proofs are made. It takes L1 minutes to index one, which
+    /// [`Self::ask_aggregation`] would otherwise wait for with every proof
+    /// done.
+    ///
+    /// The newest L1 source is here the node's word, of the last of the
+    /// `MIN_SETTLEMENT_BATCHES` Batches a settlement needs. It only decides
+    /// whether a checkpoint is registered now: which one is settled under
+    /// is decided by the facts the range proofs commit.
+    async fn register_ahead(&mut self, frontier: &[Batch]) {
+        let config = &self.ctx.config;
+        if !config.register_checkpoints || config.history_checkpoint_id.is_some() {
+            return;
+        }
+        let needed = config.min_settlement_batches.max(1);
+        let Some(last) = frontier.get(needed - 1) else {
+            return;
+        };
+
+        if let Err(e) = self.try_register_ahead(last).await {
+            warn!("history checkpoint not registered ahead: {e:#}");
+        }
+    }
+
+    async fn try_register_ahead(&mut self, last: &Batch) -> Result<()> {
+        let ctx = self.ctx.clone();
+        let id = B256::from_slice(&last.batch_id);
+        let newest = match self.newest_source {
+            Some((batch, slot)) if batch == id => slot,
+            _ => {
+                let at = ctx.rpc.replay_input(last.end_height as u64).await?;
+                self.newest_source = Some((id, at.published.slot));
+                at.published.slot
+            }
+        };
+        let registered = ctx.db.latest_checkpoint(ctx.registry).await?;
+
+        if registered.is_some_and(|c| newest <= c.slot) {
+            return Ok(());
+        }
+        self.try_register_checkpoint(Some(newest)).await
+    }
+
     /// Register the checkpoint of the Beacon node's latest finality update,
     /// for a settlement whose newest L1 source is of slot `newest`. Nothing
     /// is sent while that checkpoint is still older than the source, while
@@ -1071,7 +1153,8 @@ impl Service {
     }
 
     async fn start_queued(&mut self) -> Result<()> {
-        while (self.ctx.db.in_progress().await? as usize) < self.ctx.config.max_concurrent_proofs {
+        let most = self.ctx.config.max_concurrent_proofs + PREPARED_AHEAD;
+        while (self.ctx.db.in_progress().await? as usize) < most {
             let Some(request) = self.ctx.db.next_unrequested(&self.commitments).await? else {
                 break;
             };
@@ -1087,7 +1170,7 @@ impl Service {
             {
                 continue;
             }
-            info!(id = request.id, ?request.req_type, request.start_height, request.end_height, "proving");
+            info!(id = request.id, ?request.req_type, request.start_height, request.end_height, "preparing");
             let ctx = self.ctx.clone();
             let id = request.id;
             self.tasks
@@ -1691,6 +1774,7 @@ async fn prove_input(
     ctx.db
         .set_witnessgen_duration(request.id, started.elapsed().as_millis() as u64)
         .await?;
+    let slot = ctx.slots.acquire().await?;
     if !ctx
         .db
         .transition(
@@ -1704,6 +1788,13 @@ async fn prove_input(
     }
     let prover = ctx.prover.clone();
     let req_type = request.req_type;
+    info!(
+        id = request.id,
+        ?req_type,
+        request.start_height,
+        request.end_height,
+        "proving"
+    );
     let proved = tokio::task::spawn_blocking(move || match req_type {
         RequestType::Da => prover.prove_compressed(&prover.da, stdin),
         RequestType::Signature => prover.prove_compressed(&prover.signature, stdin),
@@ -1711,6 +1802,7 @@ async fn prove_input(
         RequestType::Aggregation => prover.prove_aggregation(stdin, &subproofs),
     })
     .await??;
+    drop(slot);
     ctx.db
         .complete(
             request.id,
@@ -1721,6 +1813,7 @@ async fn prove_input(
             proved.duration_ms,
         )
         .await?;
+    ctx.proved.notify_one();
     info!(id = request.id, ?req_type, cycles = ?proved.cycles, ms = proved.duration_ms, "proved");
     Ok(())
 }
@@ -1820,9 +1913,7 @@ async fn range_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde
             .map(alloy_primitives::hex::encode_prefixed)
             .collect::<Vec<_>>(),
     )?;
-    let mut stdin = ZKMStdin::new();
-    stdin.write(&input);
-    Ok((stdin, facts))
+    Ok((inputs::range_stdin(input), facts))
 }
 
 /// The aggregation input and, in the guest's order, the sub-proofs: every

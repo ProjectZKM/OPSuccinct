@@ -77,10 +77,13 @@ pub const SIGNATURE_PROOF_VERSION: SignatureProofVersion = SignatureProofVersion
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HeightInput {
     /// SSZ `ReplayInputs`: the unsigned record, as the Batch's blobs carry it.
+    #[serde(with = "serde_bytes")]
     pub record: Vec<u8>,
     /// SSZ `SigningKey` of the sequencer that signed the winning Bid.
+    #[serde(with = "serde_bytes")]
     pub bid_key: Vec<u8>,
     /// SSZ `SigningKey` of the validator that signed the result.
+    #[serde(with = "serde_bytes")]
     pub validator_key: Vec<u8>,
     /// The native signatures: the winning Bid's, then the result's.
     pub signatures: Vec<Vec<u8>>,
@@ -121,6 +124,7 @@ pub struct SignatureInput {
     /// The protocol schedule; committed after the journal.
     pub schedule: ScheduleWitness,
     /// The Metis `SignaturePublicValues` to prove, 152 bytes.
+    #[serde(with = "serde_bytes")]
     pub journal: Vec<u8>,
     /// One per height of the Batch, from `startHeight` to `endHeight`.
     pub heights: Vec<HeightInput>,
