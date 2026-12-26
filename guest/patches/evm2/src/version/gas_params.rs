@@ -519,11 +519,32 @@ impl GasParams {
 /// in 96-byte chunks keeps byte adds, at the cost of a mask per vector; a chunk still sums to at
 /// most 192.
 fn count_zero_bytes(data: &[u8]) -> u64 {
-    const STEP: u8 = if cfg!(target_feature = "dotprod") { 2 } else { 1 };
-    data.chunks(192 / STEP as usize)
-        .map(|c| c.iter().map(|&b| if b == 0 { STEP } else { 0 }).sum::<u8>() as u64)
-        .sum::<u64>()
-        / STEP as u64
+    // Patched for the zkVM, which has no vector unit: four bytes a step, from
+    // aligned words. Upstream's loop takes them one at a time there.
+    const LOW: u32 = 0x7f7f_7f7f;
+    const ONES: u32 = 0x0101_0101;
+
+    // SAFETY: every bit pattern is a `u32`.
+    let (head, words, tail) = unsafe { data.align_to::<u32>() };
+    let mut non_zero = head.iter().chain(tail).filter(|&&b| b != 0).count() as u64;
+
+    // One for each byte that is not zero: the top bit of `(b & 0x7f) + 0x7f | b`.
+    let ones = |w: u32| ((((w & LOW) + LOW) | w) >> 7) & ONES;
+
+    // Each byte of `lanes` counts at most 248 words, so none overflows.
+    for chunk in words.chunks(248) {
+        let mut lanes = 0u32;
+        let mut eights = chunk.chunks_exact(8);
+        for w in &mut eights {
+            lanes += ones(w[0]) + ones(w[1]) + ones(w[2]) + ones(w[3]);
+            lanes += ones(w[4]) + ones(w[5]) + ones(w[6]) + ones(w[7]);
+        }
+        for &w in eights.remainder() {
+            lanes += ones(w);
+        }
+        non_zero += lanes.to_le_bytes().iter().map(|&n| u64::from(n)).sum::<u64>();
+    }
+    data.len() as u64 - non_zero
 }
 
 #[cfg(test)]
@@ -533,6 +554,30 @@ mod tests {
 
     fn gas_params(spec: SpecId) -> &'static GasParams {
         &Version::base(spec).gas_params
+    }
+
+    #[test]
+    fn zero_bytes_are_counted_as_one_by_one() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let data: Vec<u8> = (0..5_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                [0, 0, 1, 0x7f, 0x80, 0xff, 0x81, 0][(state % 8) as usize]
+            })
+            .collect();
+        let expected = |d: &[u8]| d.iter().filter(|&&b| b == 0).count() as u64;
+        for start in 0..9 {
+            for len in (0..40).chain(1_010..1_030).chain([2_040, 2_041, 4_900]) {
+                let d = &data[start..start + len];
+                assert_eq!(count_zero_bytes(d), expected(d), "{start} {len}");
+            }
+        }
+        for byte in [0u8, 1, 0x80, 0xff] {
+            let d = vec![byte; 4_099];
+            assert_eq!(count_zero_bytes(&d), expected(&d));
+        }
     }
 
     #[test]
