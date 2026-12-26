@@ -19,15 +19,20 @@ pub unsafe extern "C" fn native_keccak256(bytes: *const u8, len: usize, output: 
 
 /// # Safety
 ///
-/// `parts` must be valid for `count` slices and `output` for 32 bytes.
+/// `parts` must hold `count` parts, each valid for reading, and `output` must be
+/// valid for 32 bytes.
 #[cfg(target_os = "zkvm")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn native_keccak256_parts(
-    parts: *const &[u8],
+    parts: *const metis_native_state::KeccakPart,
     count: usize,
     output: *mut u8,
 ) {
-    let words = sponge_words(unsafe { core::slice::from_raw_parts(parts, count) });
+    let parts: Vec<&[u8]> = unsafe { core::slice::from_raw_parts(parts, count) }
+        .iter()
+        .map(|part| unsafe { core::slice::from_raw_parts(part.data, part.len) })
+        .collect();
+    let words = sponge_words(&parts);
     // The precompile takes the length in word 16 and leaves the digest in the
     // first eight.
     let mut state = [0u32; 17];

@@ -18,7 +18,6 @@ alloy-primitives = { version = "1", default-features = false, features = ["nativ
 metis-guest-keccak = { path = "../common/keccak" }
 # `keccak256_parts` calls the `native_keccak256_parts` hook of `metis-guest-keccak`.
 metis-native-state = { git = "https://github.com/metisl2/metis", rev = "3ca58cbfa4bf64e2d501e0ac59abc24041a6f5a0", features = ["native-keccak-parts"] }
-bincode = "1"
 # metis-protocol links blst for its L1 light client, which the guest does not
 # run; blst's default thread pool cannot be built for the zkVM.
 blst = { version = "0.3.17", features = ["no-threads"] }

@@ -842,7 +842,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.2",
  "proptest",
  "serde_core",
 ]
@@ -1862,7 +1862,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metis-da-fees"
 version = "0.1.0"
-source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#17177b8534ca8c1bb31c5556554902b533a24761"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -1874,13 +1874,14 @@ dependencies = [
 name = "metis-guest-keccak"
 version = "0.1.0"
 dependencies = [
+ "metis-native-state",
  "zkm-zkvm",
 ]
 
 [[package]]
 name = "metis-native-state"
 version = "0.1.0"
-source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#17177b8534ca8c1bb31c5556554902b533a24761"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -1892,7 +1893,7 @@ dependencies = [
 [[package]]
 name = "metis-protocol"
 version = "0.1.0"
-source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#17177b8534ca8c1bb31c5556554902b533a24761"
+source = "git+https://github.com/eigmax/metis.git?branch=temp%2Freplay-perf-on-pr30#35e0ce741d7b77f4162352e8ae04db6db6071f0c"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",

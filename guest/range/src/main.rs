@@ -14,9 +14,7 @@ use metis_range::{RangeInput, replay};
 use metis_guest_keccak as _;
 
 pub fn main() {
-    // The records stay in the input: `RangeInput` borrows them.
-    let input = zkm_zkvm::io::read_vec();
-    let input: RangeInput = bincode::deserialize(&input).expect("range input");
+    let input = zkm_zkvm::io::read::<RangeInput>();
     let output = replay(&input).expect("range replay failed");
     zkm_zkvm::io::commit_slice(&output.public_values.abi_encode());
 }

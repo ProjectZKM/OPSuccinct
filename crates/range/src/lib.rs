@@ -48,9 +48,6 @@
 //! `batch` is settlement context that the replay does not use. It is
 //! committed as given; aggregation checks it against the DA proof of the
 //! Batch.
-
-use std::borrow::Cow;
-
 use alloy_primitives::{B256, Bytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -298,26 +295,25 @@ impl From<&L1Source> for Anchor {
 
 /// The inputs of one height, as `StateReplay::advance` takes them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct HeightInput<'a> {
+pub struct HeightInput {
     /// SSZ `ReplayInputs`, the unsigned record: the bytes the DA proof decoded.
-    #[serde(borrow, with = "serde_bytes")]
-    pub record: Cow<'a, [u8]>,
+    #[serde(with = "serde_bytes")]
+    pub record: Vec<u8>,
     /// RLP replay Witness.
-    #[serde(borrow, with = "serde_bytes")]
-    pub witness: Cow<'a, [u8]>,
+    #[serde(with = "serde_bytes")]
+    pub witness: Vec<u8>,
     /// Execution header (NORMAL) or candidate header, else empty.
-    #[serde(borrow, with = "serde_bytes")]
-    pub header: Cow<'a, [u8]>,
+    #[serde(with = "serde_bytes")]
+    pub header: Vec<u8>,
     pub requests: Vec<Vec<u8>>,
     /// JSON L1 History authenticating a new source, if the height needs one.
     pub history: Option<String>,
 }
 
-/// The range guest's input. Its byte strings are `serde_bytes`: the encoding is
-/// that of a `Vec<u8>`, but the guest borrows them from it, or decodes them in one
-/// copy, not by the byte.
+/// The range guest's input. Its long byte strings are `serde_bytes`, which has the
+/// encoding of a `Vec<u8>` but is decoded in one copy, not by the byte.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RangeInput<'a> {
+pub struct RangeInput {
     pub config: RollupConfig,
     /// The protocol schedule; committed as `scheduleCommitment`.
     pub schedule: ScheduleWitness,
@@ -331,8 +327,7 @@ pub struct RangeInput<'a> {
     pub auth_before: B256,
     pub start: Start,
     /// At least one height, consecutive from the start's height + 1.
-    #[serde(borrow)]
-    pub heights: Vec<HeightInput<'a>>,
+    pub heights: Vec<HeightInput>,
 }
 
 /// One step of the Batch replay accumulator (Metis `ReplayAccumulator::push_replay`)

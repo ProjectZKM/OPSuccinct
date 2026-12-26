@@ -56,15 +56,12 @@ use metis_da_blob::manifest::range_word;
 use metis_range::{RollupConfig, ScheduleWitness};
 use std::{
     collections::{HashMap, HashSet},
-    future::Future,
-    pin::Pin,
     sync::Arc,
-    task::Poll,
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::Semaphore,
-    task::{JoinError, JoinHandle},
+    sync::{Notify, Semaphore},
+    task::JoinHandle,
 };
 use tracing::{error, info, warn};
 use zkm_sdk::ZKMStdin;
@@ -100,6 +97,8 @@ struct Shared {
     /// The proving slots, `MAX_CONCURRENT_PROOFS` of them. A task holds one
     /// while it proves, not while it builds its input.
     slots: Semaphore,
+    /// Told when a proof is made, to end the pause of the loop.
+    proved: Notify,
     config: Config,
     db: Db,
     rpc: MetisRpc,
@@ -552,6 +551,7 @@ impl Service {
             },
             ctx: Arc::new(Shared {
                 slots: Semaphore::new(config.max_concurrent_proofs),
+                proved: Notify::new(),
                 settlement_address: config.settlement_address,
                 registry,
                 registry_identity,
@@ -615,20 +615,12 @@ impl Service {
     /// on its way, and no longer than until a proof is made. A task that
     /// failed does not end the pause: its request is asked for again in the
     /// next pass, and a node that is down is not to be asked without a break.
-    async fn pause(&mut self) {
+    async fn pause(&self) {
         let mut pause = Duration::from_secs(self.ctx.config.loop_interval);
         if self.sent.is_some() || self.preparing.is_some() {
             pause = pause.min(SENT_LOOKED_AT_EVERY);
         }
-        let until = tokio::time::Instant::now() + pause;
-
-        while let Ok((id, outcome)) =
-            tokio::time::timeout_at(until, next_ended(&mut self.tasks)).await
-        {
-            if self.ended(id, outcome) {
-                return;
-            }
-        }
+        let _ = tokio::time::timeout(pause, self.ctx.proved.notified()).await;
     }
 
     /// Give the lock up, for a service that stops when told to.
@@ -1123,20 +1115,6 @@ impl Service {
         Ok(())
     }
 
-    /// Take the task of request `id`, which ended with `outcome`, off the
-    /// list. Whether it succeeded; a failure is kept for [`Self::reap`].
-    fn ended(&mut self, id: i64, outcome: Result<Result<()>, JoinError>) -> bool {
-        self.tasks.remove(&id);
-        let outcome = outcome.unwrap_or_else(|e| Err(anyhow::anyhow!("task panicked: {e}")));
-
-        if let Err(e) = outcome {
-            error!(id, "request failed: {e:#}");
-            self.unrecorded.push((id, e));
-            return false;
-        }
-        true
-    }
-
     /// Collect finished tasks; a task error fails its request.
     async fn reap(&mut self) -> Result<()> {
         let finished: Vec<i64> = self
@@ -1146,8 +1124,15 @@ impl Service {
             .map(|(id, _)| *id)
             .collect();
         for id in finished {
-            let outcome = self.tasks.get_mut(&id).expect("listed").await;
-            self.ended(id, outcome);
+            let handle = self.tasks.remove(&id).expect("listed");
+            let outcome = match handle.await {
+                Ok(r) => r,
+                Err(e) => Err(anyhow::anyhow!("task panicked: {e}")),
+            };
+            if let Err(e) = outcome {
+                error!(id, "request failed: {e:#}");
+                self.unrecorded.push((id, e));
+            }
         }
 
         // A failure stays here until the database has it: lost, its request
@@ -1646,20 +1631,6 @@ impl Service {
     }
 }
 
-/// The next of `tasks` to end, with its outcome. It must then leave `tasks`:
-/// a handle gives its outcome once. Without tasks this never returns.
-async fn next_ended<T>(tasks: &mut HashMap<i64, JoinHandle<T>>) -> (i64, Result<T, JoinError>) {
-    std::future::poll_fn(|cx| {
-        for (id, task) in tasks.iter_mut() {
-            if let Poll::Ready(outcome) = Pin::new(task).poll(cx) {
-                return Poll::Ready((*id, outcome));
-            }
-        }
-        Poll::Pending
-    })
-    .await
-}
-
 /// The complete range proofs of `batch` over exactly `splits`, in their
 /// order, or `None` while one is missing. Proofs of another split of the
 /// same Batch, left by an earlier `RANGE_PROOF_HEIGHTS`, are not taken.
@@ -1842,6 +1813,7 @@ async fn prove_input(
             proved.duration_ms,
         )
         .await?;
+    ctx.proved.notify_one();
     info!(id = request.id, ?req_type, cycles = ?proved.cycles, ms = proved.duration_ms, "proved");
     Ok(())
 }
@@ -2076,35 +2048,6 @@ mod tests {
             range_splits(5, 9, 0),
             vec![(5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
         );
-    }
-
-    #[tokio::test]
-    async fn the_task_that_ends_first_is_taken_first() {
-        let mut tasks = HashMap::new();
-        let (go, wait) = tokio::sync::oneshot::channel::<()>();
-        tasks.insert(1, tokio::spawn(async move { wait.await.is_ok() }));
-        tasks.insert(2, tokio::spawn(async { true }));
-
-        let (id, outcome) = next_ended(&mut tasks).await;
-        assert_eq!((id, outcome.unwrap()), (2, true));
-        tasks.remove(&2);
-
-        // None ended: the wait goes on, and giving it up loses nothing.
-        let short = Duration::from_millis(20);
-        let none = tokio::time::timeout(short, next_ended(&mut tasks)).await;
-        assert!(none.is_err());
-        go.send(()).unwrap();
-        let (id, outcome) = next_ended(&mut tasks).await;
-        assert_eq!((id, outcome.unwrap()), (1, true));
-        tasks.remove(&1);
-
-        let none = tokio::time::timeout(short, next_ended(&mut tasks)).await;
-        assert!(none.is_err());
-
-        // A panic is an outcome too.
-        tasks.insert(3, tokio::spawn(async { panic!("of the test") }));
-        let (id, outcome) = next_ended(&mut tasks).await;
-        assert!(id == 3 && outcome.unwrap_err().is_panic());
     }
 
     #[test]
