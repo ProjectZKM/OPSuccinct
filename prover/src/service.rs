@@ -1913,9 +1913,7 @@ async fn range_stdin(ctx: &Shared, request: &Request) -> Result<(ZKMStdin, serde
             .map(alloy_primitives::hex::encode_prefixed)
             .collect::<Vec<_>>(),
     )?;
-    let mut stdin = ZKMStdin::new();
-    stdin.write(&input);
-    Ok((stdin, facts))
+    Ok((inputs::range_stdin(input), facts))
 }
 
 /// The aggregation input and, in the guest's order, the sub-proofs: every

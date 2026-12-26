@@ -297,7 +297,9 @@ impl From<&L1Source> for Anchor {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HeightInput {
     /// SSZ `ReplayInputs`, the unsigned record: the bytes the DA proof decoded.
-    #[serde(with = "serde_bytes")]
+    /// Not part of the encoding: it is an input of its own, which the guest reads
+    /// at an aligned address, without a copy.
+    #[serde(skip)]
     pub record: Vec<u8>,
     /// RLP replay Witness.
     #[serde(with = "serde_bytes")]
@@ -310,8 +312,9 @@ pub struct HeightInput {
     pub history: Option<String>,
 }
 
-/// The range guest's input. Its long byte strings are `serde_bytes`, which has the
-/// encoding of a `Vec<u8>` but is decoded in one copy, not by the byte.
+/// The range guest's input: this, then the record of every height. Its long byte
+/// strings are `serde_bytes`, which has the encoding of a `Vec<u8>` but is decoded
+/// in one copy, not by the byte.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RangeInput {
     pub config: RollupConfig,
